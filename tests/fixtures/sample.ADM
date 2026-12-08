@@ -1,0 +1,15 @@
+
+
+******************************************************************************
+AdminLog started on 2026-12-03 at 18:22:22
+18:23:35 | Player "TestPlayerA" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=) is connecting
+18:23:57 | Player "TestPlayerA" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<13387.8, 5864.0, 5.6>) is connected
+18:25:29 | Player "TestPlayerA" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4179.6, 7403.3, 288.4>) performed EmoteThroat
+18:31:18 | Player "TestPlayerA" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4319.0, 4915.0, 266.8>) has been disconnected
+
+
+******************************************************************************
+AdminLog started on 2026-12-02 at 16:45:11
+16:47:26 | Player "TestPlayerB" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=) is connecting
+16:47:52 | Player "TestPlayerB" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) is connected
+16:51:07 | Player "TestPlayerB" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) has been disconnected

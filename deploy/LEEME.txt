@@ -1,0 +1,16 @@
+SimpleGroup Panel — servidor (Windows)
+======================================
+
+1. Descomprime el zip completo en el servidor DayZ.
+2. Doble clic en install.cmd. Pide la carpeta del servidor DayZ y la de -profiles=.
+3. El panel se copia a C:\SGPanel y arranca con Windows como tarea programada (SYSTEM).
+4. No hace falta Python: todo va dentro de sgpanel-server.exe.
+5. Panel: https://<IP-del-servidor>:8443/login
+6. Configuración editable: C:\SGPanel\panel.toml (se conserva al reinstalar).
+7. Datos: C:\SGPanel\data\ — certificado, panel.db, backups y panel.log.
+8. Huella SHA-256 del certificado: C:\SGPanel\data\cert-fingerprint.txt
+   Pásasela a los admins: el cliente la compara antes de enviar la contraseña.
+9. Actualizar = repetir install.cmd; no pierde la contraseña ni data\.
+10. Desinstalar = uninstall.cmd; también conserva panel.toml y data\.
+11. El instalador añade la regla de firewall local; si hay router, abre allí TCP 8443.
+12. Con -NoTask -NoFirewall (PowerShell) se instala sin tocar tarea ni firewall.

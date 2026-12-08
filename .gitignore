@@ -1,0 +1,12 @@
+data/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+panel.toml
+.test-data/
+dist/
+build/work/
+build/.venv-build/
+*.egg-info/
+build/lib/

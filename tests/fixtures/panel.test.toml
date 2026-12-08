@@ -1,0 +1,24 @@
+[server]
+bind = "127.0.0.1"
+port = 18443
+data_dir = "./.test-data"
+
+[auth]
+# Hash argon2id de la contraseña de pruebas "sgpanel-test-only" (no es una contraseña real).
+password_hash = "$argon2id$v=19$m=65536,t=3,p=4$w0WaGaWPLGxdIMcg8rvOQg$LA9Og6T7TPTuEI+qgXSbPuIqTS7jw2akHzRtewVzHMo"
+max_failures = 5
+lockout_minutes = 15
+session_hours = 12
+
+[dayz]
+profile_dir = "."
+players_db = "./players.db"
+adm_glob = "*.ADM"
+
+[rcon]
+host = "127.0.0.1"
+port = 2306
+password = "test-rcon-not-real"
+
+[reset]
+mode = "pending"

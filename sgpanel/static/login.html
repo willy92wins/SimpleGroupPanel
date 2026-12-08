@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acceso — SimpleGroup Panel</title>
+<link rel="stylesheet" href="/static/login.css">
+</head>
+<body>
+<main class="card">
+  <h1>SimpleGroup <span>Panel</span></h1>
+  <p class="sub">Consola de administración del servidor DayZ</p>
+  {{ERROR}}
+  <form method="post" action="/login" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{CSRF}}">
+    <label for="password">Contraseña</label>
+    <input id="password" name="password" type="password" autofocus required>
+    <button type="submit">Entrar</button>
+  </form>
+  <section class="fingerprint">
+    <h2>Huella del certificado (SHA-256)</h2>
+    <code>{{FINGERPRINT}}</code>
+    <p>Compárala con la que te pasó el administrador. Si no coincide, no introduzcas la contraseña.</p>
+  </section>
+</main>
+</body>
+</html>

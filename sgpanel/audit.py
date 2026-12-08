@@ -1,0 +1,142 @@
+"""panel.db: sesiones, bloqueo de login, auditoría y estado auxiliar (SPEC §3)."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS audit (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    at     REAL NOT NULL,
+    action TEXT NOT NULL,
+    actor  TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT 'ok',
+    detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    ip         TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS login_failures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip TEXT NOT NULL,
+    at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_failures_ip ON login_failures(ip, at);
+
+CREATE TABLE IF NOT EXISTS kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_resets (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    at           REAL NOT NULL,
+    uid          TEXT NOT NULL,
+    requested_by TEXT NOT NULL DEFAULT '',
+    note         TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+def connect(db_path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db(db_path: str | Path) -> None:
+    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = connect(db_path)
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def log(
+    db_path: str | Path,
+    action: str,
+    actor: str = "",
+    target: str = "",
+    result: str = "ok",
+    detail: str = "",
+    at: float | None = None,
+) -> None:
+    init_db(db_path)  # idempotente: actions.py tambien escribe sin pasar por Panel
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO audit (at, action, actor, target, result, detail) VALUES (?, ?, ?, ?, ?, ?)",
+            (time.time() if at is None else at, action, actor, target, result, detail),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def recent(db_path: str | Path, limit: int = 200) -> list[dict[str, Any]]:
+    limit = max(1, min(int(limit), 1000))
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id, at, action, actor, target, result, detail FROM audit ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for row in rows:
+        item = dict(row)
+        item["at_iso"] = _iso(item["at"])
+        out.append(item)
+    return out
+
+
+def _iso(ts: float) -> str:
+    import datetime as dt
+
+    return dt.datetime.fromtimestamp(ts).isoformat(timespec="seconds")
+
+
+def set_state(db_path: str | Path, key: str, value: str) -> None:
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_state(db_path: str | Path, key: str, default: str = "") -> str:
+    conn = connect(db_path)
+    try:
+        row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+    finally:
+        conn.close()
+
+
+def add_pending_reset(db_path: str | Path, uid: str, requested_by: str, note: str = "") -> None:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO pending_resets (at, uid, requested_by, note) VALUES (?, ?, ?, ?)",
+            (time.time(), uid, requested_by, note),
+        )
+        conn.commit()
+    finally:
+        conn.close()

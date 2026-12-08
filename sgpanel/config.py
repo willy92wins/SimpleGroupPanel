@@ -1,0 +1,237 @@
+"""Carga y validación de `panel.toml` (SPEC §2).
+
+Fail-closed: si `auth.password_hash` está vacío o falta `dayz.profile_dir`,
+`Config.validate()` lanza `ConfigError` y el proceso no arranca.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+try:  # Python >= 3.11
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
+    import tomli as tomllib  # type: ignore[no-redef]
+
+
+RESET_MODES = ("delete", "pending", "alive0", "update", "queued")
+
+
+class ConfigError(Exception):
+    """Configuración ausente, mal formada o insegura para arrancar."""
+
+
+@dataclass
+class ServerConfig:
+    bind: str = "0.0.0.0"
+    port: int = 8443
+    data_dir: Path = Path("data")
+
+
+@dataclass
+class AuthConfig:
+    password_hash: str = ""
+    max_failures: int = 5
+    lockout_minutes: int = 15
+    session_hours: int = 12
+
+
+@dataclass
+class DayzConfig:
+    profile_dir: Path | None = None
+    players_db: Path | None = None
+    adm_glob: str = "*.ADM"
+
+
+@dataclass
+class RconConfig:
+    host: str = "127.0.0.1"
+    port: int = 2306
+    password: str = ""
+    # No está en la spec: margen de espera por paquete UDP. Configurable para tests.
+    timeout: float = 2.5
+
+
+@dataclass
+class ResetConfig:
+    # Verificado en DayZ: "delete" es el modo por defecto (ver actions.reset_character).
+    mode: str = "delete"
+
+
+@dataclass
+class Config:
+    path: Path = Path("panel.toml")
+    server: ServerConfig = field(default_factory=ServerConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
+    dayz: DayzConfig = field(default_factory=DayzConfig)
+    rcon: RconConfig = field(default_factory=RconConfig)
+    reset: ResetConfig = field(default_factory=ResetConfig)
+
+    # -- rutas derivadas -------------------------------------------------
+    @property
+    def data_dir(self) -> Path:
+        return self.server.data_dir
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "panel.db"
+
+    @property
+    def backups_dir(self) -> Path:
+        return self.data_dir / "backups"
+
+    @property
+    def groups_path(self) -> Path:
+        return self._mod_file("groups.json")
+
+    @property
+    def vehicles_path(self) -> Path:
+        return self._mod_file("vehicles.json")
+
+    @property
+    def mod_config_path(self) -> Path:
+        return self._mod_file("config.json")
+
+    def _mod_file(self, name: str) -> Path:
+        """Ruta de un fichero de datos del mod.
+
+        Layout real del mod: `<profile_dir>/SimpleGroup/<name>`. Si ese fichero
+        no existe se acepta `<profile_dir>/<name>` (fixtures y despliegues planos).
+        """
+        if self.dayz.profile_dir is None:
+            raise ConfigError("dayz.profile_dir no está configurado")
+        nested = Path(self.dayz.profile_dir) / "SimpleGroup" / name
+        if nested.exists():
+            return nested
+        return Path(self.dayz.profile_dir) / name
+
+    # -- preparación -----------------------------------------------------
+    def ensure_dirs(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.backups_dir.mkdir(parents=True, exist_ok=True)
+
+    def validate(self) -> None:
+        problems: list[str] = []
+
+        password_hash = (self.auth.password_hash or "").strip()
+        if not password_hash:
+            problems.append(
+                "auth.password_hash está vacío: genera uno con "
+                "`python -m sgpanel set-password` (nunca se sirve sin auth)"
+            )
+        elif not password_hash.startswith("$argon2"):
+            problems.append("auth.password_hash no parece un hash argon2 (debe empezar por $argon2)")
+
+        if self.dayz.profile_dir is None or str(self.dayz.profile_dir).strip() == "":
+            problems.append("falta dayz.profile_dir (carpeta -profiles= del servidor)")
+        elif not Path(self.dayz.profile_dir).is_dir():
+            problems.append(f"dayz.profile_dir no es un directorio: {self.dayz.profile_dir}")
+
+        if not (0 < int(self.server.port) < 65536):
+            problems.append(f"server.port fuera de rango: {self.server.port}")
+
+        if self.auth.max_failures < 1:
+            problems.append("auth.max_failures debe ser >= 1")
+        if self.auth.lockout_minutes < 1:
+            problems.append("auth.lockout_minutes debe ser >= 1")
+        if self.auth.session_hours < 1:
+            problems.append("auth.session_hours debe ser >= 1")
+
+        if self.reset.mode not in RESET_MODES:
+            problems.append(
+                f"reset.mode inválido: {self.reset.mode!r} (usa uno de {', '.join(RESET_MODES)})"
+            )
+
+        if problems:
+            raise ConfigError("\n".join(problems))
+
+
+def _section(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    table = doc.get(name, {})
+    if not isinstance(table, dict):
+        raise ConfigError(f"[{name}] debe ser una tabla TOML")
+    return table
+
+
+def _as_str(value: Any, where: str, default: str = "") -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ConfigError(f"{where} debe ser texto")
+    return value
+
+
+def _as_int(value: Any, where: str, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where} debe ser un entero")
+    return value
+
+
+def _resolve(value: Any, where: str, base: Path, default: str | None = None) -> Path | None:
+    raw = _as_str(value, where, default if default is not None else "")
+    if raw.strip() == "":
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    return path.resolve()
+
+
+def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
+    """Carga `panel.toml`. No valida (ver `Config.validate`)."""
+    env_map: Mapping[str, str] = os.environ if env is None else env
+    cfg_path = Path(path).expanduser()
+    if not cfg_path.is_file():
+        raise ConfigError(f"no existe el fichero de configuración: {cfg_path}")
+    try:
+        text = cfg_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"no se puede leer {cfg_path}: {exc}") from exc
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"TOML inválido en {cfg_path}: {exc}") from exc
+
+    base = cfg_path.resolve().parent
+    server = _section(doc, "server")
+    auth = _section(doc, "auth")
+    dayz = _section(doc, "dayz")
+    rcon = _section(doc, "rcon")
+    reset = _section(doc, "reset")
+
+    cfg = Config(path=cfg_path)
+    cfg.server = ServerConfig(
+        bind=_as_str(server.get("bind"), "server.bind", "0.0.0.0"),
+        port=_as_int(server.get("port"), "server.port", 8443),
+        data_dir=_resolve(server.get("data_dir"), "server.data_dir", base, "data") or (base / "data"),
+    )
+    cfg.auth = AuthConfig(
+        password_hash=_as_str(auth.get("password_hash"), "auth.password_hash", "").strip(),
+        max_failures=_as_int(auth.get("max_failures"), "auth.max_failures", 5),
+        lockout_minutes=_as_int(auth.get("lockout_minutes"), "auth.lockout_minutes", 15),
+        session_hours=_as_int(auth.get("session_hours"), "auth.session_hours", 12),
+    )
+    cfg.dayz = DayzConfig(
+        profile_dir=_resolve(dayz.get("profile_dir"), "dayz.profile_dir", base),
+        players_db=_resolve(dayz.get("players_db"), "dayz.players_db", base),
+        adm_glob=_as_str(dayz.get("adm_glob"), "dayz.adm_glob", "*.ADM") or "*.ADM",
+    )
+    cfg.rcon = RconConfig(
+        host=_as_str(rcon.get("host"), "rcon.host", "127.0.0.1"),
+        port=_as_int(rcon.get("port"), "rcon.port", 2306),
+        password=_as_str(rcon.get("password"), "rcon.password", ""),
+        timeout=float(rcon.get("timeout", 2.5) or 2.5),
+    )
+    cfg.reset = ResetConfig(mode=(_as_str(reset.get("mode"), "reset.mode", "delete") or "delete").strip().lower())
+
+    # El env gana sobre el fichero (SPEC §2).
+    env_password = env_map.get("SGPANEL_RCON_PASSWORD")
+    if env_password:
+        cfg.rcon.password = env_password
+
+    return cfg

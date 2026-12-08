@@ -1,0 +1,70 @@
+{
+    "m_ConfigVersion": 5,
+    "m_MaxGroupSize": 6,
+    "m_BuildRadiusMeters": 30,
+    "m_TerritoryRadiusMeters": 500,
+    "m_InviteDurationSeconds": 10,
+    "m_GroupNameMinLength": 3,
+    "m_GroupNameMaxLength": 24,
+    "m_TierDeployLimits": [
+        8,
+        12,
+        16
+    ],
+    "m_TierDurations": [
+        172800,
+        432000,
+        604800
+    ],
+    "m_MaxGardenPlotsPerFlag": 3,
+    "m_FlagRaiseRatePerSecond": 0.15000000596046449,
+    "m_FlagLowerRatePerSecond": 0.07999999821186066,
+    "m_TierFlagActionsEnabled": [
+        1,
+        1,
+        1
+    ],
+    "m_DestroyDeployedOnDissolve": 0,
+    "m_EnforceContainerDropRestrictions": 1,
+    "m_FurnitureExcludedTypes": [
+        "BatteryCharger",
+        "FireplaceBase",
+        "FireplaceIndoor",
+        "Fireplace",
+        "TrapBase",
+        "BearTrap",
+        "LandMineTrap",
+        "TripwireTrap",
+        "ExpansionMarketBoxContainer",
+        "ExpansionFlag",
+        "Trader_Base",
+        "TraderBase",
+        "CarScript",
+        "Transport",
+        "Plastic_Explosive",
+        "ImprovisedExplosive",
+        "ClaymoreMine"
+    ],
+    "m_EnablePlots": 1,
+    "m_EnableGreenhouseAsPlot": 0,
+    "m_GreenhouseWhitelist": [],
+    "m_NoBaseRequiredTypes": [
+        "LFPG_FlagKit_T1"
+    ],
+    "m_UnrestrictedTypes": [],
+    "m_FurnitureCountedTypes": [
+        "WoodenCrate",
+        "SeaChest",
+        "Barrel_ColorBase"
+    ],
+    "m_NoDropInForeignTerritoryTypes": [
+        "WoodenCrate"
+    ],
+    "m_RecalibrationIntervalSeconds": 1800,
+    "m_MinRefreshLifetime": 86400,
+    "m_BatteryDrainPerSecond": 0.009999999776482582,
+    "m_PowerGridConsumption": 10.0,
+    "m_RpcThrottleMs": 500,
+    "m_PlayerSyncDelayMs": 2000,
+    "m_ValidationTickSeconds": 60
+}

@@ -1,0 +1,218 @@
+"""Cliente RCon de BattlEye v2 sobre UDP, sin dependencias (SPEC §4.5).
+
+Paquete: `b"BE" + CRC32(body) LE + body`, `body = b"\\xff" + tipo + payload`.
+Tipos: 0x00 login (cliente) / respuesta de login (servidor), 0x01 comando y su
+respuesta, 0x02 mensaje del servidor (el cliente lo ackea con el mismo seq).
+"""
+
+from __future__ import annotations
+
+import re
+import socket
+import struct
+import time
+import zlib
+from dataclasses import dataclass
+
+type_login = 0x00
+type_command = 0x01
+type_message = 0x02
+
+MAX_PACKET = 4096
+
+
+class RconError(Exception):
+    """Fallo de red, protocolo o timeout."""
+
+
+class RconAuthError(RconError):
+    """Contraseña RCon rechazada."""
+
+
+def build_packet(packet_type: int, payload: bytes = b"") -> bytes:
+    body = b"\xff" + bytes([packet_type & 0xFF]) + payload
+    crc = zlib.crc32(body) & 0xFFFFFFFF
+    return b"BE" + struct.pack("<I", crc) + body
+
+
+def parse_packet(data: bytes) -> tuple[int, bytes] | None:
+    if len(data) < 8 or data[:2] != b"BE":
+        return None
+    (crc,) = struct.unpack("<I", data[2:6])
+    body = data[6:]
+    if not body or body[0] != 0xFF:
+        return None
+    if zlib.crc32(body) & 0xFFFFFFFF != crc:
+        return None
+    return body[1], body[2:]
+
+
+@dataclass(frozen=True)
+class RconPlayer:
+    num: int
+    ip: str
+    port: int
+    ping: int | None
+    guid: str
+    name: str
+
+
+_PLAYER_RE = re.compile(r"^\s*(\d+)\s+(\S+?):(\d+)\s+(?:(\d+)\s+)?([0-9a-fA-F]{32})\s*(.*?)\s*$")
+
+
+def parse_players(text: str) -> list[RconPlayer]:
+    players: list[RconPlayer] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        match = _PLAYER_RE.match(line)
+        if not match:
+            continue
+        players.append(
+            RconPlayer(
+                num=int(match.group(1)),
+                ip=match.group(2),
+                port=int(match.group(3)),
+                ping=int(match.group(4)) if match.group(4) is not None else None,
+                guid=match.group(5).lower(),
+                name=match.group(6),
+            )
+        )
+    return players
+
+
+def find_player(players: list[RconPlayer], guid: str) -> RconPlayer | None:
+    wanted = guid.strip().lower()
+    for player in players:
+        if player.guid.lower() == wanted:
+            return player
+    return None
+
+
+class RconClient:
+    def __init__(self, host: str, port: int, password: str, timeout: float = 2.5):
+        self.host = host
+        self.port = int(port)
+        self.password = password or ""
+        self.timeout = max(0.1, float(timeout))
+        self._sock: socket.socket | None = None
+        self._seq = 0
+        self.messages: list[str] = []
+
+    # -- ciclo de vida ----------------------------------------------------
+    def __enter__(self) -> "RconClient":
+        self.connect()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            finally:
+                self._sock = None
+
+    def connect(self) -> None:
+        if not self.password:
+            raise RconAuthError("contraseña RCon vacía: configura [rcon] password o SGPANEL_RCON_PASSWORD")
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        except OSError as exc:  # pragma: no cover - entorno sin red
+            raise RconError(f"no se puede crear el socket UDP: {exc}") from exc
+        sock.settimeout(min(0.5, self.timeout))
+        self._sock = sock
+        deadline = time.monotonic() + self.timeout
+        last_error = "sin respuesta"
+        while time.monotonic() < deadline:
+            try:
+                sock.sendto(build_packet(type_login, self.password.encode("utf-8")), (self.host, self.port))
+            except OSError as exc:
+                raise RconError(f"RCon no responde en {self.host}:{self.port}: {exc}") from exc
+            try:
+                data, _addr = sock.recvfrom(MAX_PACKET)
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                raise RconError(f"RCon no responde en {self.host}:{self.port}: {exc}") from exc
+            packet = parse_packet(data)
+            if packet is None:
+                continue
+            packet_type, payload = packet
+            if packet_type != type_login:
+                continue
+            if payload[:1] == b"\x01":
+                return
+            raise RconAuthError("RCon rechazó la contraseña")
+        raise RconError(f"RCon no responde en {self.host}:{self.port} ({last_error})")
+
+    # -- comandos ---------------------------------------------------------
+    def _next_seq(self) -> int:
+        self._seq = (self._seq % 255) + 1
+        return self._seq
+
+    def _send(self, packet_type: int, payload: bytes) -> None:
+        if self._sock is None:
+            raise RconError("cliente RCon no conectado")
+        try:
+            self._sock.sendto(build_packet(packet_type, payload), (self.host, self.port))
+        except OSError as exc:
+            raise RconError(f"envío RCon fallido: {exc}") from exc
+
+    def command(self, command: str, idle_timeout: float = 0.3) -> str:
+        """Envía un comando y devuelve la respuesta concatenada."""
+        if not command.strip():
+            raise ValueError("comando RCon vacío")
+        if self._sock is None:
+            raise RconError("cliente RCon no conectado")
+        seq = self._next_seq()
+        self._send(type_command, bytes([seq]) + command.encode("utf-8"))
+
+        self._sock.settimeout(self.timeout)
+        chunks: list[bytes] = []
+        deadline = time.monotonic() + self.timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._sock.settimeout(remaining)
+            try:
+                data, _addr = self._sock.recvfrom(MAX_PACKET)
+            except socket.timeout:
+                break
+            except OSError as exc:
+                raise RconError(f"RCon no responde: {exc}") from exc
+            packet = parse_packet(data)
+            if packet is None:
+                continue
+            packet_type, payload = packet
+            if packet_type == type_message and payload:
+                self.messages.append(payload[1:].decode("utf-8", errors="replace"))
+                self._ack(payload[:1])
+                continue
+            if packet_type != type_command or not payload:
+                continue
+            if payload[0] != seq:
+                continue
+            data_bytes = payload[1:]
+            if not data_bytes:
+                if chunks:
+                    break
+                continue
+            chunks.append(data_bytes)
+            # El servidor puede trocear: esperar más paquetes con timeout corto.
+            deadline = time.monotonic() + max(idle_timeout, 0.05)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+
+    def _ack(self, seq_bytes: bytes) -> None:
+        try:
+            self._send(type_message, seq_bytes[:1])
+        except RconError:
+            pass
+
+    def players(self) -> list[RconPlayer]:
+        return parse_players(self.command("players"))
+
+    def kick(self, number: int, reason: str) -> str:
+        return self.command(f"kick {int(number)} {reason}".strip())

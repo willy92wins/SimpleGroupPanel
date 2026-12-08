@@ -1,0 +1,26 @@
+# Copia este fichero a panel.toml y rellena los valores.
+# La contraseña se genera con: python -m sgpanel set-password
+
+[server]
+bind = "0.0.0.0"
+port = 8443
+data_dir = "./data"            # panel.db, cert, key, backups/
+
+[auth]
+password_hash = ""             # argon2id; vacío => el servicio NO arranca
+max_failures = 5               # fallos por IP antes del bloqueo
+lockout_minutes = 15
+session_hours = 12
+
+[dayz]
+profile_dir = ""               # carpeta -profiles= del servidor (contiene SimpleGroup/ y los .ADM)
+players_db = ""                # .../mpmissions/<mision>/storage_1/players.db
+adm_glob = "*.ADM"
+
+[rcon]
+host = "127.0.0.1"
+port = 2306
+password = ""                  # o variable de entorno SGPANEL_RCON_PASSWORD (gana el env)
+
+[reset]
+mode = "delete"               # delete (defecto, verificado) | alive0 | pending (botón deshabilitado) | queued

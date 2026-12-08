@@ -1,0 +1,11 @@
+{
+    "m_Version": 2,
+    "m_ExpectedGroups": 1,
+    "m_Digest": "adler32:35188:25921",
+    "m_PayloadBytes": 349,
+    "m_PayloadParts": [
+        "{\"m_Version\":1,\"m_Groups\":[{\"m_GroupID\":\"grp_167104_167104_96732_000001\",\"m_GroupName\":\"Nexo\",\"m_LeaderUID\":\"76561190000000001\",",
+        "\"m_Members\":[{\"m_PlayerUID\":\"76561190000000001\",\"m_PlayerName\":\"Dev\",\"m_JoinTimestamp\":167104}],\"m_Tier\":3,\"m_DeployedCount\":0,\"",
+        "m_GardenPlotCount\":0,\"m_FlagPosition\":[12913.6787109375,5.233400344848633,9299.7041015625]}]}"
+    ]
+}

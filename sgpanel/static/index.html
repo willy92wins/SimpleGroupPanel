@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Consola — SimpleGroup Panel</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <h1>SimpleGroup <span>Panel</span></h1>
+  <div class="topbar-right">
+    <span id="clock" class="clock">—</span>
+    <button id="logout" class="ghost" type="button">Salir</button>
+  </div>
+</header>
+
+<section id="health" class="health" aria-live="polite"></section>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-tab="players" role="tab">Jugadores</button>
+  <button class="tab" data-tab="groups" role="tab">Grupos</button>
+  <button class="tab" data-tab="audit" role="tab">Auditoría</button>
+  <button id="refresh" class="ghost small" type="button">Actualizar</button>
+</nav>
+
+<main>
+  <section id="tab-players" class="panel-tab active">
+    <input id="search" type="search" placeholder="Buscar por nombre, Steam64, UID o grupo…">
+    <table>
+      <thead>
+        <tr>
+          <th>Jugador</th><th>Online</th><th>Steam64</th><th>Grupo</th><th>Rol</th>
+          <th>Alive</th><th>Último evento ADM</th><th>Posición</th>
+        </tr>
+      </thead>
+      <tbody id="players-body"><tr><td colspan="8" class="empty">Cargando…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section id="tab-groups" class="panel-tab">
+    <table>
+      <thead>
+        <tr>
+          <th>Grupo</th><th>Líder</th><th>Miembros</th><th>Tier</th><th>Desplegables</th>
+          <th>Parcelas</th><th>Vehículos</th><th>Bandera</th><th>Online</th>
+        </tr>
+      </thead>
+      <tbody id="groups-body"><tr><td colspan="9" class="empty">Cargando…</td></tr></tbody>
+    </table>
+    <p class="hint" id="config-note"></p>
+    <dl class="modconfig" id="modconfig"></dl>
+  </section>
+
+  <section id="tab-audit" class="panel-tab">
+    <table>
+      <thead><tr><th>Hora</th><th>Acción</th><th>Quién</th><th>Objetivo</th><th>Resultado</th><th>Detalle</th></tr></thead>
+      <tbody id="audit-body"><tr><td colspan="6" class="empty">Cargando…</td></tr></tbody>
+    </table>
+  </section>
+</main>
+
+<aside id="detail" class="detail hidden" aria-live="polite">
+  <button id="detail-close" class="ghost small" type="button">Cerrar</button>
+  <div id="detail-body"></div>
+</aside>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
