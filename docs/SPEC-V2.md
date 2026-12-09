@@ -1,6 +1,6 @@
 # V2: ficha del jugador con inventario e incidencias — especificación (BORRADOR)
 
-Estado: borrador para que el dueño decida los puntos de §8. Nada de esto está implementado.
+Estado: decisiones del dueño cerradas el 2026-12-09 (§8). Nada de esto está implementado todavía.
 Origen del alcance: council del 2026-12-08 («Panel admin SimpleGroups», hoja de ruta V1 / V1.5 / V2) y
 `SPEC.md` §8 («incidencias, inventario (V2)»).
 
@@ -12,10 +12,9 @@ Origen del alcance: council del 2026-12-08 («Panel admin SimpleGroups», hoja d
 | **V2b** | Edición del inventario: borrar una pieza, añadir una pieza por clase | Sí: acciones `inventory_remove` e `inventory_add` | V2a |
 | **V2c** | Bandeja de incidencias | Sí: registro de eventos del mod (§3) | Independiente de V2a/b |
 
-Orden propuesto: V2a → V2b → V2c. V2c puede ir en paralelo a V2a/b porque toca otra parte del mod.
+Orden decidido: V2a → V2b → V2c.
 
-**Fuera de V2** (ver §7): bans contra CFTools (versión posterior a V2), roles/multiusuario, edición de
-personajes desconectados.
+**Fuera de V2** (ver §7): bans contra CFTools (versión posterior a V2), roles/multiusuario.
 
 Los cambios del mod los implementa la sesión del mod contra este documento y contra
 `docs/ADMIN-QUEUE.md` v2 (§1); el panel no toca el repo del mod.
@@ -27,7 +26,7 @@ Se amplía `docs/ADMIN-QUEUE.md` (mismo directorio, mismos plazos, misma activac
 - `m_Version` pasa a **2**. El mod v2 acepta órdenes v1 y v2; el panel V2 solo encola v2 si
   `status.json` dice `m_Version >= 2`, y si no, la ficha muestra «el mod no soporta inventario» (no 503
   genérico).
-- `status.json` v2: `{"m_Version": 2, "m_PollSeconds": 5, "m_Actions": ["remove_member", "dissolve_group", "inventory_snapshot", "inventory_remove", "inventory_add"]}`.
+- `status.json` v2: `{"m_Version": 2, "m_PollSeconds": 5, "m_Actions": ["remove_member", "dissolve_group", "inventory_snapshot", "inventory_remove", "inventory_add", "inventory_cancel"]}`.
   El panel habilita cada botón según `m_Actions`.
 - Campo nuevo opcional en la orden: `m_Args` (objeto). Las órdenes v1 lo omiten.
 - Resultado v2: campo nuevo opcional `m_Data` (objeto). Tamaño máximo del `outbox/<id>.json`: 256 KB;
@@ -62,6 +61,7 @@ El mod busca al jugador **conectado** por `GetPlainId()`. Si no está → `not_o
 ```json
 {
   "net": [low, high],
+  "path": [{"slot": "Shoulder"}, {"slot": "Mag"}],
   "type": "Mag_STANAG_30Rnd",
   "slot": "Shoulder",
   "health01": 0.72,
@@ -116,10 +116,39 @@ búsqueda global). Debe coincidir `GetType()` con `type`. Borra el objeto **y su
 | `type_mismatch` | `net` existe pero `GetType()` no casa con `type` |
 | `bad_class` | `inventory_add` con una clase que no existe o no es de inventario |
 | `no_space` | No cabe donde se pidió |
+| `queued` | **No final.** Jugador desconectado; la orden espera en `pending/` (§1.5) |
+| `cancelled` | Pendiente cancelada desde el panel |
+| `expired` | Pendiente de más de 30 días |
 
 Tras `not_found` o `type_mismatch`, el panel pide una foto nueva y no reintenta la orden.
 
-Edición con el jugador **desconectado**: no en V2 (ver §8, decisión 2). El mod responde `not_online`.
+### 1.5 Jugador desconectado: foto al salir y cola al reconectar
+
+Decisión del dueño: las ediciones a un jugador desconectado se encolan y se aplican cuando vuelve.
+
+- **Foto al salir.** Al desconectarse un jugador vivo, el mod escribe
+  `$profile:SimpleGroup/admin/snapshots/<steam64>.json` con el mismo formato que `m_Data` de §1.1 y
+  `"source": "disconnect"`. `inventory_snapshot` de un jugador desconectado devuelve esa foto con
+  `m_Result = "ok"` y `m_Data.source = "disconnect"` (o `not_online` si no hay foto). El panel muestra
+  la fecha de la foto.
+- **Direccionamiento estable.** `net` no sobrevive a un reinicio, así que en la cola cada objeto se
+  identifica por **ruta** desde el jugador y por `type`:
+  `"path": [{"slot": "Back"}, {"cargo": [row, col]}, {"slot": "Mag"}]`. La foto incluye `path` en
+  cada `<item>`. Con el jugador conectado, `inventory_remove` acepta `net` o `path`; desconectado, solo
+  `path`. `inventory_add` con `parent_path` en lugar de `parent_net`.
+- **Encolado.** Si el jugador no está conectado, el mod mueve la orden a
+  `admin/pending/<steam64>/<id>.json`, escribe `outbox/<id>.json` con `m_Result = "queued"` (resultado
+  **no final**) y borra el `inbox`. La cola sobrevive a reinicios (está en disco).
+- **Aplicación.** Cuando el jugador vuelve y su personaje ya está cargado y vivo, el mod aplica sus
+  órdenes pendientes en orden de nombre y, por cada una, reescribe `outbox/<id>.json` (tmp + rename)
+  con el resultado final. Si el personaje es nuevo (murió o se reseteó), todas las pendientes terminan
+  en `not_found` con `m_Detail = "character changed"`.
+- **Panel.** Guarda las órdenes `queued` como pendientes (tabla `inventory_ops`, estado `queued`), no
+  borra su `outbox` hasta tener un resultado final, y lo vuelve a mirar en segundo plano cada minuto.
+  Se pueden cancelar desde el panel solo mientras el jugador siga desconectado: el panel encola
+  `inventory_cancel {"id": "<id pendiente>"}` y el mod borra el pendiente y deja `cancelled` en su
+  `outbox`.
+- **Caducidad.** Una pendiente de más de 30 días la cierra el mod con `expired`.
 
 ## 2. Panel: ficha del jugador (V2a/V2b)
 
@@ -130,8 +159,9 @@ Edición con el jugador **desconectado**: no en V2 (ver §8, decisión 2). El mo
   - `POST /api/players/{steam64}/inventory/add` `{type, parent_net, quantity, confirm: true}`.
 - **Auditoría**: tabla nueva `inventory_ops` (quién, cuándo, jugador, acción, objeto, resultado) y foto
   de antes y después (JSON comprimido) para cada edición.
-- **Precondición**: jugador conectado según RCon antes de encolar (si RCon falla, se encola igual: el mod
-  responde `not_online` si no está; aquí la fuente de verdad es el mod, no RCon).
+- **Conectado o no**: el panel no lo decide; la fuente de verdad es el mod (aplica o encola, §1.5).
+  La ficha muestra si la foto es en vivo o «al desconectar, hace N h» y las órdenes pendientes con su
+  botón de cancelar.
 - **UI** (la hace Astra): pestaña «Inventario» en la ficha del jugador, con equipo por ranuras, rejillas
   de carga a escala (fila, columna, tamaño), panel de detalle del objeto seleccionado y la antigüedad
   de la foto («foto de hace 2 s»). Borrar y añadir piden confirmación en el diálogo propio. Añadir lleva
@@ -147,20 +177,16 @@ el panel borra los de más de 30 días.
 {"v": 1, "t": "2026-12-09T18:40:12Z", "type": "member_removed", "group": "<groupID>", "uid": "<steam64>", "by": "<steam64|admin|system>", "reason": "left|kicked|admin|last_member"}
 ```
 
-Tipos mínimos (los que marcó el council como críticos o altos):
+Tipos de V2 (solo los que necesitan las reglas elegidas por el dueño, §4):
 
 | `type` | Dónde se engancha en el mod | Campos extra |
 |---|---|---|
-| `group_created` | creación del grupo | `name`, `leader` |
-| `member_added` | `AddMember` | `uid`, `by` |
-| `member_removed` | `RemoveMember` y handlers de salir/expulsar | `uid`, `by`, `reason` |
-| `leader_changed` | `TransferLeadership` y sucesión | `from`, `to`, `reason` |
-| `group_renamed` | `HandleSetGroupName` | `old`, `new` |
-| `group_dissolved` | llamadores de `DissolveGroup` | `reason` (`flag_deleted`, `orphan`, `stale`, `last_member`, `admin`) |
-| `flag_abandoned` | rama de último miembro / disolución | `pos` |
-| `build_blocked` | puntos de log de construcción bloqueada | `uid`, `count` (agregado por grupo y sondeo) |
+| `build_blocked` | puntos de log de construcción/colocación bloqueada | `uid`, `group`, `count`, `kind` (agregado por jugador y sondeo) |
 | `save_failed` | fallo de `SaveGroups` | `detail` |
 | `read_only` | arranque con `m_GroupsLoadFailed` | — |
+
+El formato admite más tipos (altas, bajas, líder, disoluciones) para versiones posteriores sin cambiar
+la versión `v`.
 
 Activación con `m_EventsEnabled` (por defecto false), misma migración de config que el canal.
 **[DESIGN]**: los nombres de función son los del council; la sesión del mod cita `path:line` reales.
@@ -174,11 +200,11 @@ Activación con `m_EventsEnabled` (por defecto false), misma migración de confi
 | Regla | Severidad | Fuente |
 |---|---|---|
 | Mod en solo lectura / fallo de guardado | crítica | `read_only`, `save_failed`, salud V1 |
-| Bandera abandonada | aviso | `flag_abandoned` |
-| Grupo disuelto por causa no voluntaria (`orphan`, `stale`, `flag_deleted`) | aviso | `group_dissolved` |
-| Expulsión o cambio de líder | info | `member_removed` (`kicked`), `leader_changed` |
-| Muchas construcciones bloqueadas de un mismo jugador en un día (umbral en config) | aviso | `build_blocked` |
-| Bandera que caduca pronto con 0 miembros conectados | aviso | `groups.json` + RCon (sin evento nuevo) |
+| Muchas construcciones bloqueadas de un mismo jugador en un día (umbral `[incidents] build_blocked_per_day`, defecto 20) | aviso | `build_blocked` |
+| Bandera que caduca en menos de `[incidents] flag_expiry_hours` (defecto 24) con 0 miembros conectados | aviso | `groups.json` + RCon (sin evento nuevo) |
+
+Reglas elegidas por el dueño el 2026-12-09. Bandera abandonada, disoluciones, expulsiones y cambios de
+líder quedan fuera de V2.
 
 - UI (Astra): pestaña «Incidencias» con abiertas / historial, filtro por severidad, enlace a la ficha del
   grupo o del jugador, y cierre con nota.
@@ -198,8 +224,9 @@ Activación con `m_EventsEnabled` (por defecto false), misma migración de confi
 2. Ingesta de eventos: fixture `.jsonl` con todos los tipos → incidencias esperadas; línea corrupta →
    se salta y se cuenta, no para la ingesta.
 3. E2E en DayZDiag (con el OK del dueño): snapshot real de «Dev» con objetos conocidos; borrar uno y
-   comprobar con `loadout_get` del dayz-mcp; añadir uno y comprobarlo igual; jugador desconectado →
-   `not_online`.
+   comprobar con `loadout_get` del dayz-mcp; añadir uno y comprobarlo igual. Cola: desconectar, encolar
+   un borrado y un añadido por `path` (→ `queued`), reiniciar el servidor, reconectar y comprobar los dos
+   resultados finales y el inventario; y un caso con personaje nuevo → `not_found` «character changed».
 
 Tope: 2 rondas de revisión, cierra el gate.
 
@@ -209,15 +236,15 @@ Tope: 2 rondas de revisión, cierra el gate.
   en lugar de (o además de) BattlEye RCon. Se diseña en una versión posterior a V2. Hasta entonces, los
   bans de V1.6 por RCon quedan como están y el README lo dice.
 - Roles y multiusuario.
-- Editar el inventario de jugadores desconectados.
 - Telemetría en vivo del mapa (posición de jugadores conectados por el canal): candidato a V2.x.
 
-## 8. Decisiones del dueño
+## 8. Decisiones del dueño (2026-12-09)
 
-1. **Orden de fases.** Propuesta: V2a (lectura) → V2b (edición) → V2c (incidencias).
-2. **Jugador desconectado.** Propuesta: V2 solo edita con el jugador conectado (`not_online`). La cola
-   «aplicar al reconectar» que mencionó el council queda fuera: añade estado en el mod y casos de carrera.
-3. **Añadir objetos: qué clases.** Propuesta: cualquier clase de inventario que el mod valide, con un
-   buscador sobre una lista de clases que genera el propio panel desde los `types.xml` de la misión.
-   Alternativa: lista blanca corta en `panel.toml`.
-4. **Incidencias: reglas.** La tabla de §4 es la propuesta; quitar o añadir reglas antes de implementar.
+1. **Orden de fases:** V2a (lectura) → V2b (edición) → V2c (incidencias).
+2. **Jugador desconectado:** las ediciones se encolan y se aplican al reconectar (§1.5), con foto al
+   desconectar y direccionamiento por ruta.
+3. **Añadir objetos:** cualquier clase de inventario que valide el mod, con un buscador sobre la lista
+   que el panel saca de los `types.xml` de la misión (`[dayz] types_xml`, ruta o glob; sin ella, campo
+   de texto libre).
+4. **Incidencias:** solo lectura / fallo de guardado, construcciones bloqueadas y bandera que caduca
+   sin miembros conectados (§4).
