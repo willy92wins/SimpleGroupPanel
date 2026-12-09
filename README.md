@@ -57,6 +57,16 @@ Cómo se activa en el mod (`config.json` del mod, migración de config):
 
 Sin el mod actualizado a la versión con canal (o con el canal desactivado) el panel sigue funcionando igual: el resto de funciones no cambian.
 
+## V2a — ficha de inventario (solo lectura)
+
+Requiere un mod con **canal de órdenes v2** (`m_Version: 2` en `status.json` y `inventory_snapshot` dentro de `m_Actions`). Con el mod v1 el panel sigue funcionando, pero el inventario responde `409` con «el mod no soporta inventario (actualízalo)»; no es un fallo del panel.
+
+- `POST /api/players/{steam64}/inventory/snapshot` (con sesión y CSRF, como el resto de rutas que escriben): encola `inventory_snapshot`, espera el resultado con los plazos del canal (`3 * m_PollSeconds + 10` s, más 30 s de cortesía si el mod ya cogió la orden) y devuelve `{status, result, data, source, taken_at}`.
+- `source` es `live` para una foto en vivo y `disconnect` cuando el mod devuelve la foto guardada al desconectarse (`docs/SPEC-V2.md` §1.5); `taken_at` es la fecha que dé el mod o, si no la manda, el momento en que el panel recibió la foto.
+- `not_online` y `not_alive` llegan con HTTP 200 y ese `result`: significan que el mod no pudo leer el inventario, no un error del panel. Canal no vivo: `503`. `m_Data` malformado o fuera de límites (profundidad > 6, más de 400 objetos): `502` controlado, sin traza.
+- Cada consulta queda en `inventory_ops` de `panel.db` (quién, cuándo, Steam64, acción, resultado y número de objetos) y en la auditoría. La foto no se guarda en la base de datos.
+- Un `outbox/<id>.json` de más de 256 KB se trata como `failed` («snapshot too large»), según el contrato v2.
+
 ## Mapa
 
 El repositorio **no** incluye ninguna imagen del juego (las texturas son de Bohemia Interactive). El mapa puede llegar por dos vías:

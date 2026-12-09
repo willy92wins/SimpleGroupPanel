@@ -93,10 +93,10 @@ def write_groups(profile: Path, groups: dict[str, dict]) -> None:
 class PersistingFakeMod(FakeMod):
     """El cambio queda en `groups.json` antes de publicar el outbox (como el mod)."""
 
-    def _execute(self, path: Path, order_id: str) -> tuple[str, str]:
-        code, detail = super()._execute(path, order_id)
+    def _execute(self, path: Path, order_id: str) -> tuple[str, str, dict | None]:
+        code, detail, data = super()._execute(path, order_id)
         write_groups(self.profile, self.groups)
-        return code, detail
+        return code, detail, data
 
 
 class ModLoop(threading.Thread):

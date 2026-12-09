@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import threading
@@ -14,7 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 
-from . import actions, audit, identity, orders, tls
+from . import actions, audit, identity, inventory, orders, tls
 from .auth import AuthService, csrf_matches, new_csrf_token
 from .config import Config
 from .rcon import RconClient, RconError
@@ -692,6 +693,27 @@ def create_app(cfg: Config) -> FastAPI:
         if row is None:
             return order_error("orden desconocida", 404)
         return JSONResponse({"ok": True, **row})
+
+    # -- inventario (V2a, docs/SPEC-V2.md §1.1 y §2) -----------------------
+    @app.post("/api/players/{steam64}/inventory/snapshot", dependencies=protected)
+    async def api_inventory_snapshot(steam64: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        await _form_or_json(request)
+        try:
+            steam = str(identity.normalize_steam64(steam64))
+        except identity.IdentityError:
+            return order_error("Steam64 inválido", 400)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            order_id, _channel = inventory.start_snapshot(cfg, steam, actor)
+        except inventory.InventoryError as exc:
+            return order_error(exc.detail, exc.status_code)
+        row, doc = await inventory.await_result(cfg, order_id)
+        status_code, body = inventory.complete(cfg, order_id, row, doc)
+        if not body.get("ok"):
+            body.setdefault("error", body.get("detail") or "sin resultado del mod")
+        return JSONResponse(body, status_code=status_code)
 
     def _static_response(name: str, media_type: str) -> Response:
         path = STATIC_DIR / name

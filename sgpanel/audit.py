@@ -60,6 +60,24 @@ CREATE TABLE IF NOT EXISTS admin_orders (
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_orders_status ON admin_orders(status, created);
+
+-- Auditoría de inventario (V2a, docs/SPEC-V2.md §2): una fila por orden de
+-- inventario. Nunca se guarda la foto: para el snapshot, solo el número de objetos.
+CREATE TABLE IF NOT EXISTS inventory_ops (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id     TEXT NOT NULL DEFAULT '',
+    at           REAL NOT NULL,
+    finished     REAL,
+    actor        TEXT NOT NULL DEFAULT '',
+    steam64      TEXT NOT NULL DEFAULT '',
+    action       TEXT NOT NULL DEFAULT '',
+    result       TEXT NOT NULL DEFAULT 'pending',
+    object_count INTEGER,
+    detail       TEXT NOT NULL DEFAULT ''
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_ops_order ON inventory_ops(order_id);
+CREATE INDEX IF NOT EXISTS idx_inventory_ops_steam ON inventory_ops(steam64, at);
 """
 
 
@@ -143,6 +161,85 @@ def get_state(db_path: str | Path, key: str, default: str = "") -> str:
         return row["value"] if row else default
     finally:
         conn.close()
+
+
+# -- inventario (V2a) -------------------------------------------------------
+
+
+def begin_inventory_op(
+    db_path: str | Path,
+    order_id: str,
+    actor: str,
+    steam64: str,
+    action: str,
+    at: float | None = None,
+) -> None:
+    """Registra la orden de inventario en `pending` (idempotente por order_id)."""
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO inventory_ops (order_id, at, actor, steam64, action, result) "
+            "VALUES (?, ?, ?, ?, ?, 'pending') "
+            "ON CONFLICT(order_id) DO NOTHING",
+            (order_id, stamp, actor, steam64, action),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def finish_inventory_op(
+    db_path: str | Path,
+    order_id: str,
+    result: str,
+    object_count: int | None = None,
+    detail: str = "",
+    at: float | None = None,
+) -> None:
+    """Cierra la fila de `inventory_ops` con el resultado final."""
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE inventory_ops SET result = ?, object_count = ?, detail = ?, finished = ? "
+            "WHERE order_id = ?",
+            (result, object_count, detail, stamp, order_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_inventory_op(db_path: str | Path, order_id: str) -> dict[str, Any] | None:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail "
+            "FROM inventory_ops WHERE order_id = ?",
+            (order_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
+def recent_inventory_ops(db_path: str | Path, limit: int = 200) -> list[dict[str, Any]]:
+    limit = max(1, min(int(limit), 1000))
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail "
+            "FROM inventory_ops ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
 
 
 def add_pending_reset(db_path: str | Path, uid: str, requested_by: str, note: str = "") -> None:

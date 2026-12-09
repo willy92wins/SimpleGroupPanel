@@ -36,7 +36,8 @@ def remember_poll_seconds(cfg: Config, poll_seconds: int | None) -> None:
         audit.set_state(cfg.db_path, POLL_STATE_KEY, str(poll_seconds))
 
 
-def _poll_seconds(cfg: Config, channel: dict[str, Any]) -> int:
+def poll_seconds(cfg: Config, channel: dict[str, Any]) -> int:
+    """Sondeo del mod para calcular plazos (el del canal o el último recordado)."""
     poll = channel.get("poll_seconds")
     if isinstance(poll, int) and poll > 0:
         return poll
@@ -45,6 +46,10 @@ def _poll_seconds(cfg: Config, channel: dict[str, Any]) -> int:
     except (TypeError, ValueError):
         remembered = 0
     return remembered if remembered > 0 else adminqueue.DEFAULT_POLL_SECONDS
+
+
+# Compatibilidad con el nombre privado que usaba `resolve_order`.
+_poll_seconds = poll_seconds
 
 
 def resolve_order(cfg: Config, order_id: str, now: float | None = None) -> dict[str, Any] | None:
@@ -124,6 +129,8 @@ def _close(
     if not transitioned:  # otro hilo/petición cerró antes: no duplicar auditoría
         return audit.get_order(cfg.db_path, row["id"])
     target = row["group_id"] if not row["player_uid"] else f"{row['group_id']}/{row['player_uid']}"
+    if row["player_uid"] and not row["group_id"]:
+        target = row["player_uid"]  # órdenes de inventario: no hay grupo
     audit.log(
         cfg.db_path,
         row["action"],
