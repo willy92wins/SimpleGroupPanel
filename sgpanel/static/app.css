@@ -176,6 +176,12 @@ td.empty { text-align: center; color: var(--muted); padding: 26px; }
 .detail dl { display: grid; grid-template-columns: 130px 1fr; gap: 6px 10px; margin: 12px 0 0; }
 .detail dt { color: var(--muted); font-size: 12.5px; }
 .detail dd { margin: 0; word-break: break-word; }
+.detail h3 { margin: 20px 0 6px; font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+
+.member-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.member-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
+.member-list .member-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.member-list .member-name .dot { align-self: center; }
 
 .toast {
   position: fixed;

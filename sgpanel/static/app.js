@@ -1,9 +1,22 @@
 "use strict";
 
 const POLL_MS = 15000;
-const state = { data: null, players: new Map(), filter: "", selected: null, tab: "players" };
+const ORDER_POLL_MS = 2000;
+const ORDER_MAX_POLLS = 60;
+const ADMIN_OFF = "Canal de admin inactivo: activa m_AdminQueueEnabled en config.json del mod";
+const ORDER_STATUS = {
+  ok: "aplicada",
+  error: "falló",
+  cancelled: "cancelada: el mod no la cogió, no se aplicó",
+  unknown: "sin confirmar: el mod la cogió pero no respondió, compruébalo en la lista de grupos",
+};
+const state = { data: null, players: new Map(), filter: "", selected: null, group: null, tab: "players" };
 
 const $ = (selector) => document.querySelector(selector);
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function esc(value) {
   return String(value === null || value === undefined ? "" : value)
@@ -106,6 +119,14 @@ function renderHealth(data) {
   box.appendChild(chip(health.players_db.ok ? "players.db OK (" + health.players_db.rows + ")" : "players.db ilegible", health.players_db.ok ? "ok" : "bad", health.players_db.error || ""));
   box.appendChild(chip("reset: " + health.reset_mode, health.reset_mode === "pending" ? "warn" : "ok"));
   box.appendChild(chip("reloj servidor: " + (health.server_time || "").replace("T", " ")));
+
+  const admin = data.admin_channel || { alive: false, reason: "sin datos del canal de admin" };
+  const adminAge = admin.age_seconds === null || admin.age_seconds === undefined ? "" : " (latido hace " + Math.round(admin.age_seconds) + " s)";
+  box.appendChild(chip(
+    admin.alive ? "Canal admin activo" + adminAge : "Canal admin inactivo",
+    admin.alive ? "ok" : "warn",
+    admin.reason || ""
+  ));
 }
 
 function visiblePlayers() {
@@ -150,7 +171,8 @@ function renderGroups() {
   } else {
     body.innerHTML = groups.map((group) => {
       const deploy = (group.deploy_limit === null ? "?" : group.deployed_count + "/" + group.deploy_limit);
-      return '<tr class="clickable" data-group="' + esc(group.id) + '">' +
+      const selected = state.group === group.id ? " selected" : "";
+      return '<tr class="clickable' + selected + '" data-group="' + esc(group.id) + '">' +
         "<td>" + esc(group.name) + "</td>" +
         "<td>" + esc(group.leader_name || group.leader_uid) + "</td>" +
         "<td>" + group.member_count + "</td>" +
@@ -208,6 +230,68 @@ async function loadAudit() {
 
 function renderDetail() {
   const panel = $("#detail");
+  if (state.group && state.data) {
+    const group = state.data.groups.find((item) => item.id === state.group);
+    if (group) {
+      renderGroupDetail(group);
+      panel.className = "detail";
+      return;
+    }
+    state.group = null; // el grupo desapareció (por ejemplo, tras disolverlo)
+  }
+  renderPlayerDetail(panel);
+}
+
+function groupGate() {
+  const channel = (state.data && state.data.admin_channel) || { alive: false };
+  return { disabled: channel.alive ? "" : " disabled", title: channel.alive ? "" : ADMIN_OFF };
+}
+
+function renderGroupDetail(group) {
+  const gate = groupGate();
+  const memberRows = group.members.map((member) => {
+    const leader = (group.leader_uid && member.steam64 === group.leader_uid) ||
+      (group.leader_name && member.name === group.leader_name);
+    return '<li><span class="member-name">' +
+      '<span class="dot ' + (member.online ? "on" : "off") + '" title="' + (member.online ? "online" : "offline") + '"></span>' +
+      esc(member.name || "sin nombre") +
+      (leader ? ' <span class="role-leader">líder</span>' : "") +
+      ' <span class="muted mono">' + esc(member.steam64 || "") + "</span>" +
+      (member.join_uptime_ms ? ' <span class="muted">· alta: ' + esc(fmtUptime(member.join_uptime_ms)) + "</span>" : "") +
+      "</span>" +
+      '<button class="danger small" data-remove="' + esc(member.steam64) + '"' + gate.disabled +
+      ' title="' + esc(gate.title) + '">Sacar del grupo</button></li>';
+  }).join("");
+  $("#detail-body").innerHTML =
+    "<h2>" + esc(group.name) + "</h2>" +
+    '<p class="muted mono">' + esc(group.id) + "</p>" +
+    '<div class="actions">' +
+    '<button id="btn-dissolve" class="danger"' + gate.disabled + ' title="' + esc(gate.title) + '">Disolver grupo</button>' +
+    "</div>" +
+    (gate.title ? '<p class="hint">' + esc(gate.title) + "</p>" : "") +
+    "<dl>" +
+    "<dt>Líder</dt><dd>" + esc(group.leader_name || group.leader_uid) + "</dd>" +
+    "<dt>Miembros</dt><dd>" + group.member_count + " (" + group.members_online + " online)</dd>" +
+    "<dt>Tier</dt><dd>" + esc(group.tier) + "</dd>" +
+    "<dt>Desplegables</dt><dd>" + group.deployed_count + "/" + (group.deploy_limit === null ? "?" : group.deploy_limit) + "</dd>" +
+    "<dt>Parcelas</dt><dd>" + esc(group.garden_plot_count) + "</dd>" +
+    "<dt>Vehículos protegidos</dt><dd>" + esc(group.vehicles) + "</dd>" +
+    "<dt>Bandera</dt><dd class=\"mono\">" + esc(fmtPos(group.flag_position)) + "</dd>" +
+    "</dl>" +
+    "<h3>Miembros</h3>" +
+    '<ul class="member-list">' + (memberRows || '<li class="muted">Sin miembros</li>') + "</ul>";
+
+  const dissolve = $("#btn-dissolve");
+  if (dissolve) dissolve.addEventListener("click", () => dissolveGroup(group));
+  document.querySelectorAll("#detail-body button[data-remove]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const member = group.members.find((item) => item.steam64 === button.dataset.remove);
+      if (member) removeMember(group, member);
+    });
+  });
+}
+
+function renderPlayerDetail(panel) {
   const connection = state.data ? state.data.health.reset_mode : "pending";
   if (!state.selected) {
     panel.className = "detail hidden";
@@ -283,6 +367,64 @@ async function resetPlayer(player) {
   refresh();
 }
 
+async function watchOrder(orderId, label) {
+  for (let attempt = 0; attempt < ORDER_MAX_POLLS; attempt += 1) {
+    await sleep(ORDER_POLL_MS);
+    let order;
+    try {
+      order = await request("/api/orders/" + encodeURIComponent(orderId));
+    } catch (error) {
+      toast("No se pudo consultar la orden: " + error.message, "bad");
+      break;
+    }
+    if (order.status === "pending") continue;
+    const detail = order.detail ? " — " + order.detail : "";
+    toast(label + ": " + (ORDER_STATUS[order.status] || order.status) + detail, order.status === "ok" ? "good" : "bad");
+    break;
+  }
+  refresh();
+}
+
+async function dissolveGroup(group) {
+  const typed = window.prompt("Para disolver un grupo, escribe su nombre exacto:\n\n" + group.name, "");
+  if (typed === null) return;
+  if (typed !== group.name) {
+    toast("El nombre no coincide: no se ha disuelto «" + group.name + "»", "bad");
+    return;
+  }
+  if (!window.confirm("¿Disolver «" + group.name + "» (" + group.member_count + " miembros)?\n\nLa bandera se queda en el mundo, abandonada.")) return;
+  let order;
+  try {
+    order = await request("/api/groups/" + encodeURIComponent(group.id) + "/dissolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm_name: typed }),
+    });
+  } catch (error) {
+    toast("No se pudo disolver: " + error.message, "bad");
+    return;
+  }
+  toast("Orden enviada al mod: disolver «" + group.name + "». Esperando resultado…");
+  await watchOrder(order.order_id, "Disolver «" + group.name + "»");
+}
+
+async function removeMember(group, member) {
+  const name = member.name || member.steam64;
+  if (!window.confirm("¿Sacar a " + name + " del grupo «" + group.name + "»?\n\nSe aplica como una salida voluntaria; si era el líder, pasa al miembro más antiguo.")) return;
+  let order;
+  try {
+    order = await request(
+      "/api/groups/" + encodeURIComponent(group.id) + "/members/" + encodeURIComponent(member.steam64) + "/remove",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }
+    );
+  } catch (error) {
+    toast("No se pudo sacar del grupo: " + error.message, "bad");
+    return;
+  }
+  toast("Orden enviada al mod: sacar a " + name + ". Esperando resultado…");
+  await watchOrder(order.order_id, "Sacar a " + name);
+}
+
 function render() {
   if (!state.data) return;
   renderHealth(state.data);
@@ -325,26 +467,25 @@ document.addEventListener("DOMContentLoaded", () => {
     const row = event.target.closest("tr[data-key]");
     if (!row) return;
     state.selected = row.dataset.key;
+    state.group = null;
     renderPlayers();
+    renderGroups();
     renderDetail();
   });
   $("#groups-body").addEventListener("click", (event) => {
     const row = event.target.closest("tr[data-group]");
     if (!row || !state.data) return;
-    const group = state.data.groups.find((item) => item.id === row.dataset.group);
-    if (!group) return;
-    const online = group.members.filter((member) => member.online).length;
-    window.alert(group.name + "\nLíder: " + (group.leader_name || group.leader_uid) +
-      "\nMiembros: " + group.member_count + " (online " + online + ")" +
-      "\nTier: " + group.tier + " · desplegables " + group.deployed_count + "/" + (group.deploy_limit ?? "?") +
-      "\nParcelas: " + group.garden_plot_count + " · vehículos protegidos: " + group.vehicles +
-      "\nBandera: " + fmtPos(group.flag_position) +
-      "\n\n" + group.members.map((member) => "· " + member.name + (member.online ? " (online)" : "") +
-        " — uptime al unirse: " + fmtUptime(member.join_uptime_ms)).join("\n"));
+    state.group = row.dataset.group;
+    state.selected = null;
+    renderPlayers();
+    renderGroups();
+    renderDetail();
   });
   $("#detail-close").addEventListener("click", () => {
     state.selected = null;
+    state.group = null;
     renderPlayers();
+    renderGroups();
     renderDetail();
   });
   $("#refresh").addEventListener("click", () => refresh());

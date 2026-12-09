@@ -14,10 +14,11 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 
-from . import actions, audit, identity, tls
+from . import actions, audit, identity, orders, tls
 from .auth import AuthService, csrf_matches, new_csrf_token
 from .config import Config
 from .rcon import RconClient, RconError
+from .sources import adminqueue
 from .sources import adm as adm_source
 from .sources import groups as groups_source
 from .sources import modconfig, playersdb, vehicles
@@ -297,6 +298,7 @@ class Panel:
             "players": players_json,
             "groups": groups_json,
             "config": modcfg,
+            "admin_channel": adminqueue.channel_status(cfg.dayz.profile_dir),
             "counts": {
                 "players": len(players_json),
                 "groups": len(groups_json),
@@ -554,6 +556,81 @@ def create_app(cfg: Config) -> FastAPI:
         except actions.ActionError as exc:
             return action_failed(exc)
         return JSONResponse({"ok": True, **result})
+
+    # -- órdenes panel -> mod (V1.5, docs/ADMIN-QUEUE.md) ------------------
+    def order_error(message: str, status_code: int) -> JSONResponse:
+        return JSONResponse({"ok": False, "error": message}, status_code=status_code)
+
+    def enqueue_order(action: str, group: groups_source.Group, player_uid: str, request: Request, session: Any) -> JSONResponse:
+        """Encuela (canal vivo), registra `pending` y audita. 202 o error."""
+        channel = adminqueue.channel_status(cfg.dayz.profile_dir)
+        if not channel["alive"]:
+            return order_error(f"Canal de admin inactivo: {channel['reason']}", 503)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            order_id = adminqueue.enqueue(cfg.dayz.profile_dir, action, group.id, player_uid, actor)
+        except adminqueue.AdminQueueError as exc:
+            return order_error(f"no se puede encolar la orden: {exc}", 400)
+        except OSError as exc:
+            return order_error(f"no se puede encolar la orden: {exc}", 503)
+        created = time.time()
+        audit.create_order(cfg.db_path, order_id, action, group.id, player_uid, actor, created)
+        orders.remember_poll_seconds(cfg, channel["poll_seconds"])
+        target = group.id if not player_uid else f"{group.id}/{player_uid}"
+        audit.log(
+            cfg.db_path,
+            action,
+            actor,
+            target=target,
+            result="pending",
+            detail=f"orden={order_id} encolada para el mod (grupo={group.name!r})",
+        )
+        return JSONResponse({"ok": True, "order_id": order_id}, status_code=202)
+
+    def group_by_id(group_id: str) -> groups_source.Group | None:
+        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
+        return next((item for item in gstate.groups if item.id == group_id), None)
+
+    @app.post("/api/groups/{group_id}/dissolve", dependencies=protected)
+    async def api_group_dissolve(group_id: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        body = await _form_or_json(request)
+        group = group_by_id(group_id)
+        if group is None:
+            return order_error("grupo desconocido en groups.json", 404)
+        confirm_name = body.get("confirm_name")
+        if not isinstance(confirm_name, str) or confirm_name != group.name:
+            return order_error("confirm_name no coincide con el nombre exacto del grupo", 400)
+        return enqueue_order("dissolve_group", group, "", request, session)
+
+    @app.post("/api/groups/{group_id}/members/{steam64}/remove", dependencies=protected)
+    async def api_group_remove_member(group_id: str, steam64: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        await _form_or_json(request)
+        try:
+            steam = str(identity.normalize_steam64(steam64))
+        except identity.IdentityError:
+            return order_error("Steam64 inválido", 400)
+        group = group_by_id(group_id)
+        if group is None:
+            return order_error("grupo desconocido en groups.json", 404)
+        # El mod guarda el miembro por identity.GetPlainId() (Steam64) y RemoveMember
+        # compara contra ese texto: se manda exactamente el m_PlayerUID de groups.json.
+        member = next((item for item in group.members if item.uid == steam), None)
+        if member is None:
+            return order_error("ese jugador no es miembro de ese grupo", 404)
+        return enqueue_order("remove_member", group, member.uid, request, session)
+
+    @app.get("/api/orders/{order_id}", dependencies=protected)
+    async def api_order(order_id: str):
+        if not adminqueue.valid_id(order_id):
+            return order_error("id de orden inválido", 400)
+        row = orders.resolve_order(cfg, order_id)
+        if row is None:
+            return order_error("orden desconocida", 404)
+        return JSONResponse({"ok": True, **row})
 
     def _static_response(name: str, media_type: str) -> Response:
         path = STATIC_DIR / name

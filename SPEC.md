@@ -132,4 +132,7 @@ SimpleGroupPanel/
 Tope: 3 rondas de revisión; cierra el gate, no el revisor.
 
 ## 8. Fuera de alcance V1 (no implementar)
-Sacar de grupo, disolver grupo, ban, mapa, incidencias, inventario, multiusuario/roles, despliegue como servicio del SO (README explica arranque manual).
+
+Ban, mapa, incidencias, inventario, multiusuario/roles, despliegue como servicio del SO (README explica arranque manual).
+
+**V1.5:** sacar de grupo y disolver grupo **ya no están fuera de alcance**. Se implementan como órdenes panel → mod por ficheros, con el contrato en [`docs/ADMIN-QUEUE.md`](docs/ADMIN-QUEUE.md) (canal `SimpleGroup/admin/`, plazos y códigos de resultado). El panel nunca escribe `groups.json`: encola la orden y el mod la aplica con su propio `LFPG_GroupManager`.

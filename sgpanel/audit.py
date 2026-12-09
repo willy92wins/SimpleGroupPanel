@@ -44,6 +44,22 @@ CREATE TABLE IF NOT EXISTS pending_resets (
     requested_by TEXT NOT NULL DEFAULT '',
     note         TEXT NOT NULL DEFAULT ''
 );
+
+-- Órdenes del canal panel -> mod (V1.5, docs/ADMIN-QUEUE.md).
+CREATE TABLE IF NOT EXISTS admin_orders (
+    id         TEXT PRIMARY KEY,
+    action     TEXT NOT NULL,
+    group_id   TEXT NOT NULL,
+    player_uid TEXT NOT NULL DEFAULT '',
+    actor      TEXT NOT NULL DEFAULT '',
+    created    REAL NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending',
+    result     TEXT NOT NULL DEFAULT '',
+    detail     TEXT NOT NULL DEFAULT '',
+    updated    REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_orders_status ON admin_orders(status, created);
 """
 
 
@@ -138,5 +154,74 @@ def add_pending_reset(db_path: str | Path, uid: str, requested_by: str, note: st
             (time.time(), uid, requested_by, note),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+# -- órdenes de admin (V1.5) ------------------------------------------------
+
+
+def create_order(
+    db_path: str | Path,
+    order_id: str,
+    action: str,
+    group_id: str,
+    player_uid: str = "",
+    actor: str = "",
+    created: float | None = None,
+) -> None:
+    """Registra una orden recién encolada en estado `pending`."""
+    stamp = time.time() if created is None else float(created)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO admin_orders "
+            "(id, action, group_id, player_uid, actor, created, status, result, detail, updated) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'pending', '', '', ?)",
+            (order_id, action, group_id, player_uid, actor, stamp, stamp),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_order(db_path: str | Path, order_id: str) -> dict[str, Any] | None:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT id, action, group_id, player_uid, actor, created, status, result, detail, updated "
+            "FROM admin_orders WHERE id = ?",
+            (order_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row else None
+
+
+def update_order(
+    db_path: str | Path,
+    order_id: str,
+    *,
+    status: str,
+    result: str = "",
+    detail: str = "",
+    updated: float | None = None,
+    expected: tuple[str, ...] = ("pending", "unknown"),
+) -> bool:
+    """Transiciona una orden abierta. True solo para el que cerró el estado."""
+    stamp = time.time() if updated is None else float(updated)
+    init_db(db_path)
+    markers = ", ".join("?" for _ in expected) or "''"
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute(
+            f"UPDATE admin_orders SET status = ?, result = ?, detail = ?, updated = ? "
+            f"WHERE id = ? AND status IN ({markers})",
+            (status, result, detail, stamp, order_id, *expected),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
     finally:
         conn.close()

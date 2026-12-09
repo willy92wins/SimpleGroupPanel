@@ -1,6 +1,6 @@
 # SimpleGroup Panel
 
-Panel web HTTPS (certificado autofirmado) de solo lectura para un servidor DayZ con el mod SimpleGroup: estado de grupos y jugadores, kick por RCon BattlEye y reset de personaje de jugadores desconectados. Corre en la misma máquina que el servidor DayZ.
+Panel web HTTPS (certificado autofirmado) de solo lectura para un servidor DayZ con el mod SimpleGroup: estado de grupos y jugadores, kick por RCon BattlEye, reset de personaje de jugadores desconectados y, desde V1.5, sacar miembros de un grupo y disolverlo a través del canal de órdenes del mod. Corre en la misma máquina que el servidor DayZ.
 
 ## Puesta en marcha
 
@@ -34,6 +34,28 @@ Pega el hash argon2 que imprime en `panel.toml`, sección `[auth]`, clave `passw
 ```
 
 Abre `https://<IP-del-servidor>:<port>/login` desde cualquier admin.
+
+## V1.5 — órdenes de admin sobre grupos
+
+El mod SimpleGroup no permite que un admin saque a alguien de un grupo ni lo disuelva (sus RPC exigen ser líder o miembro). V1.5 añade un **canal por ficheros** entre el panel y el mod: el panel deja la orden en la carpeta de perfil del servidor, el mod la ejecuta en el juego y deja el resultado. El contrato completo (rutas, JSON, códigos y plazos) está en [`docs/ADMIN-QUEUE.md`](docs/ADMIN-QUEUE.md); panel y mod se implementan contra ese documento.
+
+Qué añade el panel:
+
+- **Detalle de grupo** (pestaña Grupos, click en una fila): botón «Disolver grupo» (pide escribir el nombre exacto del grupo) y «Sacar del grupo» por miembro. Ambos se deshabilitan con un tooltip si el canal no está vivo.
+- **Sondeo del resultado**: tras lanzar una orden se consulta `GET /api/orders/{id}` cada 2 s hasta que el mod responde; el resultado (aplicada / falló / cancelada / sin confirmar) sale en el aviso y el estado se refresca.
+- **Chip de salud** con el estado del canal de admin.
+- Toda orden queda en `admin_orders` de `panel.db` y en la auditoría, con el `m_Result` y el `m_Detail` que devuelva el mod. Si el mod no contesta, la orden queda `cancelled` (no se aplicó) o `unknown` (el mod la cogió pero no respondió: compruébalo en la lista de grupos).
+
+Cómo se activa en el mod (`config.json` del mod, migración de config):
+
+```json
+{ "m_AdminQueueEnabled": true, "m_AdminQueuePollSeconds": 5 }
+```
+
+- `m_AdminQueueEnabled` (bool, **false** por defecto): con `false` el mod no crea `<profile>/SimpleGroup/admin/`, no lee `inbox/` y no escribe `status.json`; el panel lo detecta, muestra «Canal admin inactivo» y devuelve 503 al intentar encolar.
+- `m_AdminQueuePollSeconds` (int, 5 por defecto, acotado a [2, 60]): cada cuánto mira el mod el `inbox/`. El panel da el canal por vivo si `status.json` tiene menos de `3 * m_PollSeconds + 5` segundos de antigüedad.
+
+Sin el mod actualizado a la versión con canal (o con el canal desactivado) el panel sigue funcionando igual: el resto de funciones no cambian.
 
 ## Huella del certificado
 
