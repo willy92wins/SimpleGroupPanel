@@ -52,8 +52,16 @@ def poll_seconds(cfg: Config, channel: dict[str, Any]) -> int:
 _poll_seconds = poll_seconds
 
 
-def resolve_order(cfg: Config, order_id: str, now: float | None = None) -> dict[str, Any] | None:
+def resolve_order(
+    cfg: Config,
+    order_id: str,
+    now: float | None = None,
+    capture: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """Actualiza la orden y devuelve su fila. None si el id no existe.
+
+    Si se pasa `capture`, guarda en `capture["doc"]` el outbox leído antes de
+    consumirlo (la foto de inventario viaja en él).
 
     Idempotente: un estado terminal no vuelve a auditarse ni a tocar el canal.
     """
@@ -71,6 +79,8 @@ def resolve_order(cfg: Config, order_id: str, now: float | None = None) -> dict[
     # ¿El mod ya dejó resultado?
     result_doc = adminqueue.read_result(profile, order_id) if profile else None
     if result_doc is not None:
+        if capture is not None:
+            capture["doc"] = result_doc
         code = str(result_doc.get("m_Result") or "failed")
         detail = str(result_doc.get("m_Detail") or "")
         closed = _close(cfg, row, "ok" if code == "ok" else "error", code, detail, stamp)

@@ -288,7 +288,12 @@ async def await_result(
     )
     while True:
         doc = adminqueue.read_result(profile, order_id) if profile else None
-        row = orders.resolve_order(cfg, order_id)
+        captured: dict[str, Any] = {}
+        row = orders.resolve_order(cfg, order_id, capture=captured)
+        if doc is None:
+            # El mod pudo escribir el outbox entre las dos lecturas y
+            # resolve_order ya lo consumió: usar el que leyó él.
+            doc = captured.get("doc")
         if doc is not None or row is None or row["status"] in orders.TERMINAL:
             return row, doc
         if time.time() >= deadline:
