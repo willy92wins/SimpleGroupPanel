@@ -9,7 +9,7 @@ Servicio que corre **en la misma máquina que el servidor DayZ** y sirve un pane
 V1 = **solo lectura del estado + acciones que no necesitan tocar el mod**:
 - leer ficheros del mod, `players.db` y el `.ADM`;
 - echar a un jugador por **RCon BattlEye**;
-- **resetear el personaje** de un jugador desconectado (ver §5.3, depende de una prueba pendiente).
+- **resetear el personaje** de un jugador desconectado (ver §5.3; `delete` y `alive0` verificados en DayZ).
 
 Fuera de V1: sacar de grupo, disolver grupo (necesitan el addon de servidor de V1.5: el mod no tiene override de admin, RPCs 74521600–629 exigen líder/miembro), mapa, incidencias, inventario (V2).
 
@@ -77,7 +77,7 @@ Todas se leen **sin bloquear al juego**: abrir, leer, cerrar; reintentar si el f
 ### 4.3 `players.db` (SQLite vanilla)
 - Esquema verificado (sobre un `players.db` de un servidor de pruebas): `Players(Id INTEGER PK, Alive INTEGER NOT NULL, UID CHAR(64) UNIQUE NOT NULL, Data BLOB NULL)`, `journal_mode=delete`. Muerto = `Alive=0, Data NULL`.
 - Lectura: `sqlite3.connect("file:...?mode=ro", uri=True)` con `timeout=2`. Solo `Id, Alive, UID, length(Data)`. **Nunca parsear ni editar el blob `Data`**.
-- `UID` no es Steam64: es igual al `id=` del ADM (verificado, ver §4.4). Que sea `urlsafe_b64encode(sha256(str(steam64)))` es **hipótesis** pendiente de la prueba en caja: implementar `identity.steam64_to_uid()` con esa fórmula y un test marcado `xfail` hasta tener un par real.
+- `UID` no es Steam64: es igual al `id=` del ADM (verificado, ver §4.4). `UID = urlsafe_b64encode(sha256(str(steam64)))` está **verificado** con pares reales (Steam64 del RPT frente al `id=` del ADM del mismo jugador); `identity.steam64_to_uid()` lo implementa y `tests/test_identity.py` lo cubre con un par sintético.
 
 ### 4.4 `.ADM` (`-adminlog` activo)
 - Último `.ADM` del `profile_dir`. Tail incremental (guardar offset por fichero en `panel.db`; si el fichero cambia → empezar el nuevo).
@@ -103,10 +103,11 @@ Todas se leen **sin bloquear al juego**: abrir, leer, cerrar; reintentar si el f
 ### 5.2 Echar (kick) — V1
 - Solo si el jugador está online en la lista RCon. POST `/api/players/{steam64}/kick {reason}` → resolver nº de RCon por GUID → `kick`. Auditar. Si el GUID no casa → 409 con explicación, no adivinar por nombre.
 
-### 5.3 Resetear personaje — V1, **[PENDIENTE de la prueba en caja]**
+### 5.3 Resetear personaje — V1 (verificado en DayZ)
 - Precondición dura: jugador **no** está en la lista RCon `players` (si RCon falla → denegar: fail-closed).
 - Antes de tocar: copia de seguridad de `players.db` con timestamp en `data_dir/backups/` (rotar, guardar 20).
-- Operación: `UPDATE Players SET Alive=0 WHERE UID=?` (o `DELETE`, o cola «al próximo reinicio» con el servidor parado) **según el resultado de la prueba**. Implementar detrás de una interfaz `reset_character(uid, mode)` con los tres modos y dejar el modo por config `[reset] mode = "pending"`; con `pending` el botón aparece deshabilitado con el texto «pendiente de verificación».
+- Operación por `[reset] mode`: `delete` (defecto, `DELETE FROM Players WHERE UID=?`), `alive0` (`UPDATE Players SET Alive=0 WHERE UID=?`), `queued` (cola «al próximo reinicio») o `pending` (botón deshabilitado, la API devuelve 409).
+- Verificación de `alive0` (DayZDiag, 2026-12-09, servidor parado al editar): con `Alive=0` el jugador entra con un personaje nuevo (otra clase, punto inicial, sin el objeto de control); el control restaurando `Alive=1` devuelve el personaje anterior con su posición y su objeto. Sin probar: editar con el servidor en marcha y el jugador desconectado, que es el caso del panel (por eso las precondiciones RCon + ADM).
 - Auditar con el resultado y la ruta del backup.
 
 ## 6. Estructura

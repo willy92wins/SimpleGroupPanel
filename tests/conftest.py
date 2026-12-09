@@ -27,9 +27,22 @@ BE_GUID = "8bbad58d9432569bd027e6c7346a95d3"  # md5(b"BE" + steam64 LE)
 
 
 class FakeRconServer:
-    """Servidor BattlEye RCon mínimo sobre UDP para los tests."""
+    """Servidor BattlEye RCon mínimo sobre UDP para los tests.
 
-    def __init__(self, password: str = "test-rcon-not-real", players_text: str = "", accept: bool = True):
+    Entiende `players`, `kick`, `bans`, `ban`, `addBan` y `removeBan` con estado
+    de bans en memoria (SPEC V1.6 §1). `on_bans` permite mutar ese estado entre
+    dos lecturas (para probar que `unban` relee el índice).
+    """
+
+    def __init__(
+        self,
+        password: str = "test-rcon-not-real",
+        players_text: str = "",
+        accept: bool = True,
+        guid_bans: list[tuple[str, int | None, str]] | None = None,
+        ip_bans: list[tuple[str, int | None, str]] | None = None,
+        store_bans: bool = True,
+    ):
         self.password = password
         self.players_text = players_text
         self.accept = accept
@@ -37,6 +50,12 @@ class FakeRconServer:
         self.acks: list[bytes] = []
         self.logins: list[bytes] = []
         self.last_addr: tuple[str, int] | None = None
+        # Bans con estado: [valor, minutos (None = perm), motivo].
+        self.guid_bans = [list(item) for item in (guid_bans or [])]
+        self.ip_bans = [list(item) for item in (ip_bans or [])]
+        self.store_bans = store_bans  # False: acepta la orden pero no la refleja
+        self.bans_reads = 0
+        self.on_bans = None  # callable(read_number) tras construir el texto
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.bind(("127.0.0.1", 0))
         self._sock.settimeout(0.05)
@@ -61,6 +80,72 @@ class FakeRconServer:
     def send_message(self, text: str, seq: int = 7) -> None:
         if self.last_addr:
             self._sock.sendto(rcon.build_packet(rcon.type_message, bytes([seq]) + text.encode()), self.last_addr)
+
+    # -- bans con estado (V1.6) -------------------------------------------
+    @staticmethod
+    def _minutes_text(minutes: object) -> str:
+        return "perm" if minutes is None else str(minutes)
+
+    @staticmethod
+    def _parse_minutes(token: str) -> int | None:
+        lowered = token.strip().lower()
+        if lowered in ("perm", "permanent", "-"):
+            return None
+        return int(lowered)
+
+    def render_bans(self) -> str:
+        """Salida con el formato de la spec (dos bloques, numeración continua)."""
+        lines = ["GUID Bans:", "[#] [GUID] [Minutes left] [Reason]", "-" * 60]
+        index = 0
+        for value, minutes, reason in self.guid_bans:
+            index += 1
+            lines.append(f"{index}   {value}   {self._minutes_text(minutes)}   {reason}".rstrip())
+        lines += ["", "IP Bans:", "[#] [IP Address] [Minutes left] [Reason]", "-" * 60]
+        for value, minutes, reason in self.ip_bans:
+            index += 1
+            lines.append(f"{index}   {value}   {self._minutes_text(minutes)}   {reason}".rstrip())
+        return "\n".join(lines) + "\n"
+
+    def _store_ban(self, value: str, minutes: int | None, reason: str) -> str:
+        if self.store_bans:
+            target = self.ip_bans if ":" in value else self.guid_bans
+            target.append([value.lower(), minutes, reason])
+        return "OK"
+
+    def _guid_for_slot(self, slot: int) -> str | None:
+        for player in rcon.parse_players(self.players_text):
+            if player.num == slot:
+                return player.guid
+        return None
+
+    def _handle_ban(self, command: str) -> str:
+        parts = command.split(" ", 3)
+        if len(parts) < 3:
+            return "ERROR"
+        guid = self._guid_for_slot(int(parts[1]))
+        if guid is None:
+            return "ERROR: player not found"
+        return self._store_ban(guid, self._parse_minutes(parts[2]), parts[3] if len(parts) > 3 else "")
+
+    def _handle_add_ban(self, command: str) -> str:
+        parts = command.split(" ", 3)
+        if len(parts) < 3:
+            return "ERROR"
+        return self._store_ban(parts[1], self._parse_minutes(parts[2]), parts[3] if len(parts) > 3 else "")
+
+    def _handle_remove_ban(self, command: str) -> str:
+        parts = command.split(" ", 1)
+        if len(parts) < 2 or not parts[1].strip().isdigit():
+            return "ERROR"
+        index = int(parts[1].strip())
+        total = len(self.guid_bans) + len(self.ip_bans)
+        if index <= 0 or index > total:
+            return "ERROR: ban not found"
+        if index <= len(self.guid_bans):
+            self.guid_bans.pop(index - 1)
+        else:
+            self.ip_bans.pop(index - 1 - len(self.guid_bans))
+        return "OK"
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -87,6 +172,18 @@ class FakeRconServer:
                     text = self.players_text
                 elif command.startswith("kick"):
                     text = "OK"
+                elif command.strip() == "bans":
+                    self.bans_reads += 1
+                    text = self.render_bans()
+                    hook = self.on_bans
+                    if hook is not None:
+                        hook(self.bans_reads)
+                elif command.startswith("ban "):
+                    text = self._handle_ban(command)
+                elif command.startswith("addBan "):
+                    text = self._handle_add_ban(command)
+                elif command.startswith("removeBan "):
+                    text = self._handle_remove_ban(command)
                 else:
                     text = ""
                 self._sock.sendto(rcon.build_packet(rcon.type_command, seq + text.encode()), addr)

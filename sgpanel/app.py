@@ -21,7 +21,7 @@ from .rcon import RconClient, RconError
 from .sources import adminqueue
 from .sources import adm as adm_source
 from .sources import groups as groups_source
-from .sources import modconfig, playersdb, vehicles
+from .sources import mapdata, modconfig, playersdb, vehicles
 
 SESSION_COOKIE = "sgp_session"
 CSRF_COOKIE = "sgp_csrf"
@@ -556,6 +556,67 @@ def create_app(cfg: Config) -> FastAPI:
         except actions.ActionError as exc:
             return action_failed(exc)
         return JSONResponse({"ok": True, **result})
+
+    # -- bans (V1.6, SPEC §1) ---------------------------------------------
+    @app.get("/api/bans", dependencies=protected)
+    async def api_bans():
+        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
+        try:
+            result = actions.list_bans(cfg, gstate)
+        except actions.ActionError as exc:
+            return action_failed(exc)
+        return JSONResponse({"ok": True, **result})
+
+    @app.post("/api/players/{steam64}/ban", dependencies=protected)
+    async def api_ban(steam64: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        body = await _form_or_json(request)
+        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            result = actions.ban_player(
+                cfg, gstate, steam64, body.get("minutes"), body.get("reason"), actor
+            )
+        except actions.ActionError as exc:
+            return action_failed(exc)
+        return JSONResponse({"ok": True, **result})
+
+    @app.post("/api/bans/guid/{guid}/remove", dependencies=protected)
+    async def api_unban(guid: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            result = actions.unban_guid(cfg, guid, actor)
+        except actions.ActionError as exc:
+            return action_failed(exc)
+        return JSONResponse({"ok": True, **result})
+
+    # -- mapa (V1.6, SPEC §2) ---------------------------------------------
+    @app.get("/api/map", dependencies=protected)
+    async def api_map():
+        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
+        adm_state = panel.tailer.poll()
+        rcon_players, rcon_error = panel.rcon_snapshot()
+        online_guids = None if rcon_error else {player.guid.lower() for player in rcon_players}
+        return JSONResponse(mapdata.build_map(cfg, gstate, adm_state.latest, online_guids))
+
+    @app.get("/api/map/image", dependencies=protected)
+    async def api_map_image():
+        target = mapdata.image_target(cfg)
+        if target is None:
+            raise HTTPException(404, "no hay imagen de mapa configurada")
+        path, media_type = target
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise HTTPException(404, f"no se puede leer la imagen del mapa: {exc}") from exc
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
 
     # -- órdenes panel -> mod (V1.5, docs/ADMIN-QUEUE.md) ------------------
     def order_error(message: str, status_code: int) -> JSONResponse:

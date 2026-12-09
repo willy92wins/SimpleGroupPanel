@@ -12,7 +12,7 @@ import socket
 import struct
 import time
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 type_login = 0x00
 type_command = 0x01
@@ -58,6 +58,9 @@ class RconPlayer:
 
 
 _PLAYER_RE = re.compile(r"^\s*(\d+)\s+(\S+?):(\d+)\s+(?:(\d+)\s+)?([0-9a-fA-F]{32})\s*(.*?)\s*$")
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_BAN_SECTION_RE = re.compile(r"^\s*(GUID|IP)\s+bans?\s*:\s*$", re.IGNORECASE)
+_BAN_ROW_RE = re.compile(r"^\s*(\d+)\s+(\S+)\s+(\S+)(?:\s+(.*?))?\s*$")
 
 
 def parse_players(text: str) -> list[RconPlayer]:
@@ -87,6 +90,93 @@ def find_player(players: list[RconPlayer], guid: str) -> RconPlayer | None:
         if player.guid.lower() == wanted:
             return player
     return None
+
+
+@dataclass(frozen=True)
+class RconBan:
+    index: int
+    value: str  # GUID de 32 hex o dirección IP
+    minutes_left: int | None  # None = permanente (perm o -)
+    reason: str = ""
+
+
+@dataclass
+class RconBans:
+    guid_bans: list[RconBan] = field(default_factory=list)
+    ip_bans: list[RconBan] = field(default_factory=list)
+
+    def find_guid(self, guid: str) -> RconBan | None:
+        wanted = guid.strip().lower()
+        for ban in self.guid_bans:
+            if ban.value.lower() == wanted:
+                return ban
+        return None
+
+
+def normalize_guid(value: str) -> str:
+    """GUID BattlEye = 32 hex. Lanza ValueError si no lo es."""
+    text = str(value or "").strip()
+    if not _GUID_RE.match(text):
+        raise ValueError(f"GUID inválido (se esperan 32 hex): {value!r}")
+    return text.lower()
+
+
+def _ban_minutes(token: str) -> int | None:
+    lowered = token.strip().lower()
+    if lowered in ("perm", "permanent", "permanente", "-"):
+        return None
+    if lowered.isdigit():
+        return int(lowered)
+    raise ValueError(token)
+
+
+def parse_bans(text: str) -> RconBans:
+    """Parser tolerante de la salida de `bans`.
+
+    Acepta los bloques `GUID Bans:` / `IP Bans:`, ignora cabeceras
+    (`[#] ...`), líneas de guiones y basura, y admite `perm`, `-` o minutos.
+    Si no hay cabecera de bloque deduce el tipo por la forma del valor.
+    """
+    result = RconBans()
+    section: str | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip("\r")
+        if not line.strip():
+            continue
+        header = _BAN_SECTION_RE.match(line)
+        if header:
+            section = header.group(1).upper()
+            continue
+        stripped = line.strip()
+        if stripped.startswith("[") or set(stripped) <= {"-"}:
+            continue
+        match = _BAN_ROW_RE.match(line)
+        if not match:
+            continue
+        try:
+            minutes = _ban_minutes(match.group(3))
+        except ValueError:
+            continue
+        value = match.group(2).strip()
+        if not value:
+            continue
+        ban = RconBan(
+            index=int(match.group(1)),
+            value=value,
+            minutes_left=minutes,
+            reason=(match.group(4) or "").strip(),
+        )
+        is_guid = bool(_GUID_RE.match(value))
+        if section == "IP":
+            result.ip_bans.append(ban)
+        elif section == "GUID":
+            if is_guid:
+                result.guid_bans.append(ban)
+        elif is_guid:
+            result.guid_bans.append(ban)
+        else:
+            result.ip_bans.append(ban)
+    return result
 
 
 class RconClient:
@@ -216,3 +306,18 @@ class RconClient:
 
     def kick(self, number: int, reason: str) -> str:
         return self.command(f"kick {int(number)} {reason}".strip())
+
+    # -- bans (SPEC V1.6 §1) ---------------------------------------------
+    def bans(self) -> RconBans:
+        return parse_bans(self.command("bans"))
+
+    def ban(self, slot: int, minutes: int, reason: str) -> str:
+        """Banea a un jugador online por su número de la lista `players`."""
+        return self.command(f"ban {int(slot)} {int(minutes)} {reason}".strip())
+
+    def add_ban(self, guid: str, minutes: int, reason: str) -> str:
+        """Banea por GUID (jugador offline). El GUID se valida como 32 hex."""
+        return self.command(f"addBan {normalize_guid(guid)} {int(minutes)} {reason}".strip())
+
+    def remove_ban(self, index: int) -> str:
+        return self.command(f"removeBan {int(index)}")

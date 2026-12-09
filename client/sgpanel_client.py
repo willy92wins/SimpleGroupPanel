@@ -45,6 +45,10 @@ APP_NAME = "SGPanelClient"
 CONFIG_NAME = "sgpanel-client.json"
 LOG_NAME = "sgpanel-client.log"
 EDGE_PROFILE_DIR = "edge-profile"
+MAP_NAME = "map.png"
+# Ruta local (no se reenvía nunca al servidor) con el mapa del mundo generado
+# desde el DayZ de este equipo.
+MAP_PATH = "/__client/map.png"
 
 REQUEST_TIMEOUT = 20.0
 DEFAULT_PORT = 8443
@@ -204,6 +208,10 @@ class LocalProxy:
         *,
         timeout: float = REQUEST_TIMEOUT,
         on_mismatch: Callable[[str], None] | None = None,
+        map_service: Any = None,
+        map_pbo: str | os.PathLike[str] | None = None,
+        map_cache: str | os.PathLike[str] | None = None,
+        map_max_size: int = 2048,
     ):
         self.host = host
         self.port = int(port)
@@ -215,6 +223,26 @@ class LocalProxy:
         self._mismatch_lock = threading.Lock()
         self._httpd: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+
+        # Mapa generado en local: nunca se pide al servidor.
+        self._map_lock = threading.Lock()
+        self._map_service = map_service
+        self._map_pbo = map_pbo
+        self._map_cache = map_cache
+        self._map_max_size = map_max_size
+
+    @property
+    def map_service(self):
+        """Servicio perezoso de ``/__client/map.png`` (importa gamemap al usarlo)."""
+        with self._map_lock:
+            if self._map_service is None:
+                from sgpanel.gamemap import MapService
+
+                cache = Path(self._map_cache) if self._map_cache else data_dir() / MAP_NAME
+                self._map_service = MapService(
+                    cache, pbo_path=self._map_pbo, max_size=self._map_max_size
+                )
+            return self._map_service
 
     # -- ciclo de vida ----------------------------------------------------
     @property
@@ -355,6 +383,10 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._send_html(400, f"<p>Petición inválida: {_escape(str(exc))}</p>", "Petición inválida")
             return
 
+        if self.command in ("GET", "HEAD") and self.path.split("?")[0] == MAP_PATH:
+            self._serve_map(proxy)
+            return
+
         try:
             status, headers, payload = proxy.forward(
                 self.command, self.path, list(self.headers.items()), body
@@ -374,6 +406,61 @@ class _ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
 
         self._relay(self.command, status, headers, payload)
+
+    def _serve_map(self, proxy: LocalProxy) -> None:
+        """Sirve el mapa local: 200 listo, 503 generándose, 404 sin juego."""
+        try:
+            service = proxy.map_service
+        except Exception as exc:  # import roto en un empaquetado incompleto
+            log.error("mapa: %s", exc)
+            self._send_text(500, f"el cliente no puede generar el mapa: {exc}")
+            return
+        status, payload, retry_after = service.status()
+        if status == 200 and payload is not None:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD" and payload:
+                self.wfile.write(payload)
+            return
+        if status == 503:
+            body = (
+                "<h1>Preparando el mapa</h1>"
+                "<p>Se está generando la imagen del mundo desde tu DayZ. "
+                "Vuelve a cargar en unos segundos.</p>"
+            ).encode("utf-8")
+            self.send_response(503)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Retry-After", str(retry_after or 3))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
+        if status == 404:
+            self._send_text(
+                404,
+                "No se encontró el mapa: este equipo no tiene DayZ instalado "
+                "(o el PBO encontrado es el del servidor y solo trae stubs).",
+            )
+            return
+        self._send_text(status, (payload or b"error").decode("utf-8", "replace"))
+
+    def _send_text(self, status: int, message: str) -> None:
+        body = message.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def _relay(
         self,
