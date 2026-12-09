@@ -24,3 +24,7 @@ password = ""                  # o variable de entorno SGPANEL_RCON_PASSWORD (ga
 
 [reset]
 mode = "delete"               # delete (defecto, verificado) | alive0 | pending (botón deshabilitado) | queued
+
+[map]
+world_size = 15360            # tamaño del mundo en metros (Chernarus = 15360)
+image = ""                    # PNG/JPG/WebP que cubra el mundo entero; vacío = solo rejilla

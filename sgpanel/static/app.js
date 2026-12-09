@@ -1,507 +1,939 @@
 "use strict";
 
 const POLL_MS = 15000;
-const ORDER_POLL_MS = 2000;
-const ORDER_MAX_POLLS = 60;
-const ADMIN_OFF = "Canal de admin inactivo: activa m_AdminQueueEnabled en config.json del mod";
-const ORDER_STATUS = {
-  ok: "aplicada",
-  error: "falló",
-  cancelled: "cancelada: el mod no la cogió, no se aplicó",
-  unknown: "sin confirmar: el mod la cogió pero no respondió, compruébalo en la lista de grupos",
-};
-const state = { data: null, players: new Map(), filter: "", selected: null, group: null, tab: "players" };
-
 const $ = (selector) => document.querySelector(selector);
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const state = { data: null, error: "", tab: "players", filter: "", selected: null, bans: null, bansRcon: null, map: null };
+const icons = {
+  users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/>',
+  layers: '<path d="m3 8 9-5 9 5-9 5zm0 5 9 5 9-5m-18 5 9 5 9-5"/>',
+  map: '<path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zm6-2v15m6-12v15"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
+  log: '<path d="M6 3h9l3 3v15H6zm3 5h4m-4 4h6m-6 4h6"/>',
+  pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
+  logout: '<path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/>',
+  server: '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h2m-2 11h2"/>',
+  refresh: '<path d="M20 5v5h-5M4 19v-5h5"/><path d="M5 8a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+  sliders: '<path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  minus: '<path d="M5 12h14"/>', plus: '<path d="M5 12h14m-7-7v14"/>',
+  fit: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"/>',
+  flag: '<path d="M5 22V3h14l-3 5 3 5H7v9z"/>',
+  close: '<path d="m6 6 12 12M6 18 18 6"/>',
+};
+function icon(name) {
+  return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 }
-
 function esc(value) {
-  return String(value === null || value === undefined ? "" : value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
-
+function recoverFocus(node) {
+  if (!node) return;
+  let target = node.isConnected ? node : null;
+  if (!target && node.id) target = document.getElementById(node.id);
+  if (!target && node.dataset.focus) target = document.querySelector(`[data-focus="${CSS.escape(node.dataset.focus)}"]`);
+  if (target && !target.disabled && target.getClientRects().length) target.focus({ preventScroll: true });
+}
+function put(node, html) {
+  if (node.renderedHTML === html) return;
+  const focused = node.contains(document.activeElement) ? document.activeElement : null;
+  node.innerHTML = html;
+  node.renderedHTML = html;
+  recoverFocus(focused);
+}
+function notice(node, message) {
+  node.textContent = message;
+  node.hidden = !message;
+}
+function toast(message, bad = false) {
+  const node = $("#toast");
+  node.classList.toggle("bad", bad);
+  node.textContent = message;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { node.textContent = ""; }, 6500);
+}
 function csrfToken() {
   const match = document.cookie.match(/(?:^|;\s*)sgp_csrf=([^;]+)/);
   return match ? decodeURIComponent(match[1]) : "";
 }
-
-async function request(path, options = {}) {
-  const headers = Object.assign({ Accept: "application/json" }, options.headers || {});
-  if (options.method && options.method !== "GET") headers["X-CSRF-Token"] = csrfToken();
-  const response = await fetch(path, Object.assign({ credentials: "same-origin" }, options, { headers }));
-  if (response.status === 401) {
-    window.location.href = "/login";
-    throw new Error("sesión caducada");
+async function request(path, body) {
+  const options = { credentials: "same-origin", headers: { Accept: "application/json" } };
+  if (body !== undefined) {
+    options.method = "POST";
+    options.headers["Content-Type"] = "application/json";
+    options.headers["X-CSRF-Token"] = csrfToken();
+    options.body = JSON.stringify(body);
   }
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || payload.detail || "HTTP " + response.status);
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error("No se pudo contactar con el panel."); }
+  if (response.status === 401) {
+    location.assign("/login");
+    throw new Error("La sesión ha caducado.");
+  }
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload || payload.ok === false || (body !== undefined && payload.ok !== true)) {
+    const error = new Error(payload?.error || payload?.detail || `Respuesta inesperada del panel (HTTP ${response.status}).`);
+    error.status = response.status;
+    throw error;
+  }
   return payload;
 }
 
-function toast(message, kind) {
-  const node = $("#toast");
-  node.textContent = message;
-  node.className = "toast " + (kind || "");
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { node.className = "toast hidden"; }, 4500);
+const number = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
+const eventNames = { connected: "Conexión", disconnected: "Desconexión", connecting: "Conectando", action: "Acción", other: "Otro evento" };
+const roleNames = { leader: "Líder", member: "Miembro" };
+function dateTime(iso) {
+  if (!iso) return "—";
+  return iso.replace(/^(\d{4})-(\d\d)-(\d\d)T/, "$3/$2/$1 ");
 }
-
-function fmtUptime(ms) {
-  if (!ms && ms !== 0) return "—";
-  const total = Math.floor(ms / 1000);
-  const d = Math.floor(total / 86400);
-  const h = Math.floor((total % 86400) / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  if (d > 0) return d + "d " + h + "h";
-  if (h > 0) return h + "h " + m + "m";
-  return m + "m";
+function timeTag(iso) {
+  if (!iso) return "—";
+  const parts = dateTime(iso).split(" ").map((part) => '<span class="nowrap">' + esc(part) + "</span>");
+  return '<time datetime="' + esc(iso) + '">' + parts.join(" ") + "</time>";
 }
-
-function fmtPos(position) {
-  if (!position || position.length < 3) return "—";
-  return position.map((n) => Number(n).toFixed(0)).join(", ");
+function duration(minutes) {
+  if (minutes === null) return "permanente";
+  const d = Math.floor(minutes / 1440), h = Math.floor(minutes % 1440 / 60), m = minutes % 60;
+  if (d) return d + " d" + (h ? " " + h + " h" : "");
+  if (h) return h + " h" + (m ? " " + m + " min" : "");
+  return m + " min";
 }
-
-function eventLabel(event) {
-  if (!event) return "—";
-  const labels = { connected: "conectado", disconnected: "desconectado", connecting: "conectando" };
-  const label = labels[event.kind] || event.text || event.kind;
-  const when = event.at ? event.at.replace("T", " ") : "";
-  return when + " · " + label;
+function age(seconds) {
+  if (seconds == null) return "sin fecha";
+  if (seconds < 60) return Math.floor(seconds) + " s";
+  return duration(Math.floor(seconds / 60));
 }
-
-function chip(text, kind, title) {
-  const span = document.createElement("span");
-  span.className = "chip " + (kind || "");
-  span.textContent = text;
-  if (title) span.title = title;
-  return span;
+function position(coords) { return coords?.length ? coords.map(Math.round).join(", ") : "—"; }
+function whenJoined(ms) { return ms == null ? "—" : age(ms / 1000) + " desde el arranque"; }
+function badge(label, tone = "") { return `<span class="badge ${tone}">${esc(label)}</span>`; }
+function connection(online) { return online == null ? badge("Sin confirmar", "warn") : online ? badge("En línea", "good") : badge("Desconectado"); }
+function onlineOf(player) { return state.data?.health.rcon.ok && player.steam64 ? player.online : null; }
+function empty(columns, message, error = false) { return `<tr><td class="empty${error ? " error-text" : ""}" colspan="${columns}">${esc(message)}</td></tr>`; }
+function facts(items) {
+  return '<dl class="facts">' + items.map(([label, value, mono]) =>
+    `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${esc(value ?? "—")}</dd></div>`).join("") + "</dl>";
 }
-
-function renderHealth(data) {
-  const health = data.health;
-  const box = $("#health");
-  box.innerHTML = "";
-
-  const groups = health.groups;
-  const groupText = {
-    ok: "groups.json OK",
-    backup: "groups.json: usando .bak",
-    unreadable: "groups.json ILEGIBLE",
-    missing: "groups.json no encontrado",
-  }[groups.status] || groups.status;
-  box.appendChild(chip(groupText, groups.red ? "bad" : groups.status === "backup" ? "warn" : "ok", groups.error || ""));
-  if (groups.corrupt_marker) box.appendChild(chip("groups.json.corrupt presente: el mod no guardará grupos", "bad"));
-
-  box.appendChild(chip(health.rcon.ok ? "RCon conectado (" + health.rcon.players + " online)" : "RCon sin conexión", health.rcon.ok ? "ok" : "bad", health.rcon.error || ""));
-
-  const adm = health.adm;
-  function fmtAge(sec) {
-    const s = Math.round(sec);
-    if (s < 120) return s + " s";
-    if (s < 7200) return Math.round(s / 60) + " min";
-    if (s < 172800) return Math.round(s / 3600) + " h";
-    return Math.round(s / 86400) + " d";
-  }
-  const admText = adm.status === "ok" && adm.age_seconds !== null
-    ? "último .ADM hace " + fmtAge(adm.age_seconds)
-    : "sin .ADM legible";
-  box.appendChild(chip(admText, adm.status === "ok" ? "ok" : "warn", adm.file || adm.error || ""));
-
-  box.appendChild(chip(health.identities.text, health.identities.ok === false ? "warn" : health.identities.ok ? "ok" : ""));
-  box.appendChild(chip(health.players_db.ok ? "players.db OK (" + health.players_db.rows + ")" : "players.db ilegible", health.players_db.ok ? "ok" : "bad", health.players_db.error || ""));
-  box.appendChild(chip("reset: " + health.reset_mode, health.reset_mode === "pending" ? "warn" : "ok"));
-  box.appendChild(chip("reloj servidor: " + (health.server_time || "").replace("T", " ")));
-
-  const admin = data.admin_channel || { alive: false, reason: "sin datos del canal de admin" };
-  const adminAge = admin.age_seconds === null || admin.age_seconds === undefined ? "" : " (latido hace " + Math.round(admin.age_seconds) + " s)";
-  box.appendChild(chip(
-    admin.alive ? "Canal admin activo" + adminAge : "Canal admin inactivo",
-    admin.alive ? "ok" : "warn",
-    admin.reason || ""
-  ));
+function setCount(id, count) { $(id).textContent = count == null ? "—" : number.format(count); }
+function showDialog(dialog, opener) {
+  if (dialog.open) return;
+  dialog.opener = opener || document.activeElement;
+  dialog.showModal();
 }
-
-function visiblePlayers() {
-  if (!state.data) return [];
-  const needle = state.filter.trim().toLowerCase();
-  if (!needle) return state.data.players;
-  return state.data.players.filter((player) =>
-    [player.name, player.steam64, player.uid, player.group_name].join(" ").toLowerCase().includes(needle));
-}
-
-function renderPlayers() {
-  const body = $("#players-body");
-  const players = visiblePlayers();
-  state.players = new Map(players.map((player) => [player.uid || player.steam64, player]));
-  if (!players.length) {
-    body.innerHTML = '<tr><td colspan="8" class="empty">Sin jugadores que mostrar</td></tr>';
+function renderHealth() {
+  const health = state.data?.health;
+  const online = state.tab === "bans" && state.bansRcon !== null ? state.bansRcon : health?.rcon.ok;
+  const node = $("#rcon-status");
+  node.className = "badge" + (online == null ? "" : online ? " good" : " bad");
+  node.textContent = online == null ? "RCon sin datos" : online ? "RCon conectado" : "RCon sin conexión";
+  const dot = $("#health-dot");
+  dot.className = "signal";
+  if (!health) {
+    $("#open-health").title = "Estado sin actualizar";
+    put($("#health"), '<p class="notice error">Estado del servidor sin actualizar.</p>');
+    $("#clock").textContent = "—";
     return;
   }
-  body.innerHTML = players.map((player) => {
-    const key = player.uid || player.steam64;
-    const selected = state.selected === key ? " selected" : "";
-    const alive = player.alive === null ? "—" : (player.alive ? "vivo" : '<span class="muted" title="Alive=0: murió o es un personaje nuevo aún sin guardar">muerto / nuevo</span>');
-    const role = player.role === "leader" ? '<span class="role-leader">líder</span>' : player.role === "member" ? "miembro" : "—";
-    return '<tr class="clickable' + selected + '" data-key="' + esc(key) + '">' +
-      "<td>" + (player.name ? esc(player.name) : '<span class="muted">sin nombre</span>') + "</td>" +
-      '<td><span class="dot ' + (player.online ? "on" : "off") + '"></span>' + (player.online ? "sí" : "no") + "</td>" +
-      '<td class="mono">' + esc(player.steam64 || "—") + "</td>" +
-      "<td>" + esc(player.group_name || "—") + "</td>" +
-      "<td>" + role + "</td>" +
-      "<td>" + alive + "</td>" +
-      '<td class="mono">' + esc(eventLabel(player.last_event)) + "</td>" +
-      "<td>" + esc(fmtPos(player.last_event && player.last_event.position)) + "</td>" +
-      "</tr>";
-  }).join("");
+  const channel = state.data.admin_channel;
+  const groups = health.groups, rcon = health.rcon, db = health.players_db, adm = health.adm;
+  const groupStatus = { ok: "Legible", backup: "Copia de respaldo", missing: "Ausente", unreadable: "Ilegible" };
+  const resetModes = { pending: "Pendiente de verificar", queued: "En cola", delete: "Borrado con copia", alive0: "Alive = 0 con copia" };
+  const rows = [
+    ["RCon", online ? (rcon.ok ? rcon.players + " en línea" : "Conectado") : "Sin conexión", online ? "good" : "bad", online ? "" : rcon.error],
+    ["Grupos", groupStatus[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
+    ["Vehículos", groupStatus[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
+    ["Registro ADM", adm.status === "ok" ? "Último evento hace " + age(adm.age_seconds) : "Sin registro legible", adm.status === "ok" ? "good" : "warn", adm.error || adm.file],
+    ["Identidades BE", online ? health.identities.text : "Cruce pendiente de RCon", !online || health.identities.ok === false ? "warn" : health.identities.ok ? "good" : "", ""],
+    ["Base de jugadores", db.ok ? db.rows + " registros" : "Ilegible", db.ok ? "good" : "bad", db.error],
+    ["Reset de personaje", resetModes[health.reset_mode] || health.reset_mode, health.reset_mode === "pending" ? "warn" : "", ""],
+    ["Canal de admin", channel.alive ? "Activo" : "Inactivo", channel.alive ? "good" : "warn", channel.alive ? "Latido hace " + age(channel.age_seconds) : channel.reason],
+    ["Hora del servidor", dateTime(health.server_time), "", ""],
+  ];
+  const overall = rows.some((row) => row[2] === "bad") ? "bad" : rows.some((row) => row[2] === "warn") ? "warn" : "good";
+  dot.classList.add(overall);
+  $("#open-health").title = { bad: "Hay fuentes con errores", warn: "Hay avisos", good: "Fuentes operativas" }[overall];
+  $("#clock").textContent = dateTime(health.server_time);
+  put($("#health"), "<dl>" + rows.map(([name, value, tone, note]) =>
+    `<div class="health-row"><dt>${esc(name)}</dt><dd>${badge(value, tone)}${note ? '<span class="secondary">' + esc(note) + "</span>" : ""}</dd></div>`).join("") + "</dl>");
 }
 
+function playerKey(player) { return player.uid || player.steam64; }
+function renderPlayers() {
+  const data = state.data;
+  setCount("#metric-online", data?.health.rcon.ok ? data.counts.online : null);
+  setCount("#metric-players", data?.counts.players);
+  setCount("#metric-groups", data?.counts.groups);
+  const needle = state.filter.trim().toLocaleLowerCase("es");
+  const players = data?.players.filter((p) => !needle || [p.name, p.uid, p.steam64, p.group_name].join(" ").toLocaleLowerCase("es").includes(needle));
+  setCount("#players-count", players?.length);
+  const rows = players?.map((p) => {
+    const key = esc(playerKey(p)), event = p.last_event;
+    return `<tr data-player="${key}">
+      <td class="identity"><button class="row-link" data-focus="player:${key}">${esc(p.name || "Sin nombre")}</button><span class="secondary mono">${esc(p.steam64 || "Steam64 desconocido")}</span></td>
+      <td>${connection(onlineOf(p))}</td><td>${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
+      <td>${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
+      <td>${esc(event ? eventNames[event.kind] || event.kind : "—")}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
+      <td class="mono">${esc(position(event?.position))}</td></tr>`;
+  }).join("");
+  put($("#players-body"), rows || empty(6, state.error ? "No se pudo cargar el directorio." : !data ? "Cargando jugadores…" : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !!state.error));
+}
+const configLabels = {
+  m_MaxGroupSize: "Miembros por grupo", m_BuildRadiusMeters: "Radio de construcción (m)",
+  m_TerritoryRadiusMeters: "Radio de territorio (m)", m_ValidationTickSeconds: "Intervalo de validación (s)",
+  m_InviteDurationSeconds: "Duración de la invitación (s)", m_MaxGardenPlotsPerFlag: "Parcelas por bandera",
+  m_ConfigVersion: "Versión de configuración", m_TierDeployLimits: "Desplegables por nivel",
+};
 function renderGroups() {
-  const body = $("#groups-body");
-  const groups = state.data ? state.data.groups : [];
-  if (!groups.length) {
-    body.innerHTML = '<tr><td colspan="9" class="empty">Sin grupos legibles</td></tr>';
-  } else {
-    body.innerHTML = groups.map((group) => {
-      const deploy = (group.deploy_limit === null ? "?" : group.deployed_count + "/" + group.deploy_limit);
-      const selected = state.group === group.id ? " selected" : "";
-      return '<tr class="clickable' + selected + '" data-group="' + esc(group.id) + '">' +
-        "<td>" + esc(group.name) + "</td>" +
-        "<td>" + esc(group.leader_name || group.leader_uid) + "</td>" +
-        "<td>" + group.member_count + "</td>" +
-        "<td>" + esc(group.tier) + "</td>" +
-        "<td>" + esc(deploy) + "</td>" +
-        "<td>" + esc(group.garden_plot_count) + "</td>" +
-        "<td>" + esc(group.vehicles) + "</td>" +
-        '<td class="mono">' + esc(fmtPos(group.flag_position)) + "</td>" +
-        "<td>" + group.members_online + "/" + group.member_count + "</td>" +
-        "</tr>";
-    }).join("");
-  }
-
-  const config = (state.data && state.data.config) || {};
-  $("#config-note").textContent = config.note || "";
-  const dl = $("#modconfig");
-  const labels = {
-    m_MaxGroupSize: "Tamaño máximo de grupo",
-    m_BuildRadiusMeters: "Radio de construcción (m)",
-    m_TerritoryRadiusMeters: "Radio de territorio (m)",
-    m_ValidationTickSeconds: "Tick de validación (s)",
-    m_InviteDurationSeconds: "Duración de invitación (s)",
-    m_MaxGardenPlotsPerFlag: "Parcelas máx. por bandera",
-    m_ConfigVersion: "Versión de config",
-  };
-  const entries = Object.keys(labels).filter((key) => key in config).map((key) =>
-    "<div><dt>" + esc(labels[key]) + "</dt><dd>" + esc(config[key]) + "</dd></div>");
-  if (Array.isArray(config.m_TierDeployLimits)) {
-    entries.push("<div><dt>Límite desplegables por tier</dt><dd>" + esc(config.m_TierDeployLimits.join(" / ")) + "</dd></div>");
-  }
-  dl.innerHTML = entries.join("");
+  const groups = state.data?.groups;
+  setCount("#groups-count", groups?.length);
+  const rows = groups?.map((g) => `<tr data-group="${esc(g.id)}">
+    <td><button class="row-link" data-focus="group:${esc(g.id)}">${esc(g.name || g.id)}</button><span class="secondary">${esc(g.leader_name || g.leader_uid || "Sin líder")}</span></td>
+    <td class="num">${esc(g.member_count)}</td><td class="num">${state.data.health.rcon.ok ? esc(g.members_online) : "—"}</td>
+    <td class="num">${esc(g.tier)}</td><td class="num">${esc(g.deployed_count)} / ${esc(g.deploy_limit ?? "—")}</td>
+    <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(position(g.flag_position))}</td></tr>`).join("");
+  const groupState = state.data?.health.groups;
+  const unreadable = groupState && ["unreadable", "missing"].includes(groupState.status);
+  put($("#groups-body"), rows || empty(8, state.error || unreadable ? "No se pudieron leer los grupos." : groups ? "Sin grupos registrados." : "Cargando grupos…", !!state.error || unreadable));
+  const cfg = state.data?.config;
+  put($("#modconfig"), cfg?.available ? Object.entries(configLabels).filter(([key]) => key in cfg).map(([key, label]) =>
+    `<div><dt>${label}</dt><dd>${esc(Array.isArray(cfg[key]) ? cfg[key].join(" / ") : cfg[key])}</dd></div>`).join("") : "");
+  $("#config-note").textContent = cfg?.available ? "Los cambios en config.json se aplican al reiniciar el servidor." : cfg?.error || (state.error ? "Configuración sin actualizar." : "Cargando configuración…");
 }
-
-async function loadAudit() {
-  const body = $("#audit-body");
-  try {
-    const data = await request("/api/audit?limit=200");
-    if (!data.entries.length) {
-      body.innerHTML = '<tr><td colspan="6" class="empty">Sin entradas de auditoría</td></tr>';
-      return;
-    }
-    body.innerHTML = data.entries.map((entry) =>
-      "<tr>" +
-      '<td class="mono">' + esc(entry.at_iso.replace("T", " ")) + "</td>" +
-      "<td>" + esc(entry.action) + "</td>" +
-      '<td class="mono">' + esc(entry.actor) + "</td>" +
-      '<td class="mono">' + esc(entry.target) + "</td>" +
-      "<td>" + esc(entry.result) + "</td>" +
-      "<td>" + esc(entry.detail) + "</td>" +
-      "</tr>").join("");
-  } catch (error) {
-    body.innerHTML = '<tr><td colspan="6" class="empty">' + esc(String(error.message || error)) + "</td></tr>";
-  }
+const auditActions = { kick: "Expulsión", ban: "Ban", unban: "Retirada de ban", reset: "Reset de personaje", login: "Acceso", logout: "Salida", dissolve_group: "Disolver grupo", remove_member: "Sacar miembro" };
+const auditResults = { ok: ["Correcto", "good"], error: ["Error", "bad"], fail: ["Fallido", "bad"], locked: ["Bloqueado", "bad"], csrf: ["CSRF inválido", "bad"], pending: ["Pendiente", "warn"], queued: ["En cola", "warn"], cancelled: ["Cancelada", "warn"], unknown: ["Sin confirmar", "warn"] };
+function renderAudit(entries) {
+  put($("#audit-body"), entries.map((e) => {
+    const result = auditResults[e.result] || [e.result, ""];
+    return `<tr><td class="mono">${timeTag(e.at_iso)}</td><td>${esc(auditActions[e.action] || e.action)}</td>
+      <td class="mono">${esc(e.actor)}</td><td class="mono">${esc(e.target || "—")}</td><td>${badge(...result)}</td><td>${esc(e.detail || "—")}</td></tr>`;
+  }).join("") || empty(6, "Sin entradas de auditoría."));
 }
-
-function renderDetail() {
-  const panel = $("#detail");
-  if (state.group && state.data) {
-    const group = state.data.groups.find((item) => item.id === state.group);
-    if (group) {
-      renderGroupDetail(group);
-      panel.className = "detail";
-      return;
-    }
-    state.group = null; // el grupo desapareció (por ejemplo, tras disolverlo)
-  }
-  renderPlayerDetail(panel);
+function renderBans(data, error) {
+  state.bans = data;
+  state.bansRcon = data ? true : error?.status === 503 ? false : null;
+  renderHealth();
+  notice($("#bans-status"), error ? (error.status === 503 ? "RCon sin conexión. No se puede consultar la lista de bans." : "No se pudo cargar la lista de bans. " + error.message) : "");
+  setCount("#guid-count", data?.guid_bans.length);
+  setCount("#ip-count", data?.ip_bans.length);
+  const remaining = (ban) => `<td class="nowrap">${ban.minutes_left === null ? badge("permanente", "warn") : esc(duration(ban.minutes_left))}</td>`;
+  const guidRows = data?.guid_bans.map((b) => `<tr><td>${esc(b.name || "Sin identificar")}<span class="secondary mono">${esc(b.steam64 || "—")}</span></td>
+    <td class="mono">${esc(b.guid)}</td>${remaining(b)}<td>${esc(b.reason || "—")}</td>
+    <td><button class="button small danger nowrap" data-unban="${esc(b.guid)}" data-focus="unban:${esc(b.guid)}">Quitar ban</button></td></tr>`).join("");
+  const ipRows = data?.ip_bans.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${esc(b.reason || "—")}</td></tr>`).join("");
+  put($("#guid-body"), guidRows || empty(5, error ? "Lista por GUID no disponible." : "Sin bans por GUID.", !!error));
+  put($("#ip-body"), ipRows || empty(3, error ? "Lista por IP no disponible." : "Sin bans por IP.", !!error));
 }
-
-function groupGate() {
-  const channel = (state.data && state.data.admin_channel) || { alive: false };
-  return { disabled: channel.alive ? "" : " disabled", title: channel.alive ? "" : ADMIN_OFF };
+function actionButton(action, label, key, blocked = "") {
+  return `<button type="button" class="button small danger" data-action="${action}" data-id="${esc(key)}" data-focus="${esc(action + ":" + key)}"${blocked ? ' disabled title="' + esc(blocked) + '"' : ""}>${esc(label)}</button>`;
 }
-
-function renderGroupDetail(group) {
-  const gate = groupGate();
-  const memberRows = group.members.map((member) => {
-    const leader = (group.leader_uid && member.steam64 === group.leader_uid) ||
-      (group.leader_name && member.name === group.leader_name);
-    return '<li><span class="member-name">' +
-      '<span class="dot ' + (member.online ? "on" : "off") + '" title="' + (member.online ? "online" : "offline") + '"></span>' +
-      esc(member.name || "sin nombre") +
-      (leader ? ' <span class="role-leader">líder</span>' : "") +
-      ' <span class="muted mono">' + esc(member.steam64 || "") + "</span>" +
-      (member.join_uptime_ms ? ' <span class="muted">· alta: ' + esc(fmtUptime(member.join_uptime_ms)) + "</span>" : "") +
-      "</span>" +
-      '<button class="danger small" data-remove="' + esc(member.steam64) + '"' + gate.disabled +
-      ' title="' + esc(gate.title) + '">Sacar del grupo</button></li>';
+function rconGate(steam) {
+  if (!steam) return "Steam64 desconocido";
+  if (!state.data?.health.rcon.ok) return "RCon sin conexión confirmada";
+  return "";
+}
+const channelOff = "Canal de admin inactivo. Activa m_AdminQueueEnabled en config.json del mod.";
+function groupDetail(g) {
+  const gate = state.data.admin_channel.alive ? "" : channelOff;
+  const members = g.members.map((m) => {
+    const leader = m.steam64 === g.leader_uid;
+    return `<li><span class="member-name">${esc(m.name || "Sin nombre")}</span> ${connection(onlineOf(m))}
+      <span class="secondary mono">${esc(m.steam64 || "Steam64 desconocido")}</span>
+      <span class="secondary">${leader ? "Líder" : "Miembro"} · Alta: ${esc(whenJoined(m.join_uptime_ms))}</span>
+      <div class="actions">${actionButton("ban", "Banear", m.steam64, rconGate(m.steam64))}
+      ${actionButton("remove", "Sacar del grupo", m.steam64, gate || (!m.steam64 && "Steam64 desconocido"))}</div></li>`;
   }).join("");
-  $("#detail-body").innerHTML =
-    "<h2>" + esc(group.name) + "</h2>" +
-    '<p class="muted mono">' + esc(group.id) + "</p>" +
-    '<div class="actions">' +
-    '<button id="btn-dissolve" class="danger"' + gate.disabled + ' title="' + esc(gate.title) + '">Disolver grupo</button>' +
-    "</div>" +
-    (gate.title ? '<p class="hint">' + esc(gate.title) + "</p>" : "") +
-    "<dl>" +
-    "<dt>Líder</dt><dd>" + esc(group.leader_name || group.leader_uid) + "</dd>" +
-    "<dt>Miembros</dt><dd>" + group.member_count + " (" + group.members_online + " online)</dd>" +
-    "<dt>Tier</dt><dd>" + esc(group.tier) + "</dd>" +
-    "<dt>Desplegables</dt><dd>" + group.deployed_count + "/" + (group.deploy_limit === null ? "?" : group.deploy_limit) + "</dd>" +
-    "<dt>Parcelas</dt><dd>" + esc(group.garden_plot_count) + "</dd>" +
-    "<dt>Vehículos protegidos</dt><dd>" + esc(group.vehicles) + "</dd>" +
-    "<dt>Bandera</dt><dd class=\"mono\">" + esc(fmtPos(group.flag_position)) + "</dd>" +
-    "</dl>" +
-    "<h3>Miembros</h3>" +
-    '<ul class="member-list">' + (memberRows || '<li class="muted">Sin miembros</li>') + "</ul>";
+  return `<h2 id="detail-title">${esc(g.name)}</h2><p class="secondary mono">${esc(g.id)}</p>` +
+    facts([["Líder", g.leader_name || g.leader_uid], ["Miembros", g.member_count], ["En línea", state.data.health.rcon.ok ? g.members_online : "Sin confirmar"],
+      ["Nivel", g.tier], ["Desplegables", g.deployed_count + " / " + (g.deploy_limit ?? "—")], ["Parcelas", g.garden_plot_count],
+      ["Vehículos protegidos", g.vehicles], ["Bandera (X, altura, Z)", position(g.flag_position), true]]) +
+    `<h3>Miembros del grupo</h3><ul class="member-list">${members || '<li class="muted">Sin miembros.</li>'}</ul>
+      <h3>Administración del grupo</h3><div class="actions">${actionButton("dissolve", "Disolver grupo", g.id, gate)}</div>
+      ${gate ? '<p class="secondary">' + esc(gate) + "</p>" : ""}`;
+}
+function playerDetail(p, mapped) {
+  const full = !!p;
+  const player = p || mapped;
+  const name = p?.name || mapped?.name || "Sin nombre";
+  const steam = player.steam64;
+  const online = full ? onlineOf(p) : mapped.online;
+  const rcon = rconGate(steam);
+  const resetMode = state.data?.health.reset_mode;
+  const needsOffline = online === true ? "El jugador debe estar desconectado" : "";
+  const evt = p?.last_event;
+  const resetGate = rcon || (resetMode === "pending" && "Pendiente de verificación") || needsOffline ||
+    (!p?.in_players_db && "Se requiere un personaje en players.db") ||
+    (evt?.kind !== "disconnected" && "Se requiere una última desconexión confirmada en el ADM");
+  const eventKind = evt?.kind || mapped?.event;
+  const fields = [
+    ["Steam64", steam || "Desconocido", true], ["UID de DayZ", player.uid || "Desconocido", true],
+    ["Personaje", p?.alive == null ? "Sin datos en players.db" : p.alive ? "Vivo" : "Muerto o nuevo sin guardar"],
+    ["Grupo", p?.group_name || mapped?.group_id || "—"], ["Rol", roleNames[p?.role]], ["Alta en el grupo", whenJoined(p?.join_uptime_ms)],
+    ["Último evento ADM", eventKind ? (eventNames[eventKind] || eventKind) + (evt?.at ? " · " + dateTime(evt.at) : "") : "—"],
+    ["Posición ADM (X, Z, altura)", position(evt?.position), true],
+  ];
+  if (evt?.text && !["connected", "disconnected", "connecting"].includes(evt.kind)) fields.push(["Detalle del evento", evt.text]);
+  if (mapped) fields.push(["Última posición del mapa", `X ${Math.round(mapped.x)} · Z ${Math.round(mapped.z)} · hace ${age(mapped.age_seconds)}`, true]);
+  const kickGate = rcon || (!online && "Se requiere un jugador en línea");
+  return `<h2 id="detail-title">${esc(name)}</h2>${connection(online)}${facts(fields)}
+    <h3>Acciones del jugador</h3><div class="actions">${actionButton("ban", "Banear", steam, rcon)}
+    ${actionButton("kick", "Echar del servidor", steam, kickGate)}
+    ${actionButton("reset", "Resetear personaje", steam, resetGate)}</div>
+    ${rcon || resetGate ? '<p class="secondary">' + esc(rcon || "Reset de personaje · " + resetGate) + ".</p>" : ""}`;
+}
+function renderDetail() {
+  const selected = state.selected;
+  if (!selected) return;
+  const { kind, id } = selected;
+  $("#detail-kind").textContent = kind === "group" ? "Ficha de grupo" : "Ficha de jugador";
+  let html;
+  if (kind === "group") {
+    const g = state.data?.groups.find((item) => item.id === id);
+    if (g) html = groupDetail(g);
+    else if (!state.data) {
+      const flag = state.map?.flags.find((item) => item.group_id === id);
+      if (flag) html = `<h2 id="detail-title">${esc(flag.name)}</h2>` + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", `X ${Math.round(flag.x)} · Z ${Math.round(flag.z)}`]]) + '<p class="secondary">Ficha completa pendiente del estado del servidor.</p>';
+    }
+  } else {
+    const p = state.data?.players.find((item) => playerKey(item) === id);
+    const mapped = state.map?.players.find((item) => item.uid === id);
+    if (p || mapped) html = playerDetail(p, mapped);
+  }
+  put($("#detail-body"), html || '<h2 id="detail-title">Ficha no disponible</h2><p class="secondary">La entidad ya no figura en los datos actuales.</p>');
+}
+function openDetail(kind, id, opener) {
+  state.selected = { kind, id };
+  renderDetail();
+  showDialog($("#detail"), opener);
+}
 
-  const dissolve = $("#btn-dissolve");
-  if (dissolve) dissolve.addEventListener("click", () => dissolveGroup(group));
-  document.querySelectorAll("#detail-body button[data-remove]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const member = group.members.find((item) => item.steam64 === button.dataset.remove);
-      if (member) removeMember(group, member);
+let action = null;
+let sending = false;
+function openAction(spec, opener) {
+  if (sending) { toast("Hay una orden en curso."); return; }
+  action = spec;
+  $("#action-title").textContent = spec.title;
+  $("#action-description").textContent = spec.description;
+  $("#action-fields").innerHTML = spec.fields || "";
+  $("#action-fields").hidden = false;
+  $("#action-cancel").textContent = "Cancelar";
+  const submit = $("#action-submit");
+  submit.textContent = spec.submit;
+  submit.hidden = false;
+  submit.disabled = false;
+  notice($("#action-status"), "");
+  showDialog($("#action-dialog"), opener);
+  ($("#action-fields").querySelector("input:not(:disabled), textarea") || $("#action-cancel")).focus();
+}
+function receipt(spec, message, tone) {
+  if (action !== spec || !$("#action-dialog").open) { toast(message, tone === "error"); return; }
+  const status = $("#action-status");
+  status.className = "notice " + tone;
+  notice(status, message);
+  $("#action-fields").hidden = true;
+  $("#action-submit").hidden = true;
+  $("#action-cancel").textContent = "Cerrar";
+  $("#action-cancel").focus();
+}
+async function submitAction(event) {
+  event.preventDefault();
+  const spec = action, form = event.currentTarget;
+  if (!spec || sending || $("#action-submit").hidden) return;
+  const values = new FormData(form);
+  if (spec.validate && !spec.validate(form, values)) return;
+  sending = true;
+  $("#action-submit").disabled = true;
+  for (const field of form.querySelectorAll("input, textarea")) field.disabled = true;
+  $("#action-status").className = "notice";
+  notice($("#action-status"), "Enviando la orden…");
+  try {
+    const result = await spec.run(values);
+    receipt(spec, result.message, result.order ? "" : "success");
+    if (result.order) watchOrder(spec, result.order);
+  } catch (error) {
+    receipt(spec, error.message, "error");
+  } finally {
+    sending = false;
+    refresh();
+  }
+}
+function invalid(input, message) {
+  input.setCustomValidity(message);
+  input.reportValidity();
+  return false;
+}
+function reasonField(max, initial = "") {
+  return `<label class="field">Motivo <textarea name="reason" maxlength="${max}" required rows="2" placeholder="Indica el motivo">${esc(initial)}</textarea><small>Obligatorio · Máximo ${max} caracteres</small></label>`;
+}
+function cleanReason(values) { return String(values.get("reason") || "").replace(/["\x00-\x1f\x7f]/g, " ").trim(); }
+function validateReason(form, values) {
+  return !!cleanReason(values) || invalid(form.elements.reason, "Escribe un motivo.");
+}
+function banPlayer(target, opener) {
+  const presets = [["60", "1 h"], ["1440", "1 día"], ["10080", "7 días"], ["43200", "30 días"], ["0", "Permanente"], ["custom", "A medida"]];
+  const durationFields = '<fieldset class="presets"><legend>Duración</legend>' + presets.map(([value, name], i) =>
+    `<label class="preset"><input class="sr-only" type="radio" name="duration" value="${value}"${i === 0 ? " checked" : ""}><span>${name}</span></label>`).join("") + "</fieldset>" +
+    '<label id="custom-duration" class="field" hidden>Minutos<input type="number" name="minutes" min="0" max="5256000" step="1" inputmode="numeric" required disabled><small>De 0 a 5 256 000 minutos. Cero indica un ban permanente.</small></label>';
+  openAction({
+    title: "Banear jugador", description: `${target.name || "Sin nombre"} · Steam64 ${target.steam64}`, submit: "Aplicar ban",
+    fields: '<p class="guid-note">El GUID de BattlEye es calculado a partir del Steam64. Comprueba la identidad antes de aplicar el ban.</p>' + durationFields + reasonField(120),
+    validate: validateReason,
+    run: async (values) => {
+      const minutes = Number(values.get("duration") === "custom" ? values.get("minutes") : values.get("duration"));
+      const data = await request(playerPath(target.steam64, "ban"), { minutes, reason: cleanReason(values) });
+      return { message: `Ban confirmado · ${data.mode === "online" ? "Jugador en línea (online)" : "Jugador desconectado (offline)"}. Duración: ${duration(data.minutes || null)}. GUID: ${data.guid}.` };
+    },
+  }, opener);
+}
+function playerPath(steam, verb) { return "/api/players/" + encodeURIComponent(steam) + "/" + verb; }
+function kickPlayer(target, opener) {
+  openAction({
+    title: "Echar del servidor", description: `Se expulsará a ${target.name || target.steam64} de la sesión actual.`, submit: "Echar jugador",
+    fields: reasonField(80, "Expulsado por un administrador"), validate: validateReason,
+    run: async (v) => {
+      const data = await request(playerPath(target.steam64, "kick"), { reason: cleanReason(v) });
+      return { message: `Expulsión confirmada · ${data.kicked} (puesto RCon ${data.slot}).` };
+    },
+  }, opener);
+}
+function resetPlayer(target, opener) {
+  const queued = state.data?.health.reset_mode === "queued";
+  openAction({
+    title: "Resetear personaje", description: `${target.name || target.steam64} · ${queued ? "Se pondrá el reset en cola." : "El panel guardará una copia de players.db antes de resetear el personaje."}`,
+    submit: "Confirmar reset", run: async () => {
+      const data = await request(playerPath(target.steam64, "reset"), { confirm: true });
+      return { message: data.status === "queued" ? "Reset en cola." : "Personaje reseteado. Copia de seguridad: " + data.backup };
+    },
+  }, opener);
+}
+function unban(guid, opener) {
+  const ban = state.bans?.guid_bans.find((item) => item.guid === guid);
+  if (!ban) return;
+  openAction({
+    title: "Quitar ban", description: `Se retirará el ban de ${ban.name ? ban.name + " · " : ""}${guid}. El jugador podrá volver a entrar.`,
+    submit: "Quitar ban", run: async () => {
+      await request("/api/bans/guid/" + encodeURIComponent(guid) + "/remove", {});
+      return { message: "Ban retirado y verificado en RCon." };
+    },
+  }, opener);
+}
+function groupAction(group, member, opener) {
+  const dissolve = !member;
+  const label = dissolve ? "Disolver grupo" : "Sacar del grupo";
+  const path = "/api/groups/" + encodeURIComponent(group.id);
+  openAction({
+    title: label, submit: label,
+    description: dissolve ? `Se disolverá «${group.name}» (${group.member_count} miembros). La bandera quedará abandonada en el mundo.` :
+      `Se sacará a ${member.name || member.steam64} de «${group.name}». Si es el líder, el cargo pasará al miembro más antiguo.`,
+    fields: dissolve ? `<label class="field">Escribe el nombre exacto del grupo<input name="groupName" type="text" autocomplete="off" required><small>${esc(group.name)}</small></label>` : "",
+    validate: dissolve ? (form, values) => values.get("groupName") === group.name || invalid(form.elements.groupName, "El nombre debe coincidir exactamente.") : null,
+    run: async (values) => {
+      const data = dissolve ? await request(path + "/dissolve", { confirm_name: values.get("groupName") }) :
+        await request(path + "/members/" + encodeURIComponent(member.steam64) + "/remove", {});
+      return { order: data.order_id, message: "Orden enviada al mod. Esperando el resultado…" };
+    },
+  }, opener);
+}
+async function watchOrder(spec, id) {
+  const labels = { ok: "Orden aplicada", error: "La orden falló", cancelled: "Orden cancelada antes de aplicarse", unknown: "Resultado sin confirmar. Comprueba la lista de grupos" };
+  try {
+    for (let i = 0; i < 60; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const data = await request("/api/orders/" + encodeURIComponent(id));
+      if (data.status === "pending") continue;
+      receipt(spec, spec.title + " · " + (labels[data.status] || data.status) + (data.detail ? ". " + data.detail : ""), data.status === "ok" ? "success" : "error");
+      refresh();
+      return;
+    }
+    receipt(spec, "Resultado pendiente de confirmación. Consulta el registro de auditoría.", "");
+  } catch (error) { receipt(spec, "No se pudo consultar la orden. " + error.message, "error"); }
+}
+function detailAction(event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button || button.disabled || !state.selected) return;
+  const verb = button.dataset.action, id = button.dataset.id;
+  const group = state.selected.kind === "group" && state.data?.groups.find((g) => g.id === state.selected.id);
+  const member = group && group.members.find((m) => m.steam64 === id);
+  if (group && (verb === "dissolve" || (verb === "remove" && member))) {
+    groupAction(group, verb === "dissolve" ? null : member, button);
+    return;
+  }
+  const target = member || state.data?.players.find((p) => p.steam64 === id) || state.map?.players.find((p) => p.steam64 === id);
+  if (!target || !id) return;
+  if (verb === "ban") banPlayer(target, button);
+  if (verb === "kick") kickPlayer(target, button);
+  if (verb === "reset") resetPlayer(target, button);
+}
+// La cámara trabaja en metros. Sólo la proyección a pantalla invierte Z.
+const camera = { size: 0, x: 0, z: 0, zoom: 1 };
+const layers = { flags: true, online: true, offline: true, unknown: true };
+const hiddenTiers = new Set();
+const markers = new Map();
+const background = { configured: null, version: 0, bitmap: null, phase: "idle", retry: 0 };
+let mapFrame = 0, mapError = "", activeTip = null, drag = null;
+const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+function tierColor(tier) {
+  const palette = ["#f1bc72", "#8ccdea", "#c5a5ed", "#f29d9a", "#b8d487", "#f1abcb"];
+  return palette[Math.abs(Math.trunc(Number(tier) || 1) - 1) % palette.length];
+}
+function mapView() {
+  const stage = $("#map-stage"), w = stage.clientWidth, h = stage.clientHeight;
+  const scale = (Math.max(1, Math.min(w, h) - 46) / camera.size) * camera.zoom;
+  return { w, h, scale, left: w / 2 - camera.x * scale, top: h / 2 - (camera.size - camera.z) * scale };
+}
+function project(view, x, z) {
+  return { x: view.left + x * view.scale, y: view.top + (camera.size - z) * view.scale };
+}
+function worldAt(view, x, y) {
+  return { x: (x - view.left) / view.scale, z: camera.size - (y - view.top) / view.scale };
+}
+function fitMap() {
+  camera.zoom = 1;
+  camera.x = camera.z = camera.size / 2;
+  scheduleMap();
+}
+function zoomMap(factor, point) {
+  if (!state.map) return;
+  const view = mapView();
+  const pivot = point || { x: view.w / 2, y: view.h / 2 };
+  const anchor = worldAt(view, pivot.x, pivot.y);
+  const next = clamp(camera.zoom * factor, 1, 32);
+  const scale = view.scale * next / camera.zoom;
+  camera.zoom = next;
+  camera.x = clamp(anchor.x - (pivot.x - view.w / 2) / scale, 0, camera.size);
+  camera.z = clamp(anchor.z + (pivot.y - view.h / 2) / scale, 0, camera.size);
+  scheduleMap();
+}
+function scheduleMap() {
+  if (state.tab !== "map" || mapFrame) return;
+  mapFrame = requestAnimationFrame(() => { mapFrame = 0; drawMap(); });
+}
+function imagePhase(phase) {
+  background.phase = phase;
+  renderImageStatus();
+  scheduleMap();
+}
+function renderImageStatus() {
+  const phase = state.map ? background.phase : "idle";
+  const labels = { idle: "Sin datos", loading: "Cargando fondo…", server: "Imagen del servidor", portable: "Imagen de DayZ", waiting: "Rejilla", missing: "Rejilla" };
+  $("#map-source").textContent = labels[phase];
+  const note = phase === "waiting" ? "Generando mapa desde tu DayZ…" : phase === "missing" ?
+    "Para añadir el fondo, configura [map].image en panel.toml o abre el panel con el cliente portable y DayZ instalado." : "";
+  notice($("#map-image-note"), note);
+}
+async function readBitmap(path) {
+  const response = await fetch(path, { credentials: "same-origin", mode: "same-origin", cache: path.startsWith("/__client/") ? "no-store" : "default" });
+  if (response.status === 401 && path === "/api/map/image") location.assign("/login");
+  if (response.status !== 200) return { status: response.status };
+  return { bitmap: await createImageBitmap(await response.blob()) };
+}
+function useBitmap(bitmap, source, version) {
+  if (version !== background.version) { bitmap.close(); return; }
+  background.retry = 0;
+  background.bitmap?.close();
+  background.bitmap = bitmap;
+  imagePhase(source);
+}
+async function portableImage(version) {
+  if (version !== background.version) return;
+  try {
+    const result = await readBitmap("/__client/map.png");
+    if (result.bitmap) { useBitmap(result.bitmap, "portable", version); return; }
+    if (version !== background.version) return;
+    if (result.status === 503) {
+      imagePhase("waiting");
+      background.retry = setTimeout(() => {
+        if (state.tab === "map" && state.map) portableImage(version);
+        else background.retry = 0;
+      }, 10000);
+      return;
+    }
+  } catch { /* La rejilla sigue disponible si falla la red o la decodificación. */ }
+  if (version === background.version) {
+    background.retry = 0;
+    imagePhase("missing");
+  }
+}
+async function prepareImage(configured, retryMissing) {
+  if (background.configured === configured) {
+    if (background.phase === "waiting" && !background.retry) {
+      imagePhase("loading");
+      await portableImage(background.version);
+      return;
+    }
+    if (!(retryMissing && (background.phase === "missing" || (configured && background.phase === "portable")))) return;
+  }
+  clearTimeout(background.retry);
+  background.retry = 0;
+  background.configured = configured;
+  const version = ++background.version;
+  background.bitmap?.close();
+  background.bitmap = null;
+  imagePhase("loading");
+  if (configured) {
+    try {
+      const result = await readBitmap("/api/map/image");
+      if (result.bitmap) { useBitmap(result.bitmap, "server", version); return; }
+    } catch { /* El cliente portable es el siguiente origen. */ }
+  }
+  await portableImage(version);
+}
+function drawGrid(ctx, view) {
+  const { w, h, left, top, scale } = view;
+  const size = camera.size, side = size * scale;
+  ctx.fillStyle = "#1e3033";
+  ctx.fillRect(left, top, side, side);
+  if (background.bitmap) ctx.drawImage(background.bitmap, left, top, side, side);
+  ctx.strokeStyle = "#65797b";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(left, top, side, side);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, top, side, side);
+  ctx.clip();
+  // En mundos muy grandes, agrupa kilómetros cuando las líneas caerían en el mismo píxel.
+  const step = Math.max(1, Math.ceil(7 / (1000 * scale))) * 1000;
+  const labelsEvery = Math.max(1, Math.ceil(40 / (step * scale)));
+  const sw = worldAt(view, 0, h), ne = worldAt(view, w, 0);
+  const labelY = clamp(Math.min(top + side, h) - 6, 12, h - 4);
+  const labelX = Math.max(left, 0) + 4;
+  ctx.font = "11px Consolas, monospace";
+  const label = (value, x, y) => {
+    ctx.strokeStyle = "#172326"; ctx.lineWidth = 3;
+    ctx.strokeText(value, x, y);
+    ctx.fillStyle = "#cedbd8"; ctx.fillText(value, x, y);
+  };
+  function ticks(low, high, draw) {
+    const first = Math.max(0, Math.ceil(low / step)), last = Math.floor(Math.min(size, high) / step);
+    for (let i = first; i <= last; i++) draw(i * step, i % labelsEvery === 0);
+  }
+  function line(x1, y1, x2, y2, major) {
+    ctx.beginPath();
+    ctx.strokeStyle = background.bitmap ? (major ? "rgba(227,242,241,.34)" : "rgba(227,242,241,.16)") : (major ? "#455d60" : "#334b4e");
+    ctx.lineWidth = 1; ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+  ticks(sw.x, ne.x, (m, major) => {
+    const x = project(view, m, 0).x;
+    line(x, 0, x, h, major);
+    if (major && x > labelX + 18) label(m / 1000 + " km", x + 3, labelY);
+  });
+  ticks(sw.z, ne.z, (m, major) => {
+    const y = project(view, 0, m).y;
+    line(0, y, w, y, major);
+    if (major && y >= 12) label(m / 1000 + " km", labelX, Math.min(y - 3, labelY));
+  });
+  ctx.restore();
+}
+function playerLayer(p) { return p.online === null ? "unknown" : p.online ? "online" : "offline"; }
+function markerLabel(kind, item) {
+  const coordinates = `X ${Math.round(item.x)} · Z ${Math.round(item.z)}`;
+  if (kind === "flag") return `${item.name || "Bandera"} · Nivel ${item.tier}\n${item.members} miembros · ${item.online_members == null ? "conexión sin confirmar" : item.online_members + " en línea"}\n${coordinates}`;
+  const status = item.online == null ? "Sin confirmar" : item.online ? "En línea" : "Desconectado";
+  return `${item.name || "Sin nombre"} · ${status}\nÚltimo registro hace ${age(item.age_seconds)}\n${coordinates}`;
+}
+function syncMarkers(data) {
+  const seen = new Set();
+  function sync(kind, id, item) {
+    const key = kind + ":" + id;
+    seen.add(key);
+    let node = markers.get(key);
+    if (!node) {
+      node = document.createElement("button");
+      node.type = "button";
+      node.dataset.marker = key;
+      node.dataset.focus = "map:" + key;
+      node.dataset.id = id;
+      $("#markers").append(node);
+      markers.set(key, node);
+    }
+    node.item = item;
+    node.layer = kind === "flag" ? "flags" : playerLayer(item);
+    node.className = "marker " + kind;
+    node.setAttribute("aria-label", markerLabel(kind, item).replaceAll("\n", ". "));
+    put(node, kind === "flag" ? icon("flag") : `<i class="key ${node.layer}" aria-hidden="true"></i>`);
+    if (kind === "flag") node.style.color = tierColor(item.tier);
+    node.style.opacity = node.layer === "offline" ? String(.58 + .42 * Math.exp(-item.age_seconds / 86400)) : "1";
+  }
+  for (const f of data.flags) sync("flag", f.group_id, f);
+  for (const p of data.players) sync("player", p.uid, p);
+  for (const [key, node] of markers) {
+    if (!seen.has(key)) { node.remove(); markers.delete(key); }
+  }
+}
+function renderTierLayers() {
+  const tiers = [...new Set((state.map?.flags || []).map((f) => f.tier))].sort((a, b) => a - b);
+  put($("#tier-layers"), tiers.map((tier) =>
+    `<label class="layer"><input type="checkbox" data-tier="${esc(tier)}" data-focus="tier:${esc(tier)}"${hiddenTiers.has(tier) ? "" : " checked"}${layers.flags ? "" : " disabled"}><span>Nivel ${esc(tier)}</span><span class="tier-color">${icon("flag")}</span></label>`).join(""));
+  $$(".tier-color").forEach((node, i) => { node.style.color = tierColor(tiers[i]); });
+}
+function updateMap(data, error, retryImage) {
+  state.map = data;
+  mapError = error ? "No se pudo cargar el mapa. " + error.message : "";
+  $("#world-size").textContent = data ? "Mundo de " + number.format(data.world_size / 1000) + " km por lado" : "";
+  if (data) {
+    if (camera.size !== data.world_size) { camera.size = data.world_size; fitMap(); }
+    syncMarkers(data);
+    if (state.tab === "map") prepareImage(data.has_image, retryImage);
+  } else {
+    syncMarkers({ flags: [], players: [] });
+  }
+  renderImageStatus();
+  renderTierLayers();
+  renderDetail();
+  scheduleMap();
+}
+function displayTip() {
+  const tip = $("#map-tip");
+  const marker = activeTip && markers.get(activeTip);
+  if (!marker || marker.hidden || state.tab !== "map") { tip.hidden = true; return; }
+  tip.textContent = markerLabel(marker.layer === "flags" ? "flag" : "player", marker.item);
+  tip.hidden = false;
+  const stage = $("#map-stage");
+  const x = parseFloat(marker.style.left), y = parseFloat(marker.style.top);
+  tip.style.left = clamp(x + 14, 4, Math.max(4, stage.clientWidth - tip.offsetWidth - 4)) + "px";
+  tip.style.top = clamp(y - tip.offsetHeight - 8, 4, Math.max(4, stage.clientHeight - tip.offsetHeight - 4)) + "px";
+}
+function drawMap() {
+  const stage = $("#map-stage"), canvas = $("#terrain");
+  if (!stage.clientWidth || !stage.clientHeight) return;
+  const dpi = window.devicePixelRatio || 1;
+  const width = Math.round(stage.clientWidth * dpi), height = Math.round(stage.clientHeight * dpi);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpi, 0, 0, dpi, 0, 0);
+  ctx.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
+  let enabled = 0;
+  if (state.map) {
+    const view = mapView();
+    drawGrid(ctx, view);
+    for (const node of markers.values()) {
+      const item = node.item;
+      const visible = layers[node.layer] && (node.layer !== "flags" || !hiddenTiers.has(item.tier));
+      if (visible) enabled++;
+      const pt = project(view, item.x, item.z);
+      node.hidden = !visible || pt.x < 0 || pt.x > view.w || pt.y < 0 || pt.y > view.h;
+      if (!node.hidden) { node.style.left = pt.x + "px"; node.style.top = pt.y + "px"; }
+    }
+  }
+  const status = mapError || (!state.map ? "Cargando posiciones…" : !markers.size ? "Sin posiciones registradas." : !enabled ? "Sin marcadores en las capas visibles." : "");
+  const message = $("#map-status");
+  if (message.textContent !== status || message.hidden !== !status) notice(message, status);
+  $("#zoom-out").disabled = !state.map || camera.zoom <= 1;
+  $("#zoom-in").disabled = !state.map || camera.zoom >= 32;
+  $("#fit-map").disabled = !state.map;
+  $("#zoom-level").value = Math.round(camera.zoom * 100) + " %";
+  displayTip();
+}
+function stagePoint(event) {
+  const bounds = $("#map-stage").getBoundingClientRect();
+  return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+}
+function setupMap() {
+  const stage = $("#map-stage");
+  new ResizeObserver(scheduleMap).observe(stage);
+  $("#zoom-in").addEventListener("click", () => zoomMap(1.5));
+  $("#zoom-out").addEventListener("click", () => zoomMap(1 / 1.5));
+  $("#fit-map").addEventListener("click", fitMap);
+  $("#map-layers").addEventListener("change", (event) => {
+    const input = event.target;
+    if (input.dataset.layer) layers[input.dataset.layer] = input.checked;
+    if (input.hasAttribute("data-tier")) {
+      const tier = Number(input.dataset.tier);
+      if (input.checked) hiddenTiers.delete(tier); else hiddenTiers.add(tier);
+    }
+    renderTierLayers();
+    scheduleMap();
+  });
+  stage.addEventListener("wheel", (event) => {
+    if (!state.map || !event.deltaY) return;
+    event.preventDefault();
+    zoomMap(event.deltaY < 0 ? 1.2 : 1 / 1.2, stagePoint(event));
+  }, { passive: false });
+  stage.addEventListener("pointerdown", (event) => {
+    if (!state.map || drag || event.button !== 0 || event.target.closest("button")) return;
+    stage.focus({ preventScroll: true });
+    stage.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, px: event.clientX, py: event.clientY, x: camera.x, z: camera.z, scale: mapView().scale };
+    stage.classList.add("dragging");
+  });
+  stage.addEventListener("pointermove", (event) => {
+    if (!state.map) return;
+    if (drag && drag.id === event.pointerId) {
+      camera.x = clamp(drag.x - (event.clientX - drag.px) / drag.scale, 0, camera.size);
+      camera.z = clamp(drag.z + (event.clientY - drag.py) / drag.scale, 0, camera.size);
+      scheduleMap();
+    }
+    const pt = stagePoint(event), at = worldAt(mapView(), pt.x, pt.y);
+    const inside = at.x >= 0 && at.z >= 0 && at.x <= camera.size && at.z <= camera.size;
+    $("#map-coords").textContent = inside ? `X ${Math.round(at.x)} · Z ${Math.round(at.z)}` : "X — · Z —";
+  });
+  stage.addEventListener("lostpointercapture", () => { drag = null; stage.classList.remove("dragging"); });
+  stage.addEventListener("pointerleave", () => { $("#map-coords").textContent = "X — · Z —"; });
+  stage.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && activeTip) { activeTip = null; displayTip(); return; }
+    if (!state.map || event.target !== stage) return;
+    const step = 60 / mapView().scale;
+    switch (event.key) {
+      case "+": case "=": zoomMap(1.5); break;
+      case "-": zoomMap(1 / 1.5); break;
+      case "Home": fitMap(); break;
+      case "ArrowLeft": camera.x = clamp(camera.x - step, 0, camera.size); break;
+      case "ArrowRight": camera.x = clamp(camera.x + step, 0, camera.size); break;
+      case "ArrowUp": camera.z = clamp(camera.z + step, 0, camera.size); break;
+      case "ArrowDown": camera.z = clamp(camera.z - step, 0, camera.size); break;
+      default: return;
+    }
+    event.preventDefault(); scheduleMap();
+  });
+  const container = $("#markers");
+  for (const type of ["pointerover", "focusin", "pointerout", "focusout"]) {
+    container.addEventListener(type, (event) => {
+      const marker = event.target.closest("[data-marker]");
+      if (!marker || marker.contains(event.relatedTarget)) return;
+      activeTip = type === "pointerover" || type === "focusin" ? marker.dataset.marker : null;
+      displayTip();
     });
+  }
+  container.addEventListener("click", (event) => {
+    const node = event.target.closest("[data-marker]");
+    if (node) openDetail(node.layer === "flags" ? "group" : "player", node.dataset.id, node);
   });
 }
-
-function renderPlayerDetail(panel) {
-  const connection = state.data ? state.data.health.reset_mode : "pending";
-  if (!state.selected) {
-    panel.className = "detail hidden";
-    return;
-  }
-  if (state.players.size === 0) renderPlayers();
-  const player = state.players.get(state.selected) ||
-    (state.data ? state.data.players.find((item) => (item.uid || item.steam64) === state.selected) : null);
-  if (!player) {
-    panel.className = "detail hidden";
-    return;
-  }
-  const pending = connection === "pending";
-  const kickDisabled = !player.online || !player.steam64;
-  const resetDisabled = pending || !player.steam64 || player.online;
-  const resetTitle = pending ? "pendiente de verificación" : (!player.steam64 ? "sin Steam64 conocido" : (player.online ? "el jugador debe estar desconectado" : ""));
-  $("#detail-body").innerHTML =
-    "<h2>" + esc(player.name || "Sin nombre") + "</h2>" +
-    '<p class="muted">' + esc(player.group_name || "sin grupo") +
-    (player.role === "leader" ? " · líder" : player.role === "member" ? " · miembro" : "") + "</p>" +
-    '<div class="actions">' +
-    '<button id="btn-kick" class="danger" ' + (kickDisabled ? "disabled" : "") + ">Echar del servidor</button>" +
-    '<button id="btn-reset" class="danger" ' + (resetDisabled ? "disabled" : "") + ' title="' + esc(resetTitle) + '">' +
-    (pending ? "Resetear personaje (pendiente de verificación)" : "Resetear personaje") + "</button>" +
-    "</div>" +
-    "<dl>" +
-    "<dt>Online</dt><dd>" + (player.online ? "sí" : "no") + "</dd>" +
-    "<dt>Steam64</dt><dd class=\"mono\">" + esc(player.steam64 || "desconocido") + "</dd>" +
-    "<dt>UID (players.db)</dt><dd class=\"mono\">" + esc(player.uid || "desconocido") + "</dd>" +
-    "<dt>Alive</dt><dd>" + (player.alive === null ? "no está en players.db" : (player.alive ? "1 (vivo)" : "0 (muerto o personaje nuevo sin guardar)")) + "</dd>" +
-    "<dt>Grupo</dt><dd>" + esc(player.group_name || "—") + "</dd>" +
-    "<dt>Alta en grupo</dt><dd>" + esc(player.join_uptime_ms === null || player.join_uptime_ms === undefined ? "—" : "uptime del servidor al unirse: " + fmtUptime(player.join_uptime_ms)) + "</dd>" +
-    "<dt>Último evento ADM</dt><dd>" + esc(eventLabel(player.last_event)) + "</dd>" +
-    "<dt>Posición</dt><dd class=\"mono\">" + esc(fmtPos(player.last_event && player.last_event.position)) + "</dd>" +
-    "</dl>";
-  panel.className = "detail";
-
-  const kick = $("#btn-kick");
-  if (kick) kick.addEventListener("click", () => kickPlayer(player));
-  const reset = $("#btn-reset");
-  if (reset) reset.addEventListener("click", () => resetPlayer(player));
-}
-
-async function kickPlayer(player) {
-  const reason = window.prompt("Motivo del kick (máx. 80 caracteres):", "Expulsado por un administrador");
-  if (reason === null) return;
-  if (!window.confirm("¿Echar a " + (player.name || player.steam64) + " del servidor ahora?")) return;
+const viewRequests = { audit: 0, map: 0, bans: 0 };
+async function loadView(name, retryImage = false) {
+  if (!Object.hasOwn(viewRequests, name)) return;
+  const sequence = ++viewRequests[name];
+  const panel = $("#tab-" + name);
+  panel.setAttribute("aria-busy", "true");
   try {
-    const data = await request("/api/players/" + encodeURIComponent(player.steam64) + "/kick", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason }),
-    });
-    toast("Expulsado " + data.kicked + " (slot RCon " + data.slot + ")", "good");
+    const data = await request(name === "audit" ? "/api/audit?limit=200" : "/api/" + name);
+    if (sequence !== viewRequests[name]) return;
+    if (name === "audit") renderAudit(data.entries);
+    if (name === "bans") renderBans(data);
+    if (name === "map") updateMap(data, null, retryImage);
   } catch (error) {
-    toast("Kick fallido: " + error.message, "bad");
+    if (sequence !== viewRequests[name]) return;
+    if (name === "audit") put($("#audit-body"), empty(6, "No se pudo cargar la auditoría. " + error.message, true));
+    if (name === "bans") renderBans(null, error);
+    if (name === "map") updateMap(null, error, false);
+  } finally {
+    if (sequence === viewRequests[name]) panel.removeAttribute("aria-busy");
   }
-  refresh();
 }
-
-async function resetPlayer(player) {
-  if (!window.confirm("Resetear el personaje de " + (player.name || player.steam64) + "?\n\nSe hará backup de players.db antes de tocar nada.")) return;
+let refreshing = false, refreshAgain = false, retryBackground = false;
+async function refresh(retryImage = false) {
+  retryBackground ||= retryImage;
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  $("#refresh").setAttribute("aria-busy", "true");
   try {
-    const data = await request("/api/players/" + encodeURIComponent(player.steam64) + "/reset", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm: true }),
-    });
-    toast("Reset " + data.status + " (backup: " + (data.backup || "cola") + ")", "good");
-  } catch (error) {
-    toast("Reset fallido: " + error.message, "bad");
-  }
-  refresh();
-}
-
-async function watchOrder(orderId, label) {
-  for (let attempt = 0; attempt < ORDER_MAX_POLLS; attempt += 1) {
-    await sleep(ORDER_POLL_MS);
-    let order;
-    try {
-      order = await request("/api/orders/" + encodeURIComponent(orderId));
-    } catch (error) {
-      toast("No se pudo consultar la orden: " + error.message, "bad");
-      break;
-    }
-    if (order.status === "pending") continue;
-    const detail = order.detail ? " — " + order.detail : "";
-    toast(label + ": " + (ORDER_STATUS[order.status] || order.status) + detail, order.status === "ok" ? "good" : "bad");
-    break;
-  }
-  refresh();
-}
-
-async function dissolveGroup(group) {
-  const typed = window.prompt("Para disolver un grupo, escribe su nombre exacto:\n\n" + group.name, "");
-  if (typed === null) return;
-  if (typed !== group.name) {
-    toast("El nombre no coincide: no se ha disuelto «" + group.name + "»", "bad");
-    return;
-  }
-  if (!window.confirm("¿Disolver «" + group.name + "» (" + group.member_count + " miembros)?\n\nLa bandera se queda en el mundo, abandonada.")) return;
-  let order;
-  try {
-    order = await request("/api/groups/" + encodeURIComponent(group.id) + "/dissolve", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm_name: typed }),
-    });
-  } catch (error) {
-    toast("No se pudo disolver: " + error.message, "bad");
-    return;
-  }
-  toast("Orden enviada al mod: disolver «" + group.name + "». Esperando resultado…");
-  await watchOrder(order.order_id, "Disolver «" + group.name + "»");
-}
-
-async function removeMember(group, member) {
-  const name = member.name || member.steam64;
-  if (!window.confirm("¿Sacar a " + name + " del grupo «" + group.name + "»?\n\nSe aplica como una salida voluntaria; si era el líder, pasa al miembro más antiguo.")) return;
-  let order;
-  try {
-    order = await request(
-      "/api/groups/" + encodeURIComponent(group.id) + "/members/" + encodeURIComponent(member.steam64) + "/remove",
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }
-    );
-  } catch (error) {
-    toast("No se pudo sacar del grupo: " + error.message, "bad");
-    return;
-  }
-  toast("Orden enviada al mod: sacar a " + name + ". Esperando resultado…");
-  await watchOrder(order.order_id, "Sacar a " + name);
-}
-
-function render() {
-  if (!state.data) return;
-  renderHealth(state.data);
-  renderPlayers();
-  renderGroups();
-  renderDetail();
-  $("#clock").textContent = (state.data.health.server_time || "").replace("T", " ");
-}
-
-async function refresh() {
-  try {
-    state.data = await request("/api/state");
-    render();
-    if (state.tab === "audit") loadAudit();
-  } catch (error) {
-    toast("Error al actualizar: " + error.message, "bad");
+    do {
+      refreshAgain = false;
+      const retryMissingImage = retryBackground;
+      retryBackground = false;
+      try {
+        state.data = await request("/api/state");
+        state.error = "";
+      } catch (error) { state.data = null; state.error = error.message; }
+      notice($("#state-error"), state.error ? "No se pudo actualizar el estado del servidor. " + state.error : "");
+      renderHealth(); renderPlayers(); renderGroups(); renderDetail();
+      await loadView(state.tab, retryMissingImage);
+    } while (refreshAgain);
+  } finally {
+    refreshing = false;
+    $("#refresh").removeAttribute("aria-busy");
   }
 }
-
 function switchTab(name) {
   state.tab = name;
-  document.querySelectorAll(".tabs .tab").forEach((button) => {
-    button.classList.toggle("active", button.dataset.tab === name);
-  });
-  document.querySelectorAll(".panel-tab").forEach((section) => {
-    section.classList.toggle("active", section.id === "tab-" + name);
-  });
-  if (name === "audit") loadAudit();
+  renderHealth();
+  for (const button of $$(".tab")) {
+    const active = button.dataset.tab === name;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    $("#" + button.getAttribute("aria-controls")).hidden = !active;
+    if (active) document.title = button.textContent.trim() + " · SimpleGroup Panel";
+  }
+  activeTip = null;
+  if (name === "map") scheduleMap();
+  loadView(name, true);
 }
-
-document.addEventListener("DOMContentLoaded", () => {
-  document.querySelectorAll(".tabs .tab").forEach((button) => {
-    button.addEventListener("click", () => switchTab(button.dataset.tab));
+function setup() {
+  $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
+  const tabs = $$(".tab");
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => switchTab(tab.dataset.tab));
+    tab.addEventListener("keydown", (event) => {
+      let next;
+      switch (event.key) {
+        case "ArrowUp": case "ArrowLeft": next = (index - 1 + tabs.length) % tabs.length; break;
+        case "ArrowDown": case "ArrowRight": next = (index + 1) % tabs.length; break;
+        case "Home": next = 0; break;
+        case "End": next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      tabs[next].focus();
+      switchTab(tabs[next].dataset.tab);
+    });
   });
-  $("#search").addEventListener("input", (event) => {
-    state.filter = event.target.value;
-    renderPlayers();
+  const narrow = matchMedia("(max-width: 850px)");
+  const orientTabs = () => $(".tabs").setAttribute("aria-orientation", narrow.matches ? "horizontal" : "vertical");
+  orientTabs();
+  narrow.addEventListener("change", orientTabs);
+  $("#search").addEventListener("input", (event) => { state.filter = event.target.value; renderPlayers(); });
+  for (const [body, key] of [["#players-body", "player"], ["#groups-body", "group"]]) {
+    $(body).addEventListener("click", (event) => {
+      const row = event.target.closest("tr[data-" + key + "]");
+      if (row) openDetail(key, row.dataset[key], row.querySelector("button"));
+    });
+  }
+  $("#guid-body").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-unban]");
+    if (button) unban(button.dataset.unban, button);
   });
-  $("#players-body").addEventListener("click", (event) => {
-    const row = event.target.closest("tr[data-key]");
-    if (!row) return;
-    state.selected = row.dataset.key;
-    state.group = null;
-    renderPlayers();
-    renderGroups();
-    renderDetail();
+  $("#detail-body").addEventListener("click", detailAction);
+  $("#open-health").addEventListener("click", () => showDialog($("#health-dialog"), $("#open-health")));
+  for (const dialog of $$("dialog")) {
+    $$("[data-close]", dialog).forEach((b) => b.addEventListener("click", () => dialog.close()));
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key !== "Tab") return;
+      const controls = $$("button:enabled, input:enabled, textarea:enabled", dialog).filter((el) => el.getClientRects().length);
+      const first = controls[0], last = controls.at(-1);
+      const boundary = event.shiftKey ? first : last;
+      if (boundary && document.activeElement === boundary) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    });
+    dialog.addEventListener("close", () => {
+      if (dialog === $("#detail")) state.selected = null;
+      if (dialog === $("#action-dialog")) action = null;
+      recoverFocus(dialog.opener);
+      if (document.activeElement === document.body) {
+        const parent = $("dialog[open]");
+        (parent?.querySelector("[data-close]") || $("#nav-" + state.tab)).focus({ preventScroll: true });
+      }
+    });
+  }
+  const form = $("#action-form");
+  form.addEventListener("submit", submitAction);
+  form.addEventListener("input", (event) => event.target.setCustomValidity(""));
+  form.addEventListener("change", (event) => {
+    if (event.target.name !== "duration") return;
+    const custom = event.target.value === "custom";
+    $("#custom-duration").hidden = !custom;
+    form.elements.minutes.disabled = !custom;
   });
-  $("#groups-body").addEventListener("click", (event) => {
-    const row = event.target.closest("tr[data-group]");
-    if (!row || !state.data) return;
-    state.group = row.dataset.group;
-    state.selected = null;
-    renderPlayers();
-    renderGroups();
-    renderDetail();
-  });
-  $("#detail-close").addEventListener("click", () => {
-    state.selected = null;
-    state.group = null;
-    renderPlayers();
-    renderGroups();
-    renderDetail();
-  });
-  $("#refresh").addEventListener("click", () => refresh());
+  $("#refresh").addEventListener("click", () => refresh(true));
   $("#logout").addEventListener("click", async () => {
     try {
-      const response = await fetch("/logout", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "X-CSRF-Token": csrfToken() },
-        redirect: "manual",
-      });
-      window.location.href = "/login";
-    } catch (error) {
-      window.location.href = "/login";
-    }
+      const response = await fetch("/logout", { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken() } });
+      if (!response.ok && response.status !== 401) throw new Error();
+      location.assign("/login");
+    } catch { toast("No se pudo cerrar la sesión. Vuelve a intentarlo.", true); }
   });
+  setupMap();
   refresh();
   setInterval(refresh, POLL_MS);
-});
+}
+setup();

@@ -13,6 +13,11 @@ from .sources import playersdb
 from .sources.groups import Group, GroupsState, Member
 
 DEFAULT_KICK_REASON = "Expulsado por un administrador"
+DEFAULT_BAN_REASON = "Baneado por un administrador"
+
+# §1: `minutes` admitido por la API [0, 5256000] (0 = permanente, 10 años máx.).
+MAX_BAN_MINUTES = 5_256_000
+MAX_BAN_REASON = 120
 
 
 class ActionError(Exception):
@@ -24,12 +29,12 @@ class ActionError(Exception):
         self.detail = detail
 
 
-def sanitize_reason(reason: str | None) -> str:
+def sanitize_reason(reason: str | None, limit: int = 80, default: str = DEFAULT_KICK_REASON) -> str:
     text = re.sub(r"[\x00-\x1f\x7f\"]", " ", reason or "")
     text = " ".join(text.split())
     if not text:
-        return DEFAULT_KICK_REASON
-    return text[:80]
+        return default
+    return text[:limit]
 
 
 def _validate_steam64(steam64: str) -> int:
@@ -95,6 +100,186 @@ def kick_player(cfg: Config, groups_state: GroupsState, steam64: str, reason: st
         detail=f"slot={target.num} nombre={member.name!r} grupo={group.name!r} motivo={clean_reason!r}",
     )
     return {"kicked": member.name, "steam64": steam, "slot": target.num, "reason": clean_reason}
+
+
+def _validate_guid(guid: str) -> str:
+    text = str(guid or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", text):
+        raise ActionError(400, f"GUID inválido (se esperan 32 hex): {guid!r}")
+    return text.lower()
+
+
+def _validate_minutes(minutes: object) -> int:
+    value: object = minutes
+    if isinstance(value, str):
+        text = value.strip()
+        value = int(text) if text.lstrip("-").isdigit() else text
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ActionError(400, "minutes debe ser un entero entre 0 y 5256000")
+    if value < 0 or value > MAX_BAN_MINUTES:
+        raise ActionError(400, f"minutes fuera de rango [0, {MAX_BAN_MINUTES}]: {value}")
+    return value
+
+
+def ban_player(
+    cfg: Config,
+    groups_state: GroupsState,
+    steam64: str,
+    minutes: object,
+    reason: str | None,
+    actor: str,
+) -> dict:
+    """Banea por GUID calculado: `ban <slot>` si está online, `addBan` si no.
+
+    Después de la orden se relee `bans` y se confirma que el GUID aparece;
+    fail-closed (503) si RCon no responde y 502 si el ban no se refleja.
+    """
+    steam = str(_validate_steam64(steam64))
+    mins = _validate_minutes(minutes)
+    guid = identity.steam64_to_guid(steam)
+    clean_reason = sanitize_reason(reason, limit=MAX_BAN_REASON, default=DEFAULT_BAN_REASON)
+    entry = find_group(groups_state.groups, steam) if groups_state.readable else None
+    label = f"nombre={entry[1].name!r} grupo={entry[0].name!r}" if entry else "sin grupo"
+
+    try:
+        with RconClient(cfg.rcon.host, cfg.rcon.port, cfg.rcon.password, cfg.rcon.timeout) as client:
+            players = client.players()
+            target = next((player for player in players if player.guid.lower() == guid), None)
+            mode = "online" if target is not None else "offline"
+            if target is not None:
+                client.ban(target.num, mins, clean_reason)
+                detail = f"modo=online slot={target.num}"
+            else:
+                client.add_ban(guid, mins, clean_reason)
+                detail = "modo=offline"
+            bans = client.bans()
+    except RconError as exc:
+        audit.log(cfg.db_path, "ban", actor, target=steam, result="error", detail=str(exc))
+        raise ActionError(503, f"RCon no disponible: {exc}") from exc
+
+    if bans.find_guid(guid) is None:
+        detail = f"{detail} {label} guid={guid} minutos={mins} motivo={clean_reason!r}"
+        audit.log(
+            cfg.db_path,
+            "ban",
+            actor,
+            target=steam,
+            result="error",
+            detail=f"{detail} error=el ban no aparece en la lista tras la orden",
+        )
+        raise ActionError(
+            502,
+            "RCon aceptó la orden pero el ban no aparece en la lista",
+        )
+
+    audit.log(
+        cfg.db_path,
+        "ban",
+        actor,
+        target=steam,
+        result="ok",
+        detail=f"{detail} {label} guid={guid} minutos={mins} motivo={clean_reason!r}",
+    )
+    return {"mode": mode, "guid": guid, "minutes": mins, "reason": clean_reason}
+
+
+def list_bans(cfg: Config, groups_state: GroupsState) -> dict:
+    """Lista `bans` de RCon con steam64/nombre cuando el GUID casa con un miembro."""
+    try:
+        with RconClient(cfg.rcon.host, cfg.rcon.port, cfg.rcon.password, cfg.rcon.timeout) as client:
+            bans = client.bans()
+    except RconError as exc:
+        raise ActionError(503, f"RCon no disponible: {exc}") from exc
+
+    known: dict[str, Member] = {}
+    for group in groups_state.groups if groups_state.readable else []:
+        for member in group.members:
+            try:
+                known.setdefault(identity.steam64_to_guid(member.uid), member)
+            except identity.IdentityError:
+                continue
+
+    guid_bans = []
+    for ban in bans.guid_bans:
+        member = known.get(ban.value.lower())
+        guid_bans.append(
+            {
+                "index": ban.index,
+                "guid": ban.value,
+                "minutes_left": ban.minutes_left,
+                "reason": ban.reason,
+                "steam64": member.uid if member is not None else None,
+                "name": member.name if member is not None else None,
+            }
+        )
+    ip_bans = [
+        {
+            "index": ban.index,
+            "ip": ban.value,
+            "minutes_left": ban.minutes_left,
+            "reason": ban.reason,
+        }
+        for ban in bans.ip_bans
+    ]
+    return {"guid_bans": guid_bans, "ip_bans": ip_bans}
+
+
+def unban_guid(cfg: Config, guid: str, actor: str) -> dict:
+    """Quita el ban de un GUID: relee la lista justo antes y verifica después.
+
+    El índice de `removeBan` cambia cuando cambia la lista, así que se localiza
+    la fila por GUID en una lectura fresca. Si tras la orden el ban sigue
+    presente, 409 (no se finge éxito).
+    """
+    target = _validate_guid(guid)
+    try:
+        with RconClient(cfg.rcon.host, cfg.rcon.port, cfg.rcon.password, cfg.rcon.timeout) as client:
+            first = client.bans()
+            if first.find_guid(target) is None:
+                audit.log(
+                    cfg.db_path,
+                    "unban",
+                    actor,
+                    target=target,
+                    result="error",
+                    detail="el GUID no está en la lista de bans",
+                )
+                raise ActionError(404, "ese GUID no está en la lista de bans")
+            current = client.bans()  # relectura justo antes de la orden
+            entry = current.find_guid(target)
+            if entry is None:
+                raise ActionError(404, "ese GUID ya no está en la lista de bans")
+            client.remove_ban(entry.index)
+            after = client.bans()
+    except RconError as exc:
+        audit.log(cfg.db_path, "unban", actor, target=target, result="error", detail=str(exc))
+        raise ActionError(503, f"RCon no disponible: {exc}") from exc
+
+    if after.find_guid(target) is not None:
+        audit.log(
+            cfg.db_path,
+            "unban",
+            actor,
+            target=target,
+            result="error",
+            detail=f"índice={entry.index}; el ban sigue en la lista tras removeBan",
+        )
+        raise ActionError(
+            409,
+            f"se envió removeBan {entry.index} pero el GUID sigue en la lista de bans",
+        )
+
+    audit.log(
+        cfg.db_path,
+        "unban",
+        actor,
+        target=target,
+        result="ok",
+        detail=f"índice={entry.index} quitado de la lista",
+    )
+    return {"removed_index": entry.index}
 
 
 def _adm_latest_event(cfg: Config, uid: str, adm_latest: dict | None):

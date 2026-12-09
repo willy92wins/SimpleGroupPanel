@@ -62,6 +62,14 @@ class ResetConfig:
 
 
 @dataclass
+class MapConfig:
+    # §2 V1.6: tamaño del mundo en metros (Chernarus = 15360).
+    world_size: int = 15360
+    # Imagen del mapa (PNG/JPG/WebP) que cubre el mundo entero; None = solo rejilla.
+    image: Path | None = None
+
+
+@dataclass
 class Config:
     path: Path = Path("panel.toml")
     server: ServerConfig = field(default_factory=ServerConfig)
@@ -69,6 +77,7 @@ class Config:
     dayz: DayzConfig = field(default_factory=DayzConfig)
     rcon: RconConfig = field(default_factory=RconConfig)
     reset: ResetConfig = field(default_factory=ResetConfig)
+    map: MapConfig = field(default_factory=MapConfig)
 
     # -- rutas derivadas -------------------------------------------------
     @property
@@ -145,6 +154,11 @@ class Config:
                 f"reset.mode inválido: {self.reset.mode!r} (usa uno de {', '.join(RESET_MODES)})"
             )
 
+        if self.map.world_size <= 0:
+            problems.append(f"map.world_size debe ser > 0: {self.map.world_size}")
+        if self.map.image is not None and not Path(self.map.image).is_file():
+            problems.append(f"map.image no existe o no es un fichero: {self.map.image}")
+
         if problems:
             raise ConfigError("\n".join(problems))
 
@@ -203,6 +217,7 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     dayz = _section(doc, "dayz")
     rcon = _section(doc, "rcon")
     reset = _section(doc, "reset")
+    map_section = _section(doc, "map")
 
     cfg = Config(path=cfg_path)
     cfg.server = ServerConfig(
@@ -228,6 +243,10 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
         timeout=float(rcon.get("timeout", 2.5) or 2.5),
     )
     cfg.reset = ResetConfig(mode=(_as_str(reset.get("mode"), "reset.mode", "delete") or "delete").strip().lower())
+    cfg.map = MapConfig(
+        world_size=_as_int(map_section.get("world_size"), "map.world_size", 15360),
+        image=_resolve(map_section.get("image"), "map.image", base),
+    )
 
     # El env gana sobre el fichero (SPEC §2).
     env_password = env_map.get("SGPANEL_RCON_PASSWORD")

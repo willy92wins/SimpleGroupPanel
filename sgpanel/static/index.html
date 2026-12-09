@@ -1,72 +1,152 @@
 <!doctype html>
 <html lang="es">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Consola — SimpleGroup Panel</title>
-<link rel="stylesheet" href="/static/app.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jugadores · SimpleGroup Panel</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header class="topbar">
-  <h1>SimpleGroup <span>Panel</span></h1>
-  <div class="topbar-right">
-    <span id="clock" class="clock">—</span>
-    <button id="logout" class="ghost" type="button">Salir</button>
+<a class="skip" href="#workspace">Saltar al contenido</a>
+<aside class="rail" aria-label="Consola">
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="currentColor"/><g fill="none" stroke="#241c11" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 16 12-7 12 7-12 7z"/><path d="m9 22 11 6 11-6M11 28l9 5 9-5"/></g></svg>
+    <div><strong>SimpleGroup</strong><small>Panel de DayZ</small></div>
   </div>
-</header>
-
-<section id="health" class="health" aria-live="polite"></section>
-
-<nav class="tabs" role="tablist">
-  <button class="tab active" data-tab="players" role="tab">Jugadores</button>
-  <button class="tab" data-tab="groups" role="tab">Grupos</button>
-  <button class="tab" data-tab="audit" role="tab">Auditoría</button>
-  <button id="refresh" class="ghost small" type="button">Actualizar</button>
-</nav>
-
-<main>
-  <section id="tab-players" class="panel-tab active">
-    <input id="search" type="search" placeholder="Buscar por nombre, Steam64, UID o grupo…">
-    <table>
-      <thead>
-        <tr>
-          <th>Jugador</th><th>Online</th><th>Steam64</th><th>Grupo</th><th>Rol</th>
-          <th>Alive</th><th>Último evento ADM</th><th>Posición</th>
-        </tr>
-      </thead>
-      <tbody id="players-body"><tr><td colspan="8" class="empty">Cargando…</td></tr></tbody>
-    </table>
-  </section>
-
-  <section id="tab-groups" class="panel-tab">
-    <table>
-      <thead>
-        <tr>
-          <th>Grupo</th><th>Líder</th><th>Miembros</th><th>Tier</th><th>Desplegables</th>
-          <th>Parcelas</th><th>Vehículos</th><th>Bandera</th><th>Online</th>
-        </tr>
-      </thead>
-      <tbody id="groups-body"><tr><td colspan="9" class="empty">Cargando…</td></tr></tbody>
-    </table>
-    <p class="hint" id="config-note"></p>
-    <dl class="modconfig" id="modconfig"></dl>
-  </section>
-
-  <section id="tab-audit" class="panel-tab">
-    <table>
-      <thead><tr><th>Hora</th><th>Acción</th><th>Quién</th><th>Objetivo</th><th>Resultado</th><th>Detalle</th></tr></thead>
-      <tbody id="audit-body"><tr><td colspan="6" class="empty">Cargando…</td></tr></tbody>
-    </table>
-  </section>
-</main>
-
-<aside id="detail" class="detail hidden" aria-live="polite">
-  <button id="detail-close" class="ghost small" type="button">Cerrar</button>
-  <div id="detail-body"></div>
+  <nav class="tabs" role="tablist" aria-label="Vistas del panel" aria-orientation="vertical">
+    <span class="nav-label" aria-hidden="true">Servidor</span>
+    <button id="nav-players" class="tab" data-tab="players" role="tab" aria-selected="true" aria-controls="tab-players"><span data-icon="users"></span>Jugadores</button>
+    <button id="nav-groups" class="tab" data-tab="groups" role="tab" aria-selected="false" aria-controls="tab-groups" tabindex="-1"><span data-icon="layers"></span>Grupos</button>
+    <button id="nav-map" class="tab" data-tab="map" role="tab" aria-selected="false" aria-controls="tab-map" tabindex="-1"><span data-icon="map"></span>Mapa</button>
+    <span class="nav-label" aria-hidden="true">Administración</span>
+    <button id="nav-bans" class="tab" data-tab="bans" role="tab" aria-selected="false" aria-controls="tab-bans" tabindex="-1"><span data-icon="ban"></span>Bans</button>
+    <button id="nav-audit" class="tab" data-tab="audit" role="tab" aria-selected="false" aria-controls="tab-audit" tabindex="-1"><span data-icon="log"></span>Auditoría</button>
+  </nav>
+  <div class="rail-foot">
+    <button id="open-health" aria-haspopup="dialog"><span data-icon="pulse"></span>Salud del servidor<i id="health-dot" class="signal" aria-hidden="true"></i></button>
+    <button id="logout"><span data-icon="logout"></span>Salir del panel</button>
+  </div>
 </aside>
+<div class="shell">
+  <header class="topbar">
+    <div class="server-label"><span data-icon="server"></span><strong>Servidor DayZ</strong><span id="rcon-status" class="badge">Consultando RCon…</span></div>
+    <div class="top-actions"><span id="clock" class="clock" title="Hora del servidor">—</span><button id="refresh" class="button"><span data-icon="refresh"></span>Actualizar</button></div>
+  </header>
+  <main id="workspace" tabindex="-1">
+    <div id="state-error" class="notice error" role="status" hidden></div>
 
-<div id="toast" class="toast hidden"></div>
+    <section id="tab-players" class="view" role="tabpanel" aria-labelledby="nav-players">
+      <div class="view-title"><h1>Jugadores</h1></div>
+      <div class="metrics">
+        <div class="metric"><span class="metric-icon aqua" data-icon="pulse"></span><div><span>En línea</span><strong id="metric-online">—</strong></div></div>
+        <div class="metric"><span class="metric-icon gold" data-icon="users"></span><div><span>Jugadores registrados</span><strong id="metric-players">—</strong></div></div>
+        <div class="metric"><span class="metric-icon blue" data-icon="layers"></span><div><span>Grupos registrados</span><strong id="metric-groups">—</strong></div></div>
+      </div>
+      <article class="card">
+        <div class="card-bar"><h2>Directorio <span id="players-count" class="count">—</span></h2>
+          <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar por nombre, Steam64, UID o grupo</span><input id="search" type="search" placeholder="Nombre, Steam64, UID o grupo"></label>
+        </div>
+        <div class="table-wrap"><table aria-label="Directorio de jugadores">
+          <thead><tr><th>Jugador / Steam64</th><th>Conexión</th><th>Grupo / Rol</th><th>Personaje</th><th>Último evento ADM</th><th>Posición</th></tr></thead>
+          <tbody id="players-body"><tr><td class="empty" colspan="6">Cargando jugadores…</td></tr></tbody>
+        </table></div>
+      </article>
+    </section>
 
-<script src="/static/app.js"></script>
+    <section id="tab-groups" class="view" role="tabpanel" aria-labelledby="nav-groups" hidden>
+      <div class="view-title"><h1>Grupos</h1></div>
+      <article class="card"><div class="card-bar"><h2>Grupos registrados <span id="groups-count" class="count">—</span></h2></div>
+        <div class="table-wrap"><table aria-label="Grupos registrados">
+          <thead><tr><th>Grupo / Líder</th><th class="num">Miembros</th><th class="num">En línea</th><th class="num">Nivel</th><th class="num">Desplegables</th><th class="num">Parcelas</th><th class="num">Vehículos</th><th>Bandera</th></tr></thead>
+          <tbody id="groups-body"><tr><td class="empty" colspan="8">Cargando grupos…</td></tr></tbody>
+        </table></div>
+      </article>
+      <article class="card"><div class="card-bar"><h2><span data-icon="sliders"></span>Configuración del mod</h2></div><dl class="config-grid" id="modconfig"></dl><p id="config-note" class="card-note">Cargando configuración…</p></article>
+    </section>
+
+    <section id="tab-map" class="view" role="tabpanel" aria-labelledby="nav-map" hidden>
+      <div class="view-title"><h1>Mapa</h1><span id="world-size" class="meta"></span></div>
+      <div class="map-layout">
+        <article class="card map-card">
+          <div class="card-bar"><h2><span data-icon="map"></span>Terreno del servidor</h2><span id="map-source" class="meta">Cargando…</span></div>
+          <div id="map-stage" role="region" aria-label="Mapa interactivo" aria-describedby="map-help" tabindex="0">
+            <canvas id="terrain" aria-hidden="true"></canvas>
+            <div id="markers"></div>
+            <span class="compass" aria-label="Norte arriba"><b>N</b><svg viewBox="0 0 20 24" aria-hidden="true"><path d="M10 1 18 21 10 16Z" fill="#dfa752"/><path d="M10 1 2 21 10 16Z" fill="#fff2d6"/></svg></span>
+            <div id="map-status" class="map-message" role="status">Cargando posiciones…</div>
+            <div id="map-tip" class="map-tip" role="tooltip" hidden></div>
+          </div>
+          <div class="map-toolbar">
+            <div class="zoom-tools" role="group" aria-label="Escala del mapa">
+              <button id="zoom-out" class="icon-button" aria-label="Alejar" title="Alejar"><span data-icon="minus"></span></button>
+              <output id="zoom-level" aria-label="Zoom">100 %</output>
+              <button id="zoom-in" class="icon-button" aria-label="Acercar" title="Acercar"><span data-icon="plus"></span></button>
+            </div>
+            <button id="fit-map" class="button"><span data-icon="fit"></span>Encuadrar todo</button>
+            <span id="map-coords" class="coords mono">X — · Z —</span>
+          </div>
+          <p id="map-help" class="card-note">Arrastra para mover y usa la rueda para acercar. Con el teclado, usa las flechas, + y −. Inicio encuadra el mundo.</p>
+        </article>
+        <aside class="card layers">
+          <div class="card-bar"><h2><span data-icon="layers"></span>Capas y leyenda</h2></div>
+          <fieldset id="map-layers"><legend class="sr-only">Elementos visibles en el mapa</legend>
+            <label class="layer"><input type="checkbox" data-layer="flags" checked><span>Banderas</span><span class="layer-symbol flag-key" data-icon="flag"></span></label>
+            <div id="tier-layers" class="tier-layers"></div>
+            <div class="layer-divider"></div>
+            <label class="layer"><input type="checkbox" data-layer="online" checked><span>En línea</span><i class="key online"></i></label>
+            <label class="layer"><input type="checkbox" data-layer="offline" checked><span>Desconectados</span><i class="key offline"></i></label>
+            <label class="layer"><input type="checkbox" data-layer="unknown" checked><span>Sin confirmar</span><i class="key unknown"></i></label>
+          </fieldset>
+          <p class="card-note">Los jugadores muestran su última posición ADM. Los puntos desconectados se atenúan con el tiempo.</p>
+          <p id="map-image-note" class="card-note" role="status" hidden></p>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-bans" class="view" role="tabpanel" aria-labelledby="nav-bans" hidden>
+      <div class="view-title"><h1>Bans</h1></div>
+      <p id="bans-status" class="notice error" role="status" hidden></p>
+      <article class="card"><div class="card-bar"><h2>Por GUID <span id="guid-count" class="count">—</span></h2></div>
+        <div class="table-wrap"><table aria-label="Bans por GUID"><thead><tr><th>Jugador / Steam64</th><th>GUID</th><th>Tiempo restante</th><th>Motivo</th><th><span class="sr-only">Acción</span></th></tr></thead>
+          <tbody id="guid-body"><tr><td class="empty" colspan="5">Cargando bans…</td></tr></tbody></table></div>
+      </article>
+      <article class="card"><div class="card-bar"><h2>Por IP <span id="ip-count" class="count">—</span></h2><span class="meta">Solo consulta</span></div>
+        <div class="table-wrap"><table aria-label="Bans por IP"><thead><tr><th>Dirección IP</th><th>Tiempo restante</th><th>Motivo</th></tr></thead>
+          <tbody id="ip-body"><tr><td class="empty" colspan="3">Cargando bans…</td></tr></tbody></table></div>
+      </article>
+    </section>
+
+    <section id="tab-audit" class="view" role="tabpanel" aria-labelledby="nav-audit" hidden>
+      <div class="view-title"><h1>Auditoría</h1></div>
+      <article class="card"><div class="card-bar"><h2>Registro de actividad</h2><span class="meta">Últimas 200 entradas</span></div>
+        <div class="table-wrap"><table class="audit-table" aria-label="Registro de auditoría">
+          <colgroup><col class="audit-date"><col class="audit-action"><col class="audit-actor"><col class="audit-target"><col class="audit-result"><col></colgroup>
+          <thead><tr><th>Fecha y hora</th><th>Acción</th><th>Autor</th><th>Objetivo</th><th>Resultado</th><th>Detalle</th></tr></thead>
+          <tbody id="audit-body"><tr><td class="empty" colspan="6">Cargando auditoría…</td></tr></tbody></table></div>
+      </article>
+    </section>
+  </main>
+</div>
+
+<dialog id="health-dialog" class="modal" aria-labelledby="health-title"><div class="dialog-bar"><h2 id="health-title">Salud del servidor</h2><button class="icon-button" data-close aria-label="Cerrar salud"><span data-icon="close"></span></button></div><div id="health" class="dialog-pad">Cargando estado…</div></dialog>
+
+<dialog id="detail" class="drawer" aria-labelledby="detail-title">
+  <div class="dialog-bar"><span id="detail-kind" class="meta"></span><button id="detail-close" class="icon-button" data-close aria-label="Cerrar ficha"><span data-icon="close"></span></button></div>
+  <div id="detail-body" class="dialog-pad"></div>
+</dialog>
+
+<dialog id="action-dialog" class="modal" aria-labelledby="action-title" aria-describedby="action-description">
+  <form id="action-form">
+    <div class="dialog-bar"><h2 id="action-title"></h2><button type="button" class="icon-button" data-close aria-label="Cerrar diálogo"><span data-icon="close"></span></button></div>
+    <div class="dialog-pad">
+      <p id="action-description"></p>
+      <div id="action-fields"></div>
+      <p id="action-status" class="notice" role="status" hidden></p>
+    </div>
+    <div class="dialog-foot"><button id="action-cancel" class="button" type="button" data-close>Cancelar</button><button id="action-submit" class="button danger-primary" type="submit">Confirmar</button></div>
+  </form>
+</dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

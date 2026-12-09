@@ -4,6 +4,7 @@
 - `sgpanel set-password` — genera un hash argon2 interactivamente.
 - `sgpanel hash-stdin` — lee una línea de stdin e imprime el hash argon2 (instalador).
 - `sgpanel check-config --config X` — carga y valida `panel.toml` sin arrancar.
+- `sgpanel map-from-game --out mapa.png` — PNG del mapa desde el DayZ local.
 """
 
 from __future__ import annotations
@@ -136,6 +137,10 @@ def main(argv: list[str] | None = None) -> int:
         return _hash_stdin(args[1:])
     if args and args[0] == "check-config":
         return _check_config(args[1:])
+    if args and args[0] == "map-from-game":
+        from .gamemap import cli_main as _map_cli
+
+        return _map_cli(args[1:])
     return _serve(args)
 
 
