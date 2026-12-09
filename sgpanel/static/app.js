@@ -6,6 +6,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const state = { data: null, error: "", tab: "players", filter: "", selected: null, bans: null, bansRcon: null, map: null };
 const icons = {
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/>',
+  backpack: '<rect x="5" y="6" width="14" height="15" rx="4"/><path d="M9 6V5a3 3 0 0 1 6 0v1M8 13h8v5H8zM9 10h6"/>',
   layers: '<path d="m3 8 9-5 9 5-9 5zm0 5 9 5 9-5m-18 5 9 5 9-5"/>',
   map: '<path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zm6-2v15m6-12v15"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
@@ -75,6 +76,7 @@ async function request(path, body) {
   if (!response.ok || !payload || payload.ok === false || (body !== undefined && payload.ok !== true)) {
     const error = new Error(payload?.error || payload?.detail || `Respuesta inesperada del panel (HTTP ${response.status}).`);
     error.status = response.status;
+    error.result = payload?.result;
     throw error;
   }
   return payload;
@@ -253,7 +255,6 @@ function groupDetail(g) {
 function playerDetail(p, mapped) {
   const full = !!p;
   const player = p || mapped;
-  const name = p?.name || mapped?.name || "Sin nombre";
   const steam = player.steam64;
   const online = full ? onlineOf(p) : mapped.online;
   const rcon = rconGate(steam);
@@ -274,7 +275,7 @@ function playerDetail(p, mapped) {
   if (evt?.text && !["connected", "disconnected", "connecting"].includes(evt.kind)) fields.push(["Detalle del evento", evt.text]);
   if (mapped) fields.push(["Última posición del mapa", `X ${Math.round(mapped.x)} · Z ${Math.round(mapped.z)} · hace ${age(mapped.age_seconds)}`, true]);
   const kickGate = rcon || (!online && "Se requiere un jugador en línea");
-  return `<h2 id="detail-title">${esc(name)}</h2>${connection(online)}${facts(fields)}
+  return `${facts(fields)}
     <h3>Acciones del jugador</h3><div class="actions">${actionButton("ban", "Banear", steam, rcon)}
     ${actionButton("kick", "Echar del servidor", steam, kickGate)}
     ${actionButton("reset", "Resetear personaje", steam, resetGate)}</div>
@@ -285,7 +286,7 @@ function renderDetail() {
   if (!selected) return;
   const { kind, id } = selected;
   $("#detail-kind").textContent = kind === "group" ? "Ficha de grupo" : "Ficha de jugador";
-  let html;
+  let html, player;
   if (kind === "group") {
     const g = state.data?.groups.find((item) => item.id === id);
     if (g) html = groupDetail(g);
@@ -296,14 +297,223 @@ function renderDetail() {
   } else {
     const p = state.data?.players.find((item) => playerKey(item) === id);
     const mapped = state.map?.players.find((item) => item.uid === id);
-    if (p || mapped) html = playerDetail(p, mapped);
+    player = p || mapped;
+    if (player) {
+      html = `<h2 id="detail-title">${esc(p?.name || mapped?.name || "Sin nombre")}</h2>${connection(p ? onlineOf(p) : mapped.online)}`;
+      put($("#player-summary"), playerDetail(p, mapped));
+    }
   }
-  put($("#detail-body"), html || '<h2 id="detail-title">Ficha no disponible</h2><p class="secondary">La entidad ya no figura en los datos actuales.</p>');
+  put($("#detail-overview"), html || '<h2 id="detail-title">Ficha no disponible</h2><p class="secondary">La entidad ya no figura en los datos actuales.</p>');
+  $("#player-sections").hidden = !player;
+  if (!player) {
+    selected.inventory = null;
+    $("#detail").classList.remove("inventory-open");
+    return;
+  }
+  if (!selected.inventory || selected.inventory.steam !== player.steam64) {
+    selected.inventory = { steam: player.steam64, pending: false, message: "" };
+    clearInventoryPhoto(selected.inventory);
+    switchPlayerTab($("#player-tab-summary"));
+  }
+  updateInventoryControls(selected.inventory);
 }
 function openDetail(kind, id, opener) {
   state.selected = { kind, id };
   renderDetail();
   showDialog($("#detail"), opener);
+}
+
+const inventorySlots = {
+  headgear: "Cabeza", head: "Cabeza", mask: "Máscara", face: "Cara", eyewear: "Gafas",
+  body: "Cuerpo", vest: "Chaleco", back: "Espalda", legs: "Piernas", feet: "Pies",
+  shoulder: "Hombro", melee: "Cuerpo a cuerpo", gloves: "Guantes", hips: "Cintura",
+  armband: "Brazalete", mag: "Cargador", weaponmagazine: "Cargador", optic: "Óptica", weaponoptics: "Óptica",
+};
+function inventorySlot(item) {
+  const slot = item.slot || item.path?.at(-1)?.slot;
+  if (!slot) return "Ranura sin especificar";
+  const key = slot.toLowerCase();
+  return Object.hasOwn(inventorySlots, key) ? inventorySlots[key] : slot;
+}
+function switchPlayerTab(tab) {
+  const inventoryOpen = tab.id === "player-tab-inventory";
+  for (const button of $$("#player-tabs [role=tab]")) {
+    const active = button === tab;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    $("#" + button.getAttribute("aria-controls")).hidden = !active;
+  }
+  $("#detail").classList.toggle("inventory-open", inventoryOpen);
+  if (inventoryOpen) updateInventoryAge();
+}
+function clearInventoryPhoto(view) {
+  view.entries = null;
+  $("#inventory-layout").hidden = true;
+  $("#inventory-truncated").hidden = true;
+  for (const id of ["#inventory-origin", "#inventory-tree", "#inventory-object", "#inventory-cargo"]) put($(id), "");
+}
+const inventoryChannelDown = "El canal del mod está inactivo. Vuelve a consultar cuando recupere la conexión.";
+const inventoryUnsupported = "El mod no soporta inventario. Para consultarlo, actualiza el mod.";
+const inventoryAbsence = new Map([
+  ["not_online", "El jugador no está conectado y no hay foto guardada."],
+  ["not_alive", "El jugador está conectado, pero su personaje está muerto."],
+]);
+function updateInventoryControls(view) {
+  const channel = state.data?.admin_channel;
+  let gate = "";
+  if (!view.steam) gate = "Se necesita el Steam64 del jugador para consultar su inventario.";
+  else if (!channel) gate = "Aún no se conoce el estado del canal del mod.";
+  else if (!channel.alive) gate = inventoryChannelDown;
+  else if (!channel.actions?.includes("inventory_snapshot")) gate = inventoryUnsupported;
+
+  const button = $("#inventory-load");
+  button.disabled = !!gate && !view.pending;
+  button.setAttribute("aria-disabled", String(!!gate || view.pending));
+  button.setAttribute("aria-busy", String(view.pending));
+  $("#inventory-load-label").textContent = view.pending ? "Consultando…" : "Consultar inventario";
+  if (!view.entries) {
+    const caption = view.pending ? "La respuesta puede tardar unos segundos." : view.message ? "Sin foto disponible" : "Sin consultar";
+    put($("#inventory-origin"), `<span class="meta">${caption}</span>`);
+  }
+  const message = view.pending ? "Consultando el inventario." : [view.message, gate !== view.message && gate].filter(Boolean).join(" ");
+  const status = $("#inventory-status");
+  status.className = message && !view.pending ? "notice" + (gate || view.error ? " error" : "") : "sr-only";
+  const announcement = message || (view.entries ? `Inventario recibido. Objetos en la foto: ${view.entries.length}.` : "");
+  if (status.textContent !== announcement) status.textContent = announcement;
+}
+function inventoryFailure(error) {
+  if (error.status === 503) return inventoryChannelDown;
+  if (error.status === 409) return inventoryUnsupported;
+  if (error.status === 502 || error.result === "bad_data") return "El mod devolvió una foto de inventario no válida.";
+  if (error.result === "ok") return "La consulta terminó sin una foto de inventario utilizable.";
+  if (error.result === "failed") return error.message === "snapshot too large" ? "La foto supera el tamaño máximo del canal del mod." : "El mod no pudo obtener el inventario. " + error.message;
+  if (error.result === "cancelled") return "La consulta de inventario se canceló antes de recibir la foto.";
+  if (error.result === "unknown") return "El mod no confirmó el resultado de la consulta. Puedes volver a consultar el inventario.";
+  return error.message;
+}
+async function consultInventory() {
+  const view = state.selected?.inventory;
+  if (!view || view.pending || $("#inventory-load").disabled) return;
+  view.pending = true;
+  view.message = "";
+  view.error = false;
+  clearInventoryPhoto(view);
+  updateInventoryControls(view);
+  try {
+    const photo = await request(playerPath(view.steam, "inventory/snapshot"), {});
+    if (state.selected?.inventory !== view) return;
+    if (photo.result === "ok" && photo.data) renderInventoryPhoto(view, photo);
+    else if (inventoryAbsence.has(photo.result)) view.message = inventoryAbsence.get(photo.result);
+    else throw new Error("No se recibió una foto del inventario.");
+  } catch (error) {
+    if (state.selected?.inventory !== view) return;
+    view.message = inventoryAbsence.get(error.result) || inventoryFailure(error);
+    view.error = !inventoryAbsence.has(error.result);
+  } finally {
+    view.pending = false;
+    if (state.selected?.inventory === view) updateInventoryControls(view);
+  }
+}
+function updateInventoryAge() {
+  if (!$("#detail").open || $("#player-inventory").hidden) return;
+  const time = $("#inventory-age");
+  if (!time) return;
+  const seconds = Math.max(0, (Date.now() - Date.parse(time.dateTime)) / 1000);
+  const text = "hace " + age(seconds);
+  if (time.textContent !== text) time.textContent = text;
+}
+function inventoryOrigin(photo) {
+  const offline = photo.source === "disconnect";
+  const stamp = photo.taken_at;
+  const date = new Date(typeof stamp === "number" ? stamp * 1000 : Date.parse(stamp));
+  let when = "fecha desconocida";
+  if (Number.isFinite(date.getTime())) {
+    // Sin hora del mod, taken_at es la recepción del panel, incluso para una foto antigua.
+    const raw = photo.data.taken_at;
+    const receipt = offline && !(Number.isFinite(raw) || (typeof raw === "string" && raw.length));
+    when = (receipt ? "recibida " : "") + `<time id="inventory-age" datetime="${date.toISOString()}" title="${esc(date.toLocaleString("es-ES"))}">hace ${age(Math.max(0, (Date.now() - date.getTime()) / 1000))}</time>`;
+  }
+  return badge(offline ? "Foto al desconectar" : "En vivo", offline ? "warn" : "good") + ` <span aria-hidden="true">·</span> <span>${when}</span>`;
+}
+function inventoryHealth(item) {
+  return item.health01 == null ? null : number.format(item.health01 * 100) + " %";
+}
+function inventoryQuantity(item) {
+  if (item.quantity_max != null) return (item.quantity ?? "—") + "/" + item.quantity_max;
+  return item.quantity == null ? null : String(item.quantity);
+}
+function cargoPosition(place) { return `Fila ${place.row + 1}, col. ${place.col + 1}`; }
+function renderInventoryPhoto(view, photo) {
+  const { hands, attachments, truncated } = photo.data;
+  view.entries = [];
+  function branch(item, slot, parent = null, place = null, cargoNumber = null) {
+    const index = view.entries.length;
+    view.entries.push({ item, slot, parent, place, cargoNumber });
+    const location = place ? "Carga · " + cargoPosition(place) : parent !== null ? "Adjunto · " + slot : slot;
+    const health = inventoryHealth(item), quantity = inventoryQuantity(item);
+    const metrics = [health && "Salud " + health, quantity && "Cantidad " + quantity].filter(Boolean).join(" · ");
+    const children = (item.attachments || []).map((child) => branch(child, inventorySlot(child), index))
+      .concat((item.cargo?.items || []).map((cell, n) => branch(cell.item, "Carga", index, cell, n + 1)));
+    const reference = place ? `<span class="inventory-ref"><span class="sr-only">Objeto </span>${cargoNumber}</span> ` : "";
+    const hideSlot = parent === null && item === hands;
+    return `<li><button type="button" class="inventory-item" data-inventory-item="${index}" aria-pressed="false">
+      <span class="${hideSlot ? "sr-only" : "inventory-location"}">${reference}${esc(location)}</span><strong>${esc(item.type)}</strong>
+      ${metrics ? '<span class="inventory-metrics">' + esc(metrics) + "</span>" : ""}</button>
+      ${children.length ? '<ul>' + children.join("") + "</ul>" : ""}</li>`;
+  }
+  const handsList = hands ? branch(hands, "Manos") : "";
+  const equipment = attachments.map((item) => branch(item, inventorySlot(item))).join("");
+  function section(title, rows, emptyLabel) {
+    return `<section><h3>${title}</h3>${rows ? "<ul>" + rows + "</ul>" : '<p class="meta">' + emptyLabel + "</p>"}</section>`;
+  }
+  put($("#inventory-tree"), section("Manos", handsList, "Manos vacías.") + section("Equipo", equipment, "Sin equipo en las ranuras."));
+  put($("#inventory-origin"), inventoryOrigin(photo));
+  $("#inventory-truncated").hidden = !truncated;
+  $("#inventory-inspector").hidden = !view.entries.length;
+  $("#inventory-layout").hidden = false;
+  if (view.entries.length) selectInventoryItem(0);
+}
+function renderInventoryCargo(view, owner) {
+  const target = $("#inventory-cargo");
+  if (owner === null) { put(target, ""); return; }
+  const { item } = view.entries[owner], { w, h } = item.cargo;
+  let cells = "", outside = false;
+  view.entries.forEach((entry, index) => {
+    const p = entry.place;
+    if (entry.parent !== owner || !p) return;
+    if (p.col + p.w > w || p.row + p.h > h) { outside = true; return; }
+    const label = `${entry.cargoNumber}. ${entry.item.type} · ${cargoPosition(p)} · ${p.w} × ${p.h}`;
+    cells += `<button type="button" class="inventory-cell" data-inventory-item="${index}" aria-pressed="false" aria-label="${esc(label)}" title="${esc(label)}">
+      <b>${entry.cargoNumber}</b>${p.w > 1 ? "<span>" + esc(entry.item.type) + "</span>" : ""}</button>`;
+  });
+  const grid = w && h ? `<div class="inventory-scroll"><div class="inventory-grid" role="group" aria-labelledby="inventory-cargo-title">${cells}</div></div>` : "";
+  put(target, `<div class="inventory-cargo-heading"><h4 id="inventory-cargo-title">Carga de ${esc(item.type)}</h4><span class="count">${w} × ${h}</span></div>${grid}` +
+    (outside ? '<p class="meta">Hay objetos fuera de la rejilla indicada por el mod. Puedes consultarlos en la lista.</p>' : ""));
+  if (!grid) return;
+  const board = target.querySelector(".inventory-grid");
+  board.style.setProperty("--cols", w);
+  board.style.setProperty("--rows", h);
+  for (const cell of board.children) {
+    const p = view.entries[cell.dataset.inventoryItem].place;
+    cell.style.gridColumn = `${p.col + 1} / span ${p.w}`;
+    cell.style.gridRow = `${p.row + 1} / span ${p.h}`;
+  }
+}
+function selectInventoryItem(index, opener) {
+  const view = state.selected?.inventory, entry = view?.entries?.[index];
+  if (!entry) return;
+  const { item, slot, parent, place } = entry;
+  const fields = [["Ranura", slot], ["Salud", inventoryHealth(item)], ["Cantidad", inventoryQuantity(item)], ["Net", item.net.join(", "), true]];
+  if (parent !== null) fields.push(["Contenedor", view.entries[parent].item.type, true]);
+  if (place) fields.push(["Posición", `${cargoPosition(place)} · ${place.w} × ${place.h}`]);
+  put($("#inventory-object"), `<h4 class="inventory-class"><span class="sr-only">Clase </span>${esc(item.type)}</h4>${facts(fields)}`);
+  renderInventoryCargo(view, item.cargo ? index : place ? parent : null);
+  for (const button of $$("#inventory-layout [data-inventory-item]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.inventoryItem) === index));
+  }
+  if (opener && !opener.isConnected) {
+    $("#inventory-tree [data-inventory-item='" + index + "']").focus();
+  }
 }
 
 let action = null;
@@ -857,11 +1067,9 @@ function switchTab(name) {
   if (name === "map") scheduleMap();
   loadView(name, true);
 }
-function setup() {
-  $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
-  const tabs = $$(".tab");
+function bindTabs(tabs, activate) {
   tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => switchTab(tab.dataset.tab));
+    tab.addEventListener("click", () => activate(tab));
     tab.addEventListener("keydown", (event) => {
       let next;
       switch (event.key) {
@@ -873,8 +1081,18 @@ function setup() {
       }
       event.preventDefault();
       tabs[next].focus();
-      switchTab(tabs[next].dataset.tab);
+      activate(tabs[next]);
     });
+  });
+}
+function setup() {
+  $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
+  bindTabs($$(".tab"), (tab) => switchTab(tab.dataset.tab));
+  bindTabs($$("#player-tabs [role=tab]"), switchPlayerTab);
+  $("#inventory-load").addEventListener("click", consultInventory);
+  $("#inventory-layout").addEventListener("click", (event) => {
+    const item = event.target.closest("button[data-inventory-item]");
+    if (item) selectInventoryItem(Number(item.dataset.inventoryItem), item);
   });
   const narrow = matchMedia("(max-width: 850px)");
   const orientTabs = () => $(".tabs").setAttribute("aria-orientation", narrow.matches ? "horizontal" : "vertical");
@@ -897,7 +1115,7 @@ function setup() {
     $$("[data-close]", dialog).forEach((b) => b.addEventListener("click", () => dialog.close()));
     dialog.addEventListener("keydown", (event) => {
       if (event.key !== "Tab") return;
-      const controls = $$("button:enabled, input:enabled, textarea:enabled", dialog).filter((el) => el.getClientRects().length);
+      const controls = $$("button:enabled, input:enabled, textarea:enabled", dialog).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
       const first = controls[0], last = controls.at(-1);
       const boundary = event.shiftKey ? first : last;
       if (boundary && document.activeElement === boundary) {
@@ -906,6 +1124,7 @@ function setup() {
       }
     });
     dialog.addEventListener("close", () => {
+      if (dialog.open) return; // Un cierre anterior puede llegar después de reabrir la ficha.
       if (dialog === $("#detail")) state.selected = null;
       if (dialog === $("#action-dialog")) action = null;
       recoverFocus(dialog.opener);
@@ -935,5 +1154,6 @@ function setup() {
   setupMap();
   refresh();
   setInterval(refresh, POLL_MS);
+  setInterval(updateInventoryAge, 1000);
 }
 setup();

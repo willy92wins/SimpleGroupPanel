@@ -133,7 +133,32 @@
 
 <dialog id="detail" class="drawer" aria-labelledby="detail-title">
   <div class="dialog-bar"><span id="detail-kind" class="meta"></span><button id="detail-close" class="icon-button" data-close aria-label="Cerrar ficha"><span data-icon="close"></span></button></div>
-  <div id="detail-body" class="dialog-pad"></div>
+  <div id="detail-body" class="dialog-pad">
+    <div id="detail-overview"></div>
+    <div id="player-sections" hidden>
+      <div id="player-tabs" class="detail-tabs" role="tablist" aria-label="Ficha del jugador">
+        <button id="player-tab-summary" type="button" role="tab" aria-controls="player-summary" aria-selected="true"><span data-icon="users"></span>Resumen</button>
+        <button id="player-tab-inventory" type="button" role="tab" aria-controls="player-inventory" aria-selected="false" tabindex="-1"><span data-icon="backpack"></span>Inventario</button>
+      </div>
+      <section id="player-summary" role="tabpanel" aria-labelledby="player-tab-summary"></section>
+      <section id="player-inventory" role="tabpanel" aria-labelledby="player-tab-inventory" hidden>
+        <div class="inventory-toolbar">
+          <div><h3>Foto del inventario</h3><div id="inventory-origin"></div></div>
+          <button id="inventory-load" type="button" class="button"><span data-icon="refresh"></span><span id="inventory-load-label">Consultar inventario</span></button>
+        </div>
+        <p id="inventory-status" role="status" aria-atomic="true"></p>
+        <p id="inventory-truncated" class="notice warn" hidden>Inventario recortado (más de 400 objetos o 6 niveles).</p>
+        <div id="inventory-layout" class="inventory-layout" hidden>
+          <div id="inventory-tree" class="inventory-tree"></div>
+          <section id="inventory-inspector" class="card" aria-labelledby="inventory-detail-title">
+            <h3 id="inventory-detail-title">Detalle del objeto</h3>
+            <div id="inventory-object" aria-live="polite" aria-atomic="true"></div>
+            <div id="inventory-cargo"></div>
+          </section>
+        </div>
+      </section>
+    </div>
+  </div>
 </dialog>
 
 <dialog id="action-dialog" class="modal" aria-labelledby="action-title" aria-describedby="action-description">
