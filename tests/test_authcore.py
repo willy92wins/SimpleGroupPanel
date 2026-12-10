@@ -717,3 +717,16 @@ def test_serve_turns_off_the_access_log_without_a_global_concurrency_cap(
     # El resto del arranque no cambia.
     assert seen["host"] == "127.0.0.1" and seen["port"] == 8443
     assert seen["proxy_headers"] is False
+
+
+def test_app_startup_with_the_channel_off_revokes_emergency_sessions(tmp_path: Path):
+    """El arranque real (lifespan) llama a la revocación: no basta con que la función exista."""
+    cfg = steam_config(tmp_path)
+    build_app(cfg)
+    users.init(cfg.db_path)
+    token, sid = open_steam_session(cfg.db_path, "", kind="emergency")
+    cfg.auth.emergency_link = False
+    with steam_client(cfg) as (_app, _client):
+        pass  # solo el arranque
+    row = session_row(cfg.db_path, sid)
+    assert row["ended_at"] is not None and row["end_reason"] == "revoked"

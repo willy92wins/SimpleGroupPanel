@@ -36,7 +36,7 @@ from . import (
 )
 from .auth import AuthService, new_csrf_token
 from .config import Config
-from .deps import CSRF_COOKIE, POLICY_DEPENDENCIES, AuthRequired
+from .deps import CSRF_COOKIE, POLICY_DEPENDENCIES, AuthRequired, revoke_emergency_sessions
 from .rcon import RconClient, RconError
 from .sources import adm as adm_source
 from .sources import admstore
@@ -662,6 +662,8 @@ def create_app(
         if cfg.auth_mode == "steam":
             users.init(cfg.db_path)
             sessions.init(cfg.db_path)
+            # Sol R2 (hallazgo 11): con el canal apagado, ninguna sesión de emergencia sobrevive al arranque.
+            revoke_emergency_sessions(cfg, clock())
             steam_openid.nonce_store_init(cfg.db_path)
             identitymap.init(cfg.db_path)
             admstore.init(cfg.db_path)
