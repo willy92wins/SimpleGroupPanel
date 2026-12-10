@@ -1,8 +1,8 @@
 """R0: inventario de rutas de la app.
 
 Congela el contrato de V2 (`feat/v2c-panel`): la app registra exactamente las 28
-rutas (método, ruta) que tenía `sgpanel/app.py` antes de partirla en routers, y
-los cinco routers vacíos de V3 ya están registrados para los carriles siguientes.
+rutas (método, ruta) que tenía `sgpanel/app.py` antes de partirla en routers,
+y los cinco routers de V3 (rutas de §7) están registrados.
 """
 
 from __future__ import annotations
@@ -52,6 +52,25 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/logout"),
 )
 
+
+# Rutas que añade la V3 (docs/SPEC-V3.md §7), en sus routers de V3.
+V3_ROUTES: tuple[tuple[str, str], ...] = (
+    ("GET", "/auth/steam"),
+    ("GET", "/auth/steam/return"),
+    ("GET", "/auth/emergency"),
+    ("POST", "/api/session/touch"),
+    ("GET", "/api/me"),
+    ("GET", "/api/me/card"),
+    ("GET", "/api/me/sessions"),
+    ("GET", "/api/players/{steam64}/card"),
+    ("GET", "/api/users"),
+    ("POST", "/api/users/{steam64}/grants"),
+    ("DELETE", "/api/users/{steam64}/grants/{perm}"),
+    ("POST", "/api/users/{steam64}/disable"),
+    ("GET", "/api/sessions"),
+    ("POST", "/api/sessions/{session_id}/close"),
+)
+
 V3_ROUTER_MODULES: tuple[str, ...] = ("steam_auth", "me", "access", "sessions", "card")
 
 
@@ -66,25 +85,24 @@ def _route_pairs(app: Starlette) -> list[tuple[str, str]]:
     return pairs
 
 
-def test_app_registers_exactly_the_28_v2_routes(tmp_path: Path):
+def test_app_registers_exactly_the_v2_and_v3_routes(tmp_path: Path):
     app = create_app(make_config(tmp_path))
 
     actual = _route_pairs(app)
 
-    # La comparación es de listas ordenadas, no de conjuntos: una ruta repetida
-    # (router registrado dos veces) o una ruta de más/ de menos falla aquí.
-    assert sorted(actual) == sorted(EXPECTED_ROUTES)
-    assert len(actual) == len(EXPECTED_ROUTES) == 28
+    # Listas ordenadas, no conjuntos: una ruta repetida o una de más/de menos falla aquí.
+    assert sorted(actual) == sorted(EXPECTED_ROUTES + V3_ROUTES)
+    assert len(actual) == len(EXPECTED_ROUTES) + len(V3_ROUTES) == 28 + 14
 
 
-def test_v3_routers_are_empty_but_already_registered(tmp_path: Path, monkeypatch):
+def test_v3_routers_are_registered(tmp_path: Path, monkeypatch):
     for name in V3_ROUTER_MODULES:
         module = importlib.import_module(f"sgpanel.routes.{name}")
         router = getattr(module, "router", None)
         assert isinstance(router, APIRouter), f"sgpanel/routes/{name}.py no expone `router`"
-        assert router.routes == [], f"sgpanel/routes/{name}.py sigue siendo un hueco de V3"
+        assert router.routes, f"sgpanel/routes/{name}.py no tiene rutas"
         # Identidad, no `in`: `Router.__eq__` compara solo `routes`, y todos los
-        # routers vacíos son iguales entre sí.
+        # routers con las mismas rutas serían iguales.
         assert any(router is candidate for candidate in routes.ALL_ROUTERS), (
             f"el router de {name}.py no está registrado"
         )

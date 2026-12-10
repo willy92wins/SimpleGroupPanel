@@ -26,6 +26,14 @@ def _report_config_error(exc: ConfigError) -> None:
         print(f"  - {line}", file=sys.stderr)
 
 
+def _ssl_args(cfg) -> dict[str, str]:
+    """Argumentos TLS de uvicorn: certificado propio con `tls = "self"`, ninguno con `tls = "proxy"`."""
+    if (cfg.server.tls or "self").strip().lower() == "proxy":
+        return {}
+    cert = tls.ensure_cert(cfg.data_dir)
+    return {"ssl_certfile": str(cert.cert_path), "ssl_keyfile": str(cert.key_path)}
+
+
 def _serve(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m sgpanel", description="SimpleGroup Panel")
     parser.add_argument("--config", default="panel.toml", help="ruta de panel.toml")
@@ -45,20 +53,25 @@ def _serve(argv: list[str]) -> int:
         _report_config_error(exc)
         return 2
 
+    cfg.ensure_dirs()
     try:
-        cert = tls.ensure_cert(cfg.data_dir)
+        ssl_args = _ssl_args(cfg)
     except Exception as exc:  # certificado imposible: no se sirve en claro
         print(f"ERROR: no se pudo preparar el certificado TLS: {exc}", file=sys.stderr)
         return 2
 
-    cfg.ensure_dirs()
-
     print(f"SimpleGroup Panel v{__version__}")
-    print(f"  HTTPS: https://{host}:{port}")
     print(f"  Config: {cfg.path}")
-    print(f"  Certificado: {cert.cert_path} (autofirmado, EC P-256)")
-    print(f"  SHA-256 fingerprint: {cert.fingerprint}")
-    print(f"  Huella guardada en: {cfg.data_dir / tls.FINGERPRINT_FILE}", flush=True)
+    if ssl_args:
+        cert = tls.ensure_cert(cfg.data_dir)
+        print(f"  HTTPS: https://{host}:{port}")
+        print(f"  Certificado: {cert.cert_path} (autofirmado, EC P-256)")
+        print(f"  SHA-256 fingerprint: {cert.fingerprint}")
+        print(f"  Huella guardada en: {cfg.data_dir / tls.FINGERPRINT_FILE}", flush=True)
+    else:
+        # V3 §1: el TLS lo pone el proxy (Caddy); el panel solo escucha en loopback (validate() lo exige).
+        print(f"  HTTP en loopback detrás del proxy: http://{host}:{port}")
+        print(f"  Público: {cfg.server.public_url}", flush=True)
 
     import uvicorn
 
@@ -68,9 +81,9 @@ def _serve(argv: list[str]) -> int:
         create_app(cfg),
         host=host,
         port=port,
-        ssl_certfile=str(cert.cert_path),
-        ssl_keyfile=str(cert.key_path),
         log_level="info",
+        proxy_headers=False,  # la IP real la decide netguard con trusted_proxies, no uvicorn
+        **ssl_args,
     )
     return 0
 

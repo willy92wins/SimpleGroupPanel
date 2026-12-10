@@ -32,6 +32,7 @@ from . import (
     steam_openid,
     tls,
     users,
+    v3ingest,
 )
 from .auth import AuthService, new_csrf_token
 from .config import Config
@@ -220,13 +221,52 @@ class Panel:
         self._rcon_cache: tuple[float, list[Any], str] | None = None
         # V2c: ingesta del registro de eventos y motor de reglas (§3 y §4).
         self.events = events_source.EventsTailer(cfg.dayz.profile_dir, cfg.db_path)
+        # V3 §9 y §10 (solo modo steam): un tailer propio para el ADM persistido, sin offset en la BD,
+        # para no repartirse los eventos nuevos con el tailer de V2 (la ingesta es idempotente por clave).
+        self.v3_tailer = (
+            adm_source.AdmTailer(cfg.dayz.profile_dir, cfg.dayz.adm_glob)
+            if cfg.auth_mode == "steam"
+            else None
+        )
+        self.adm_health: dict[str, Any] = {}
         self.incidents = incidents.Engine(
             cfg,
             events=self.events,
             rcon=self.rcon_snapshot,
             groups_reader=lambda: groups_source.read_groups(cfg.dayz.profile_dir),
+            conflict_source=self.conflict_inputs if self.v3_tailer is not None else None,
         )
         self.fingerprint = self._fingerprint()
+
+    def conflict_inputs(self, now: float) -> incidents.ConflictInputs:
+        """Un ciclo V3: persiste el ADM, alimenta `uid_map` y arma las fuentes de §10."""
+        cfg = self.cfg
+        db = cfg.db_path
+        health = v3ingest.ingest_cycle(cfg, db, self.v3_tailer, now)
+        self.adm_health = health
+        try:
+            v3ingest.feed_identity(cfg, db, now)
+        except Exception:
+            pass  # la identidad es un extra: no tumba la regla
+        live = incidents.live_panel_sessions(cfg, now)
+        steam64s = {s.steam64 for s in live if getattr(s, "steam64", "")}
+        players, rcon_error = self.rcon_snapshot()
+        online_rcon = incidents.rcon_online_steam64(
+            steam64s, None if rcon_error else [player.guid for player in players]
+        )
+        generation = health.get("generation") or ""
+        adm_ok = health.get("status") in ("ok", "stale") and bool(generation)
+        online_adm = incidents.adm_online_steam64(
+            steam64s, admstore.online_uids(db, generation) if adm_ok else None
+        )
+        return incidents.ConflictInputs(
+            sessions=live,
+            online_rcon=online_rcon,
+            online_adm=online_adm,
+            perms_of=lambda steam64: users.grants_of(db, steam64),
+            owners=frozenset(cfg.auth.owner_steam64),
+            health={"rcon": "error" if rcon_error else "ok", "adm": str(health.get("status") or "error")},
+        )
 
     def _fingerprint(self) -> str:
         cert = self.cfg.data_dir / tls.CERT_FILE
