@@ -812,6 +812,20 @@ def test_card_keeps_evidence_of_other_rules_without_audit_view(env: Env) -> None
     assert body["admin"]["incidents"][0]["evidence"]["total"] == 22
 
 
+def test_card_incident_keeps_the_player_entity(env: Env) -> None:
+    """La ficha usa la misma proyección: la entidad sigue siendo el jugador."""
+    seed_rule_incident(
+        env.db,
+        STEAM_B,
+        rule="build_blocked_daily",
+        evidence={"steam64": STEAM_B, "total": 22, "date": "2026-12-10"},
+    )
+
+    body = env.build(principal(STEAM_A, granted=("players.view", "incidents.view")), STEAM_B)
+
+    assert body["admin"]["incidents"][0]["entity"] == {"kind": "player", "steam64": STEAM_B}
+
+
 # -- hallazgo 8 de Sol (parte de incidencias): `closed_by` -------------------
 
 CLOSED_BY_RAW = f"ip=10.1.2.3 session=abcd0000abcd0000 steam={STEAM_A}"

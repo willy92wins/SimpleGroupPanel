@@ -228,6 +228,17 @@ def operator_label(db: Path | None, closed_by: str) -> str:
     return text  # nunca fue un actor de V2: ya era una etiqueta
 
 
+def _already_serialized(row: dict[str, Any]) -> bool:
+    """¿La fila ya pasó por `incident_json`? (`snapshot`, `seen` y `close` lo hacen.)
+
+    Una fila de `audit.list_incidents`/`get_incident` trae `entity_kind` y
+    `entity_key`; la forma que consume la interfaz trae `entity` y ya no las
+    columnas. Distinguirlas evita serializar dos veces (ronda 2 de Sol,
+    hallazgo P2: la segunda pasada convertía la entidad en `kind="mod"`).
+    """
+    return "entity" in row and "entity_kind" not in row
+
+
 def project(
     row: dict[str, Any],
     principal: Any = None,
@@ -243,8 +254,11 @@ def project(
       el bloque no aparece y el resto de la incidencia se sirve igual.
     - `closed_by` sin `audit.view` se reduce a `operator_label`: nombre del
       operador o `system`, nunca IP, ID de sesión ni Steam64.
+
+    Serializa una sola vez: si la fila ya viene de `incident_json`, redacta
+    sobre ese objeto (que ya tiene `entity`) sin volver a serializarla.
     """
-    item = incident_json(row)
+    item = dict(row) if _already_serialized(row) else incident_json(row)
     can_audit = bool(principal is not None and principal.has("audit.view"))
     if not can_audit:
         if item.get("rule") in EVIDENCE_RULES:

@@ -65,10 +65,12 @@ MATRIX_MODULES: tuple[str, ...] = (
 # -- utilidades ------------------------------------------------------------
 
 
-def principal(*perms: str, owner: bool = False, steam64: str = STEAM64) -> deps.Principal:
+def principal(
+    *perms: str, owner: bool = False, steam64: str = STEAM64, session: str = "sess-matriz"
+) -> deps.Principal:
     return deps.Principal(
         steam64=steam64,
-        session_id="sess-matriz",
+        session_id=session,
         kind="steam",
         owner=owner,
         perms=frozenset(perms),
@@ -694,6 +696,266 @@ def test_photo_still_arrives_when_the_session_keeps_its_permission(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is True and isinstance(body.get("data"), dict), body
+
+
+# -- ronda 2 de Sol: sesión vencida, emergencia revocada y coordenadas ------
+
+ABSOLUTE_S = 12 * 3600.0  # auth.absolute_hours = 12
+PHOTO_POS = [6712.5, 142.3, 2510.7]  # `sample_inventory(STEAM64)["player"]["pos"]
+
+
+def _seed_session(
+    cfg: Config,
+    session_id: str,
+    *,
+    kind: str = "steam",
+    steam64: str = STEAM64,
+    created_at: float,
+    last_activity: float | None = None,
+    grants: tuple[str, ...] = (),
+) -> None:
+    """Fila de `user_sessions` con horas a mano (el barrido no la ha tocado)."""
+    sessions.init(cfg.db_path)
+    if kind == "steam":
+        # Cuenta y concesiones como las dejaría el login, para que la
+        # revalidación encuentre algo que leer.
+        users.init(cfg.db_path)
+        users.record_login(cfg.db_path, steam64, "Matriz", created_at)
+        for perm in grants:
+            users.grant(
+                cfg.db_path, steam64, perm, _owner_actor(), created_at + 1.0, null_writer
+            )
+    seen = created_at if last_activity is None else last_activity
+    conn = audit.connect(cfg.db_path)
+    try:
+        conn.execute(
+            "INSERT INTO user_sessions (session_id, token_hash, steam64, kind, ip, user_agent,"
+            " created_at, last_activity, last_seen, ended_at, end_reason)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+            (
+                session_id,
+                f"hash-{session_id}",
+                steam64,
+                kind,
+                "10.1.2.3",
+                "pytest-agent/1.0",
+                created_at,
+                seen,
+                seen,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _await_with(monkeypatch: pytest.MonkeyPatch, data: dict[str, Any]) -> None:
+    """Sustituye la espera al mod por un resultado `ok` con `data` (foto de después)."""
+
+    async def await_result(cfg: Config, order_id: str, *, interval: float = 0.2):
+        row = audit.get_order(cfg.db_path, order_id)
+        doc = {
+            "m_Version": 2,
+            "m_Id": order_id,
+            "m_Result": "ok",
+            "m_Detail": "",
+            "m_Data": data,
+        }
+        return row, doc
+
+    monkeypatch.setattr(inventory, "await_result", await_result)
+
+
+def _photo_with_nested_position() -> dict[str, Any]:
+    """La foto de ejemplo más una posición anidada que no es `player.pos`."""
+    data = sample_inventory(STEAM64)
+    data["vehicle"] = {"type": "OffroadHatchback", "position": [7.0, 8.0, 9.0]}
+    return data
+
+
+@pytest.mark.parametrize(
+    "route", INVENTORY_CALLS, ids=[item[0] for item in INVENTORY_CALLS]
+)
+def test_inventory_post_hides_foreign_positions_without_map_view(
+    route: tuple[str, tuple[str, ...], str, dict[str, Any]],
+    tmp_path: Path,
+    profile_copy: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Hallazgo P1 de la ronda 2: ninguna `pos`/`position` de un tercero sin `map.view`."""
+    _name, grants, path, payload = route
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    cfg.auth.mode = "steam"
+    who = principal(*grants, steam64=OTHER_STEAM64, session="sess-coords")
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})
+    _await_with(monkeypatch, _photo_with_nested_position())
+
+    with client_for(cfg, who, clock=lambda: now, sweep_interval=0) as client:
+        _seed_session(
+            cfg, "sess-coords", steam64=OTHER_STEAM64, created_at=now - 30.0, grants=grants
+        )
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/{path}", payload)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert isinstance(body.get("data"), dict), body
+    assert body["data"]["player"]["steam64"] == STEAM64
+    text = json.dumps(body["data"])
+    assert '"pos"' not in text and "position" not in text
+    assert "OffroadHatchback" in text, "el resto de la foto se sirve igual"
+    # En la BD la foto se guarda completa.
+    stored = audit.latest_inventory_photo(cfg.db_path, STEAM64)
+    assert stored is not None
+    assert stored["data"]["player"]["pos"] == PHOTO_POS
+    assert stored["data"]["vehicle"]["position"] == [7.0, 8.0, 9.0]
+
+
+def test_inventory_post_keeps_the_own_position_without_map_view(
+    tmp_path: Path, profile_copy: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """La posición propia no es información de terceros: viaja siempre."""
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    cfg.auth.mode = "steam"
+    who = principal("inventory.view", session="sess-propia")
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})
+    _await_with(monkeypatch, _photo_with_nested_position())
+
+    with client_for(cfg, who, clock=lambda: now, sweep_interval=0) as client:
+        _seed_session(
+            cfg,
+            "sess-propia",
+            created_at=now - 30.0,
+            grants=("inventory.view",),
+        )
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/snapshot", {})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["player"]["pos"] == PHOTO_POS
+
+
+def test_inventory_post_keeps_the_foreign_position_with_map_view(
+    tmp_path: Path, profile_copy: Path, monkeypatch: pytest.MonkeyPatch
+):
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    cfg.auth.mode = "steam"
+    who = principal("inventory.view", "map.view", steam64=OTHER_STEAM64, session="sess-mapa")
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})
+    _await_with(monkeypatch, _photo_with_nested_position())
+
+    with client_for(cfg, who, clock=lambda: now, sweep_interval=0) as client:
+        _seed_session(
+            cfg,
+            "sess-mapa",
+            steam64=OTHER_STEAM64,
+            created_at=now - 30.0,
+            grants=("inventory.view", "map.view"),
+        )
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/snapshot", {})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["player"]["pos"] == PHOTO_POS
+
+
+def test_steam_session_expired_without_sweep_withholds_the_photo(
+    tmp_path: Path, profile_copy: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Hallazgo P1 de la ronda 2: sesión vencida y aún sin `ended_at` → sin foto.
+
+    El tope absoluto venció entre el `Depends` y la respuesta; el barrido todavía
+    no ha escrito `ended_at`, así que solo la revalidación al responder lo ve.
+    """
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    cfg.auth.mode = "steam"
+    who = principal("inventory.view", session="sess-vencida")
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})
+    _fake_await(monkeypatch, lambda _cfg: None)
+
+    with client_for(cfg, who, clock=lambda: now, sweep_interval=0) as client:
+        _seed_session(
+            cfg,
+            "sess-vencida",
+            created_at=now - ABSOLUTE_S - 60.0,
+            last_activity=now - 60.0,  # sin vencimiento por inactividad
+            grants=("inventory.view",),
+        )
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/snapshot", {})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["result"] == "ok"
+    assert "data" not in body
+    assert body["has_photo"] is False and body["photo_withheld"] == "permission"
+    # La foto sí queda guardada: solo se retira de esta respuesta.
+    assert audit.latest_inventory_photo(cfg.db_path, STEAM64) is not None
+
+
+def test_emergency_session_revoked_during_the_wait_gets_no_photo(
+    tmp_path: Path, profile_copy: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Hallazgo P1 de la ronda 2: el dueño cierra la sesión de emergencia al esperar."""
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    cfg.auth.mode = "steam"
+    cfg.auth.emergency_link = True
+    who = deps.Principal(
+        steam64="",
+        session_id="sess-emerg",
+        kind="emergency",
+        owner=True,
+        perms=frozenset(perms.PERMISSIONS),
+        ip="10.1.2.3",
+    )
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})
+
+    def revoke(cfg: Config) -> None:
+        sessions.close(
+            cfg.db_path, "sess-emerg", "revoked", time.time(), _owner_actor(), null_writer
+        )
+
+    _fake_await(monkeypatch, revoke)
+
+    with client_for(cfg, who, clock=lambda: now, sweep_interval=0) as client:
+        _seed_session(cfg, "sess-emerg", kind="emergency", steam64="", created_at=now - 30.0)
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/snapshot", {})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["result"] == "ok"
+    assert "data" not in body
+    assert body["has_photo"] is False and body["photo_withheld"] == "permission"
+
+
+# -- hallazgo P2 de la ronda 2: recibo sin foto por permisos ----------------
+
+@pytest.mark.parametrize("route", INVENTORY_CALLS[1:], ids=["remove", "add"])
+def test_edit_receipt_keeps_applied_when_the_photo_is_withheld(
+    route: tuple[str, tuple[str, ...], str, dict[str, Any]],
+    tmp_path: Path,
+    profile_copy: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """La edición se aplicó; la foto se omite por permisos y el recibo lo dice."""
+    _name, grants, path, payload = route
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    who = open_steam_session(cfg, grants, now)
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})
+    _fake_await(monkeypatch, _revoke_grant)
+
+    with client_for(cfg, who, clock=lambda: now) as client:
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/{path}", payload)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True and body["result"] == "ok"
+    assert body["applied"] is True
+    assert body["has_photo"] is False
+    assert body["photo_withheld"] == "permission"
+    assert "data" not in body
 
 
 # -- hallazgo 8 de Sol (incidencias): `closed_by` ---------------------------
