@@ -563,3 +563,60 @@ def test_sweep_audit_entry_carries_expiry_time(tmp_path: Path):
 
     (end,) = _endings(entries)
     assert end.at == 1800.0
+
+
+# -- emergencia al reactivar el canal (hallazgo 11, ronda 2) -----------------
+
+
+def test_revoke_emergency_sessions_cierra_solo_las_abiertas_y_audita(tmp_path: Path):
+    """Al arrancar con el canal apagado, las sesiones de emergencia vivas se revocan en bloque."""
+    db = tmp_path / "panel.db"
+    sessions.init(db)
+    write, entries = memory_writer()
+    _token, emergency = _open(db, write, 1000.0, steam64="", kind="emergency")
+    _token, steam = _open(db, write, 1000.0)
+    already = _open(db, write, 1000.0, steam64="", kind="emergency")
+    sessions.close(
+        db,
+        already[1].session_id,
+        "logout",
+        1100.0,
+        Actor(STEAM, already[1].session_id, IP),
+        write,
+    )
+    entries.clear()
+
+    closed = sessions.revoke_emergency_sessions(db, 2000.0, write)
+
+    assert closed == [emergency.session_id]
+    row = _row(db, emergency.session_id)
+    assert row["end_reason"] == "revoked"
+    assert float(row["ended_at"]) == 2000.0
+    # La sesión Steam y la de emergencia ya cerrada no se tocan.
+    assert _row(db, steam.session_id)["ended_at"] is None
+    assert float(_row(db, already[1].session_id)["ended_at"]) == 1100.0
+
+    (end,) = _endings(entries)
+    assert end.target == f"session:{emergency.session_id}"
+    assert end.detail == "revoked"
+    assert end.at == 2000.0
+    assert end.actor.label == "system"
+
+    # Idempotente: una segunda pasada no encuentra nada y no duplica la auditoría.
+    assert sessions.revoke_emergency_sessions(db, 2001.0, write) == []
+    assert len(_endings(entries)) == 1
+
+
+def test_revoke_emergency_sessions_no_deja_cierres_si_la_auditoria_falla(tmp_path: Path):
+    db = tmp_path / "panel.db"
+    sessions.init(db)
+    write, _ = memory_writer()
+    _token, info = _open(db, write, 1000.0, steam64="", kind="emergency")
+
+    def boom(conn, entry):
+        raise RuntimeError("auditoría caída")
+
+    with pytest.raises(RuntimeError, match="auditoría caída"):
+        sessions.revoke_emergency_sessions(db, 2000.0, boom)
+
+    assert _row(db, info.session_id)["ended_at"] is None

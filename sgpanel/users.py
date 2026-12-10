@@ -263,11 +263,13 @@ def revoke(
     by_owner: bool = False,
     authorize: Authorizer | None = None,
 ) -> bool:
-    """Retira ``perm``. ``True`` solo si había algo que retirar (y se auditó).
+    """Retira ``perm``. ``True`` solo si había algo que retirar.
 
     ``by_owner`` dice que revoca un dueño: entonces queda un veto
     ``grant_vetoes(steam64, perm, by, at)`` y solo un dueño podrá volver a
-    concederlo (§4). La revocación de un delegado no deja veto.
+    concederlo (§4). El veto y su auditoría se escriben aunque la concesión ya
+    no exista (hallazgo 3 de la ronda 2 de Sol); la revocación de un delegado no
+    deja veto y, si no había fila, no audita nada.
     """
     conn = audit.connect(db)
     try:
@@ -275,14 +277,18 @@ def revoke(
         _check(authorize, conn, perm)
         cursor = conn.execute("DELETE FROM grants WHERE steam64 = ? AND perm = ?", (steam64, perm))
         removed = cursor.rowcount > 0
-        if removed:
-            if by_owner:
-                conn.execute(
-                    "INSERT INTO grant_vetoes (steam64, perm, by, at) VALUES (?, ?, ?, ?) "
-                    "ON CONFLICT(steam64, perm) DO UPDATE SET by = excluded.by, at = excluded.at",
-                    (steam64, perm, actor.steam64, now),
-                )
-            write(conn, AuditEntry(ACTION_REVOKE, actor, target=steam64, detail=f"perm={perm}"))
+        if by_owner:
+            # Hallazgo 3 de la ronda 2 de Sol: la revocación explícita de un dueño
+            # veta aunque la concesión ya no existiera (un delegado pudo retirarla
+            # antes); si no se registrara, ese delegado podría devolverla.
+            conn.execute(
+                "INSERT INTO grant_vetoes (steam64, perm, by, at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(steam64, perm) DO UPDATE SET by = excluded.by, at = excluded.at",
+                (steam64, perm, actor.steam64, now),
+            )
+        if removed or by_owner:
+            detail = f"perm={perm}" + ("" if removed else " absent=1")
+            write(conn, AuditEntry(ACTION_REVOKE, actor, target=steam64, detail=detail))
         conn.commit()
         return removed
     except BaseException:
