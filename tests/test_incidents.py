@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
@@ -450,6 +451,112 @@ def test_save_failed_events_aggregate_in_the_open_incident(tmp_path: Path, profi
     assert again[0]["evidence"]["last_detail"] == "SaveGroups fallo: acceso denegado"
 
 
+def test_event_rule_reports_the_event_time_not_the_panel_start(
+    tmp_path: Path, profile_copy: Path
+):
+    """Un evento anterior al arranque del panel: la incidencia dice cuándo fue."""
+    write_groups(profile_copy)
+    event_at = NOW - 5 * 3600
+    write_events(profile_copy, [_event(type="save_failed", detail="x", t=_iso(event_at))])
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    make_engine(cfg).evaluate(NOW)
+
+    body = incidents.incident_json(_incidents(cfg, "save_failed")[0])
+    assert body["opened_iso"] == incidents.iso(NOW)  # el panel lo abrió ahora
+    assert body["updated_iso"] == incidents.iso(NOW)
+    assert body["first_event_iso"] == incidents.iso(event_at)
+    assert body["last_event_iso"] == incidents.iso(event_at)
+
+
+def test_late_out_of_order_events_move_the_first_event_time_back(
+    tmp_path: Path, profile_copy: Path
+):
+    write_groups(profile_copy)
+    path = write_events(
+        profile_copy,
+        [
+            _event(type="save_failed", detail="x", t=_iso(NOW - 600)),
+            _event(type="save_failed", detail="y", t=_iso(NOW + 20)),
+        ],
+    )
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    engine = make_engine(cfg)
+    engine.evaluate(NOW + 30)
+    first = incidents.incident_json(_incidents(cfg, "save_failed")[0])
+    assert first["first_event_iso"] == incidents.iso(NOW - 600)
+    assert first["last_event_iso"] == incidents.iso(NOW + 20)
+
+    # Dos horas antes, pero ingerido en el sondeo siguiente: no puede dejar el
+    # «primera vez» donde estaba.
+    append_text(
+        path, _event(type="save_failed", detail="z", t=_iso(NOW - 7200)) + "\n"
+    )
+    engine.evaluate(NOW + 60)
+    again = incidents.incident_json(_incidents(cfg, "save_failed")[0])
+    assert again["id"] == first["id"]
+    assert again["evidence"]["count"] == 3
+    assert again["first_event_iso"] == incidents.iso(NOW - 7200)
+    assert again["last_event_iso"] == incidents.iso(NOW + 20)
+    assert again["evidence"]["first_iso"] == incidents.iso(NOW - 7200)
+
+
+def test_build_blocked_keeps_the_first_and_last_event_time(
+    tmp_path: Path, profile_copy: Path
+):
+    write_groups(profile_copy)
+    path = write_events(
+        profile_copy,
+        [
+            _event(count=12, t=_iso(NOW - 7200)),
+            _event(count=10, t=_iso(NOW - 600)),
+        ],
+    )
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    engine = make_engine(cfg)
+    engine.evaluate(NOW)
+    first = incidents.incident_json(_incidents(cfg, "build_blocked_daily")[0])
+    assert first["first_event_iso"] == incidents.iso(NOW - 7200)
+    assert first["last_event_iso"] == incidents.iso(NOW - 600)
+
+    append_text(path, _event(count=5, t=_iso(NOW - 10800)) + "\n")
+    engine.evaluate(NOW + 60)
+    again = incidents.incident_json(_incidents(cfg, "build_blocked_daily")[0])
+    assert again["id"] == first["id"]
+    assert again["evidence"]["total"] == 27
+    assert again["first_event_iso"] == incidents.iso(NOW - 10800)
+    assert again["last_event_iso"] == incidents.iso(NOW - 600)
+
+
+def test_state_rule_tracks_first_and_last_detection(tmp_path: Path, profile_copy: Path):
+    (profile_copy / "groups.json").write_text("{no es json", encoding="utf-8")
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    engine = make_engine(cfg)
+    engine.evaluate(NOW)
+    first = incidents.incident_json(_incidents(cfg, "mod_read_only")[0])
+    assert first["first_event_iso"] == incidents.iso(NOW)
+    assert first["last_event_iso"] == incidents.iso(NOW)
+
+    engine.evaluate(NOW + 90)
+    again = incidents.incident_json(_incidents(cfg, "mod_read_only")[0])
+    assert again["id"] == first["id"]
+    assert again["first_event_iso"] == incidents.iso(NOW)  # la primera, no se mueve
+    assert again["last_event_iso"] == incidents.iso(NOW + 90)
+    assert again["opened_iso"] == incidents.iso(NOW)
+
+
+def test_flag_expiring_tracks_first_and_last_detection(
+    tmp_path: Path, profile_copy: Path
+):
+    write_groups(profile_copy, flag_expires=int(NOW + 23 * 3600))
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    engine = make_engine(cfg, players=[])
+    engine.evaluate(NOW)
+    engine.evaluate(NOW + 120)
+    body = incidents.incident_json(_incidents(cfg, "flag_expiring")[0])
+    assert body["first_event_iso"] == incidents.iso(NOW)
+    assert body["last_event_iso"] == incidents.iso(NOW + 120)
+
+
 def test_flag_expiring_warns_without_online_members(tmp_path: Path, profile_copy: Path):
     write_groups(profile_copy, flag_expires=int(NOW + 23 * 3600))
     cfg = make_config(tmp_path, profile_dir=profile_copy)
@@ -565,6 +672,55 @@ def test_corrupt_groups_open_a_critical_incident_without_events(
     assert "salud V1" in found[0]["title"]
 
 
+# -- migración de la tabla de incidencias -----------------------------------
+
+
+def test_incidents_migration_adds_the_event_time_columns(tmp_path: Path):
+    db = tmp_path / "panel.db"
+    conn = sqlite3.connect(str(db))
+    try:
+        conn.executescript(
+            "CREATE TABLE incidents ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL,"
+            " severity TEXT NOT NULL, entity_kind TEXT NOT NULL DEFAULT '',"
+            " entity_key TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',"
+            " evidence TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'open',"
+            " opened_at REAL NOT NULL, updated_at REAL NOT NULL, closed_at REAL,"
+            " closed_by TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');"
+            f"INSERT INTO incidents (rule, severity, entity_kind, entity_key, opened_at, updated_at)"
+            f" VALUES ('legacy', 'critical', 'mod', 'mod:mod', {NOW}, {NOW});"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    audit.init_db(db)  # migra: añade first_event_at/last_event_at
+    legacy = audit.get_incident(db, 1)
+    assert legacy is not None
+    assert legacy["first_event_at"] is None and legacy["last_event_at"] is None
+    assert incidents.incident_json(legacy)["first_event_iso"] is None
+
+    # Una incidencia nueva sí escribe la hora del evento.
+    incident_id = audit.create_incident(
+        db,
+        rule="save_failed",
+        severity="critical",
+        entity_kind="mod",
+        entity_key="mod:mod",
+        title="Fallo al guardar los grupos",
+        evidence={},
+        at=NOW,
+        first_event_at=NOW - 600,
+        last_event_at=NOW,
+    )
+    fresh = audit.get_incident(db, incident_id)
+    assert fresh is not None
+    body = incidents.incident_json(fresh)
+    assert body["first_event_iso"] == incidents.iso(NOW - 600)
+    assert body["last_event_iso"] == incidents.iso(NOW)
+    assert body["opened_iso"] == incidents.iso(NOW)
+
+
 # -- API ---------------------------------------------------------------------
 
 
@@ -630,6 +786,15 @@ def test_get_incidents_lists_rules_and_ingest_state(tmp_path: Path, profile_copy
         "build_blocked_daily",
     }
     assert body["counts"] == {"open_critical": 2, "open_warning": 1}
+    by_rule = {item["rule"]: item for item in body["incidents"]}
+    # Horas del evento (§ V2t): las del `.jsonl`, no las del panel.
+    assert by_rule["save_failed"]["first_event_iso"] == "2026-12-10T09:05:00+00:00"
+    assert by_rule["save_failed"]["last_event_iso"] == "2026-12-10T09:06:00+00:00"
+    assert by_rule["build_blocked_daily"]["first_event_iso"] == "2026-12-10T10:00:00+00:00"
+    assert by_rule["build_blocked_daily"]["last_event_iso"] == "2026-12-10T10:05:00+00:00"
+    # Regla de estado: detección (una sola evaluación, a NOW).
+    assert by_rule["mod_read_only"]["first_event_iso"] == incidents.iso(NOW)
+    assert by_rule["mod_read_only"]["last_event_iso"] == incidents.iso(NOW)
     sample = body["incidents"][0]
     for field in (
         "id",
@@ -647,6 +812,10 @@ def test_get_incidents_lists_rules_and_ingest_state(tmp_path: Path, profile_copy
         "closed_iso",
         "closed_by",
         "note",
+        "first_event_at",
+        "first_event_iso",
+        "last_event_at",
+        "last_event_iso",
     ):
         assert field in sample
 

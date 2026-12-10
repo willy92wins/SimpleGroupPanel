@@ -116,6 +116,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_events_file_pos ON events(file, pos);
 CREATE INDEX IF NOT EXISTS idx_events_type_at ON events(type, at);
 
 -- Bandeja de incidencias (V2c, SPEC-V2 §4). `state`: open | seen | closed.
+-- `first_event_at`/`last_event_at` (V2t): hora del evento para las reglas de
+-- evento (la primera y la última de las que la alimentan) y de detección para
+-- las de estado; NULL en las filas anteriores a la migración. `opened_at` y
+-- `updated_at` siguen siendo la hora del panel.
 -- El índice único parcial garantiza la deduplicación por (regla, entidad)
 -- mientras la incidencia siga abierta o vista.
 CREATE TABLE IF NOT EXISTS incidents (
@@ -131,7 +135,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     updated_at  REAL NOT NULL,
     closed_at   REAL,
     closed_by   TEXT NOT NULL DEFAULT '',
-    note        TEXT NOT NULL DEFAULT ''
+    note        TEXT NOT NULL DEFAULT '',
+    first_event_at REAL,
+    last_event_at  REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_incidents_state ON incidents(state, updated_at);
@@ -147,6 +153,13 @@ INVENTORY_OP_MIGRATIONS: dict[str, str] = {
     "item_path": "TEXT NOT NULL DEFAULT ''",
     "photo_before": "BLOB",
     "photo_after": "BLOB",
+}
+
+# Columnas que la V2t añade a `incidents` (horas del evento). NULL en las filas
+# anteriores a la migración: la incidencia no sabe de qué evento venía.
+INCIDENT_MIGRATIONS: dict[str, str] = {
+    "first_event_at": "REAL",
+    "last_event_at": "REAL",
 }
 
 
@@ -168,11 +181,16 @@ def init_db(db_path: str | Path) -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Añade a una BD de la V2a las columnas nuevas de `inventory_ops`."""
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(inventory_ops)")}
-    for name, ddl in INVENTORY_OP_MIGRATIONS.items():
+    """Añade las columnas nuevas a las BD creadas por versiones anteriores."""
+    _add_columns(conn, "inventory_ops", INVENTORY_OP_MIGRATIONS)
+    _add_columns(conn, "incidents", INCIDENT_MIGRATIONS)
+
+
+def _add_columns(conn: sqlite3.Connection, table: str, migrations: dict[str, str]) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, ddl in migrations.items():
         if name not in existing:
-            conn.execute(f"ALTER TABLE inventory_ops ADD COLUMN {name} {ddl}")
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
 
 def log(
@@ -632,7 +650,7 @@ def events_of_type(
 
 INCIDENT_COLUMNS = (
     "id, rule, severity, entity_kind, entity_key, title, evidence, state, "
-    "opened_at, updated_at, closed_at, closed_by, note"
+    "opened_at, updated_at, closed_at, closed_by, note, first_event_at, last_event_at"
 )
 
 
@@ -717,8 +735,14 @@ def create_incident(
     title: str,
     evidence: dict[str, Any] | None = None,
     at: float | None = None,
+    first_event_at: float | None = None,
+    last_event_at: float | None = None,
 ) -> int:
-    """Abre una incidencia. Si ya hay una abierta/vista de la misma entidad, la devuelve."""
+    """Abre una incidencia. Si ya hay una abierta/vista de la misma entidad, la devuelve.
+
+    `first_event_at`/`last_event_at`: hora del evento que la alimenta (reglas de
+    evento) o de la detección (reglas de estado); independiente de `at`.
+    """
     stamp = time.time() if at is None else float(at)
     init_db(db_path)
     conn = connect(db_path)
@@ -733,8 +757,9 @@ def create_incident(
         try:
             cursor = conn.execute(
                 "INSERT INTO incidents "
-                "(rule, severity, entity_kind, entity_key, title, evidence, state, opened_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+                "(rule, severity, entity_kind, entity_key, title, evidence, state, opened_at, updated_at, "
+                "first_event_at, last_event_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
                 (
                     rule,
                     severity,
@@ -744,6 +769,8 @@ def create_incident(
                     _dumps_evidence(evidence),
                     stamp,
                     stamp,
+                    None if first_event_at is None else float(first_event_at),
+                    None if last_event_at is None else float(last_event_at),
                 ),
             )
             conn.commit()
@@ -767,8 +794,14 @@ def touch_incident(
     title: str | None = None,
     evidence: dict[str, Any] | None = None,
     at: float | None = None,
+    first_event_at: float | None = None,
+    last_event_at: float | None = None,
 ) -> None:
-    """Actualiza título y/o evidencia de una incidencia que sigue abierta o vista."""
+    """Actualiza título y/o evidencia de una incidencia que sigue abierta o vista.
+
+    `first_event_at`/`last_event_at` no se pisan: se quedan con el mínimo y el
+    máximo respectivamente (los eventos pueden llegar tarde y fuera de orden).
+    """
     stamp = time.time() if at is None else float(at)
     sets = ["updated_at = ?"]
     params: list[Any] = [stamp]
@@ -778,6 +811,12 @@ def touch_incident(
     if evidence is not None:
         sets.append("evidence = ?")
         params.append(_dumps_evidence(evidence))
+    if first_event_at is not None:
+        sets.append("first_event_at = MIN(COALESCE(first_event_at, ?), ?)")
+        params += [float(first_event_at), float(first_event_at)]
+    if last_event_at is not None:
+        sets.append("last_event_at = MAX(COALESCE(last_event_at, ?), ?)")
+        params += [float(last_event_at), float(last_event_at)]
     params.append(int(incident_id))
     init_db(db_path)
     conn = connect(db_path)
