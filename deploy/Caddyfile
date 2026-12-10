@@ -21,6 +21,21 @@
 	# Correo de contacto para los avisos de Let's Encrypt (caducidad del
 	# certificado). No valida nada y puede omitirse.
 	email admin@example.com
+
+	# Plazos de lectura del servidor (revisión de Sol, hallazgo 14). El límite de
+	# 64 KB del panel acota los bytes, pero un cliente puede mandar un cuerpo
+	# pequeño gota a gota y retener la petición: `read_body` pone un plazo TOTAL a
+	# la subida y `read_body_idle` corta los parones (se reinicia con cada lectura
+	# correcta, así que no castiga a un cliente lento que avanza). `write` no se
+	# fija: los sondeos de RCon/ADM del panel pueden tardar y no queremos cortarlos.
+	servers {
+		timeouts {
+			read_header 10s
+			read_body_idle 5s
+			read_body 30s
+			idle 60s
+		}
+	}
 }
 
 panel.example.duckdns.org {
@@ -75,4 +90,13 @@ panel.example.duckdns.org {
 		}
 		format console
 	}
+
+	# Revisión de Sol, hallazgo 2 (P1): estas dos rutas llevan una credencial en la
+	# query y no se registran. `GET /auth/steam/return` trae el `state` (también
+	# dentro del valor de `openid.return_to`, así que no basta con borrar esa clave)
+	# y `GET /auth/emergency` el token de un solo uso: si la petición muere antes del
+	# handler (un 429 del middleware de límite) la credencial sigue siendo válida y
+	# quedaría escrita en el log. `log_skip` necesita Caddy >= 2.8.
+	@auth_con_credenciales path /auth/steam/return /auth/emergency
+	log_skip @auth_con_credenciales
 }

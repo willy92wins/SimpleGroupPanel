@@ -104,6 +104,16 @@ def require_csrf(request: Request, supplied: str | None = None) -> None:
         raise HTTPException(403, "token CSRF inválido o ausente")
 
 
+def csrf_ok(request: Request) -> bool:
+    """¿Trae la petición el token CSRF de su sesión? (cabecera `X-CSRF-Token`, V2 §3).
+
+    Es la misma comprobación que `require_csrf`, sin lanzar: `_steam_principal` la
+    necesita **antes** de decidir si la petición cuenta como actividad humana
+    (revisión de Sol, hallazgo 10).
+    """
+    return csrf_matches(request.cookies.get(CSRF_COOKIE), request.headers.get("X-CSRF-Token"))
+
+
 def actor(request: Request, session: Any) -> str:
     """Actor de auditoría V2: `ip=... session=...` (mismo texto que antes).
 
@@ -155,17 +165,22 @@ async def _steam_principal(request: Request) -> Principal | None:
     """Modo steam: valida la cookie contra `user_sessions` (SPEC-V3 §1 del encargo, §5).
 
     `sessions.validate` re-lee y escribe en una transacción `BEGIN IMMEDIATE`: la actividad
-    humana (`activity=True`) solo se marca en métodos no GET y en `POST /api/session/touch`;
-    los GET de sondeo solo mueven `last_seen`. Una sesión vencida se cierra ahí mismo (evento
+    humana (`activity=True`) solo se marca en métodos que mutan **con el token CSRF de la
+    sesión** (revisión de Sol, hallazgo 10: un POST rechazado por CSRF no es actividad); los
+    GET de sondeo solo mueven `last_seen`. Una sesión vencida se cierra ahí mismo (evento
     `session_end` con la hora del vencimiento) y devuelve `None`.
 
-    `kind == "emergency"` (§12) es el dueño sin Steam64. El resto exige ficha en `users` y no
-    estar deshabilitado: revocar permisos no cierra sesiones, deshabilitar sí (se comprueba en
+    `kind == "emergency"` (§12) es el dueño sin Steam64, y solo vale mientras
+    `auth.emergency_link` siga encendido: apagar el canal cierra la sesión con motivo
+    `revoked` (revisión de Sol, hallazgo 11). El resto exige ficha en `users` y no estar
+    deshabilitado: revocar permisos no cierra sesiones, deshabilitar sí (se comprueba en
     cada petición porque los permisos también se leen de la base en cada petición, §4).
     """
     cfg = get_config(request)
     auth = cfg.auth
-    activity = request.method.upper() != "GET" or request.url.path == "/api/session/touch"
+    # §5: actividad humana = los POST de acción y `POST /api/session/touch`; todos exigen
+    # CSRF, así que la actividad se cuenta solo si el token de la petición es válido.
+    activity = request.method.upper() != "GET" and csrf_ok(request)
     session = sessions.validate(
         cfg.db_path,
         request.cookies.get(SESSION_COOKIE),
@@ -184,6 +199,25 @@ async def _steam_principal(request: Request) -> Principal | None:
         raise HTTPException(429, "demasiadas peticiones")
 
     if session.kind == "emergency":
+        # Revisión de Sol, hallazgo 11: el flag se comprobaba solo al canjear el enlace, así
+        # que apagarlo (`emergency_link = false` + reinicio) dejaba vivas las sesiones de
+        # dueño ya emitidas. Se comprueba al resolver y la sesión queda cerrada con su
+        # auditoría; `sessions.close` es idempotente, así que no se duplica el evento.
+        if not getattr(auth, "emergency_link", False):
+            sessions.close(
+                cfg.db_path,
+                session.session_id,
+                "revoked",
+                now(request),
+                Actor(
+                    steam64=session.steam64,
+                    session_id=session.session_id,
+                    ip=session.ip,
+                    label="system",
+                ),
+                audit.writer,
+            )
+            return None
         return Principal(
             steam64="",
             session_id=session.session_id,

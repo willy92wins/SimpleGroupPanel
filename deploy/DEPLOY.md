@@ -103,7 +103,7 @@ Copy-Item C:\SGPanel\deploy\Caddyfile C:\Caddy\Caddyfile -Force   # o desde el r
 notepad C:\Caddy\Caddyfile                                        # dominio y correo
 ```
 
-`deploy/Caddyfile` trae tres cosas que no debes quitar:
+`deploy/Caddyfile` trae cuatro cosas que no debes quitar:
 
 - el vhost con el nombre del dominio: Caddy pide el certificado a Let's Encrypt
   por su cuenta en cuanto ese nombre es público y los puertos 80/443 llegan;
@@ -111,7 +111,12 @@ notepad C:\Caddy\Caddyfile                                        # dominio y co
   `[server] port` de `panel.toml`;
 - `header_up X-Forwarded-For {http.request.remote.host}`: sin esta cabecera el
   panel cree que todo el mundo es `127.0.0.1` y el límite de peticiones por IP y
-  la auditoría por persona dejan de tener sentido.
+  la auditoría por persona dejan de tener sentido;
+- el `log_skip` de `/auth/steam/return` y `/auth/emergency`: esas dos rutas llevan
+  en la query el `state` de OpenID y el token de emergencia, que siguen valiendo
+  si la petición se rechaza antes de llegar al panel; no deben quedar en el log.
+  (`log_skip` necesita **Caddy ≥ 2.8**; el log de acceso de Uvicorn va apagado
+  por lo mismo.)
 
 No añadas `tls internal` ni una `Content-Security-Policy`: lo primero vuelve al
 certificado propio; lo segundo sustituye la CSP que pone el panel
@@ -137,7 +142,28 @@ C:\Caddy\caddy.exe reload --config C:\Caddy\Caddyfile --adapter caddyfile
 ```
 
 El log de acceso está en `C:\Caddy\logs\access.log` (lo crea Caddy; la carpeta
-tiene que existir, la crea el primer comando de este paso).
+tiene que existir, la crea el primer comando de este paso). Las peticiones a
+`/auth/steam/return` y `/auth/emergency` **no** aparecen: es intencionado (ver
+arriba).
+
+### Plazos y peticiones simultáneas (revisión de Sol, hallazgo 14)
+
+El panel acota el **tamaño** del cuerpo (64 KB), pero no cuánto puede tardar en
+llegar: un cliente que mande 1 KB por minuto mantendría la petición abierta. Son
+dos los límites que lo cierran:
+
+- **Caddy**, en el bloque global del Caddyfile (opción `servers` > `timeouts`):
+  `read_header 10s`, `read_body_idle 5s` (corta un parón de la subida; se
+  reinicia con cada lectura correcta), `read_body 30s` (plazo total de la subida)
+  e `idle 60s` (conexiones ociosas). No se fija `write`: los sondeos de RCon/ADM
+  pueden tardar y cortarlos rompería la interfaz.
+- **El panel**, en `sgpanel/__main__.py` (`limit_concurrency`): 64 peticiones
+  simultáneas; por encima Uvicorn responde 503 sin llegar a los routers. Cambia
+  el tope en `netguard.MAX_CONCURRENT_REQUESTS`.
+
+`C:\Caddy\caddy.exe validate --config C:\Caddy\Caddyfile --adapter caddyfile`
+comprueba la sintaxis de los dos bloques; si sale `Valid configuration` y el
+servicio arranca, los plazos están activos (no hay nada que comprobar a mano).
 
 ## 4. `panel.toml` en modo Steam
 
