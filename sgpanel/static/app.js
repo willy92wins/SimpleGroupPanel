@@ -10,6 +10,9 @@ const icons = {
   layers: '<path d="m3 8 9-5 9 5-9 5zm0 5 9 5 9-5m-18 5 9 5 9-5"/>',
   map: '<path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zm6-2v15m6-12v15"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
+  alert: '<path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 3v.5"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  inbox: '<path d="M3 15 6 5h12l3 10v4H3zm0 0h5l2 3h4l2-3h5"/>',
   log: '<path d="M6 3h9l3 3v15H6zm3 5h4m-4 4h6m-6 4h6"/>',
   pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
   logout: '<path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/>',
@@ -85,13 +88,15 @@ async function request(path, body) {
 const number = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
 const eventNames = { connected: "Conexión", disconnected: "Desconexión", connecting: "Conectando", action: "Acción", other: "Otro evento" };
 const roleNames = { leader: "Líder", member: "Miembro" };
+const groupStatusNames = { ok: "Legible", backup: "Copia de respaldo", missing: "Ausente", unreadable: "Ilegible" };
 function dateTime(iso) {
   if (!iso) return "—";
   return iso.replace(/^(\d{4})-(\d\d)-(\d\d)T/, "$3/$2/$1 ");
 }
-function timeTag(iso) {
+function timeTag(iso, compactUTC = false) {
   if (!iso) return "—";
-  const parts = dateTime(iso).split(" ").map((part) => '<span class="nowrap">' + esc(part) + "</span>");
+  const formatted = compactUTC ? dateTime(iso).replace(/(?:Z|\+00:00)$/, "") : dateTime(iso);
+  const parts = formatted.split(" ").map((part) => '<span class="nowrap">' + esc(part) + "</span>");
   return '<time datetime="' + esc(iso) + '">' + parts.join(" ") + "</time>";
 }
 function duration(minutes) {
@@ -138,12 +143,11 @@ function renderHealth() {
   }
   const channel = state.data.admin_channel;
   const groups = health.groups, rcon = health.rcon, db = health.players_db, adm = health.adm;
-  const groupStatus = { ok: "Legible", backup: "Copia de respaldo", missing: "Ausente", unreadable: "Ilegible" };
   const resetModes = { pending: "Pendiente de verificar", queued: "En cola", delete: "Borrado con copia", alive0: "Alive = 0 con copia" };
   const rows = [
     ["RCon", online ? (rcon.ok ? rcon.players + " en línea" : "Conectado") : "Sin conexión", online ? "good" : "bad", online ? "" : rcon.error],
-    ["Grupos", groupStatus[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
-    ["Vehículos", groupStatus[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
+    ["Grupos", groupStatusNames[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
+    ["Vehículos", groupStatusNames[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
     ["Registro ADM", adm.status === "ok" ? "Último evento hace " + age(adm.age_seconds) : "Sin registro legible", adm.status === "ok" ? "good" : "warn", adm.error || adm.file],
     ["Identidades BE", online ? health.identities.text : "Cruce pendiente de RCon", !online || health.identities.ok === false ? "warn" : health.identities.ok ? "good" : "", ""],
     ["Base de jugadores", db.ok ? db.rows + " registros" : "Ilegible", db.ok ? "good" : "bad", db.error],
@@ -200,6 +204,111 @@ function renderGroups() {
   put($("#modconfig"), cfg?.available ? Object.entries(configLabels).filter(([key]) => key in cfg).map(([key, label]) =>
     `<div><dt>${label}</dt><dd>${esc(Array.isArray(cfg[key]) ? cfg[key].join(" / ") : cfg[key])}</dd></div>`).join("") : "");
   $("#config-note").textContent = cfg?.available ? "Los cambios en config.json se aplican al reiniciar el servidor." : cfg?.error || (state.error ? "Configuración sin actualizar." : "Cargando configuración…");
+}
+const incidentRules = {
+  mod_read_only: "Mod en solo lectura", save_failed: "Fallo de guardado",
+  build_blocked_daily: "Construcciones bloqueadas", flag_expiring: "Bandera próxima a caducar",
+};
+const incidentStates = { open: "Abierta", seen: "Vista", closed: "Cerrada" };
+const inbox = { rows: [], detail: null, marking: new Set(), actionError: "" };
+function incidentDate(iso) { return dateTime(iso).replace(/(?:Z|\+00:00)$/, " UTC"); }
+function incidentSeverity(severity) {
+  return severity === "critical" ? badge("Crítica", "bad") : severity === "warning" ? badge("Aviso", "warn") : badge(severity);
+}
+function renderIncidentCounts() {
+  const counts = state.data?.incidents;
+  const total = counts ? counts.open_critical + counts.open_warning : null;
+  const open = total == null ? "— abiertas" : number.format(total) + (total === 1 ? " abierta" : " abiertas");
+  const critical = counts?.open_critical || 0;
+  const breakdown = critical ? number.format(critical) + (critical === 1 ? " crítica" : " críticas") : "";
+  const label = counts ? `Incidencias, ${open}${breakdown ? ", " + breakdown : ""}` : "Incidencias, recuento no disponible";
+  setCount("#nav-incidents-count", total);
+  $("#nav-incidents-count").classList.toggle("critical-count", critical > 0);
+  $("#nav-incidents").setAttribute("aria-label", label);
+  $("#nav-incidents").title = label;
+  $("#open-incidents").setAttribute("aria-label", label);
+  $("#header-incidents-count").textContent = open;
+  $("#header-critical").hidden = !critical;
+  $("#header-critical").textContent = breakdown;
+}
+function incidentEntity(item) {
+  const entity = item.entity;
+  if (entity.kind === "player") {
+    const player = state.data?.players.find((p) => p.steam64 === entity.steam64);
+    return { type: "Jugador", name: player?.name || entity.steam64, id: entity.steam64, key: player && playerKey(player) };
+  }
+  if (entity.kind === "group") {
+    const group = state.data?.groups.find((g) => g.id === entity.id);
+    return { type: "Grupo", name: group?.name || item.evidence.group_name || entity.id, id: entity.id, key: group?.id };
+  }
+  return { type: "Mod", name: "SimpleGroup" };
+}
+function incidentFilter() { return $("#incident-states input:checked").value; }
+function incidentsPath(filter, severity, limit = 200) {
+  const params = new URLSearchParams({ state: filter, limit });
+  if (severity) params.set("severity", severity);
+  return "/api/incidents?" + params;
+}
+function renderIncidentRows(incidents) {
+  inbox.rows = incidents;
+  const filter = incidentFilter();
+  const rows = inbox.rows.map((item) => {
+    const entity = incidentEntity(item);
+    const count = item.rule === "save_failed" ? item.evidence.count : item.rule === "build_blocked_daily" ? item.evidence.total : null;
+    return `<tr data-incident="${esc(item.id)}"><td>${incidentSeverity(item.severity)}</td>
+      <td><button class="row-link" aria-haspopup="dialog" data-focus="incident:${esc(item.id)}">${esc(incidentRules[item.rule] || item.rule)}<span class="sr-only"> · ${esc(item.title)}</span></button><span class="secondary">${esc(item.title)}</span></td>
+      <td>${esc(entity.name)}<span class="secondary">${esc(entity.type)}</span></td>
+      <td class="mono">${timeTag(item.opened_iso, true)}</td><td class="mono">${timeTag(item.updated_iso, true)}</td>
+      <td class="num">${count == null ? "—" : number.format(count)}</td><td>${badge(incidentStates[item.state] || item.state)}</td></tr>`;
+  }).join("");
+  const stateLabel = { open: "abiertas", seen: "vistas", closed: "cerradas" }[filter];
+  const emptyLabel = "Sin incidencias " + stateLabel + ($("#incident-severity").value ? " de esta severidad" : "");
+  put($("#incidents-body"), rows || `<tr><td class="empty incident-empty" colspan="7">${icon("inbox")}<strong>${emptyLabel}</strong></td></tr>`);
+  const count = incidents.length;
+  const summary = count === 200 ? "Últimas 200 incidencias" : `${number.format(count)} ${count === 1 ? "incidencia" : "incidencias"}`;
+  put($("#incidents-list-note"), summary + (filter === "open" ? " · Incluye las marcadas como vistas" : "") + " · Horas en UTC");
+}
+function renderIncidentSources(data) {
+  const { rules, ingest } = data;
+  const evaluated = rules.filter((r) => r.available && !r.reason).length;
+  const status = { ok: "Lectura correcta", missing: "Sin carpeta de eventos", error: "Error de lectura" }[ingest.status] || "Sin confirmar";
+  $("#incidents-evaluated").textContent = data.evaluated_iso ? "Última evaluación · " + incidentDate(data.evaluated_iso) : "Pendiente de evaluación";
+  $("#incident-sources-status").textContent = `${evaluated} de ${rules.length} reglas evaluadas · ${status}`;
+  const ruleList = rules.map((r) => {
+    const label = !r.available ? "No disponible" : r.reason ? "Activa · sin evaluar" : "Activa";
+    return `<li><div><span>${esc(incidentRules[r.rule] || r.rule)}</span>${badge(label, r.available && !r.reason ? "good" : "warn")}</div>${r.reason ? '<p class="secondary">' + esc(r.reason) + "</p>" : ""}</li>`;
+  }).join("");
+  const problem = ingest.status === "missing" ? "Activa m_EventsEnabled en el mod para registrar eventos." : ingest.error;
+  put($("#incident-sources-body"), `<section><h3>Reglas de detección</h3><ul>${ruleList}</ul></section>
+    <section><h3>Ingesta de eventos</h3>${badge(status, ingest.status === "ok" ? "good" : ingest.status === "error" ? "bad" : "warn")}
+      ${problem ? '<p class="secondary">' + esc(problem) + "</p>" : ""}
+      ${facts([["Último evento", ingest.last_event ? incidentDate(ingest.last_event) : "Sin eventos registrados"], ["Líneas saltadas", number.format(ingest.skipped)]])}</section>`);
+}
+function incidentEvidence(item) {
+  const e = item.evidence;
+  let fields = [];
+  switch (item.rule) {
+    case "mod_read_only": {
+      const health = e.health || {};
+      fields = [["Archivo de grupos", groupStatusNames[health.status] || health.status], ["Origen", health.source],
+        ["Marca de corrupción", health.corrupt_marker == null ? null : health.corrupt_marker ? "Presente" : "Ausente"],
+        ["Error de lectura", health.error], ["Arranque en solo lectura", e.event && incidentDate(e.event.at_iso || e.event.t)]];
+      break;
+    }
+    case "save_failed":
+      fields = [["Fallos registrados", e.count], ["Primer fallo", incidentDate(e.first_iso)], ["Último fallo", incidentDate(e.last_iso)],
+        ["Último mensaje del mod", e.last_detail || e.detail]];
+      break;
+    case "build_blocked_daily":
+      fields = [["Día (UTC)", e.date], ["Construcciones bloqueadas", e.total], ["Umbral diario", e.threshold], ["Último bloqueo", incidentDate(e.last_iso)]];
+      break;
+    case "flag_expiring":
+      fields = [["Caducidad", incidentDate(e.expires_iso)], ["Tiempo restante al evaluar", e.hours_left == null ? null : number.format(e.hours_left) + " h"],
+        ["Miembros del grupo", e.members], ["Miembros en línea", e.members_online], ["Comprobación", incidentDate(e.checked_iso)]];
+      break;
+  }
+  const known = fields.filter(([, value]) => value != null && value !== "" && value !== "—");
+  return known.length ? facts(known) : '<p class="secondary">Sin evidencia detallada para esta regla.</p>';
 }
 const auditActions = { kick: "Expulsión", ban: "Ban", unban: "Retirada de ban", reset: "Reset de personaje", login: "Acceso", logout: "Salida", dissolve_group: "Disolver grupo", remove_member: "Sacar miembro" };
 const auditResults = { ok: ["Correcto", "good"], error: ["Error", "bad"], fail: ["Fallido", "bad"], locked: ["Bloqueado", "bad"], csrf: ["CSRF inválido", "bad"], pending: ["Pendiente", "warn"], queued: ["En cola", "warn"], cancelled: ["Cancelada", "warn"], unknown: ["Sin confirmar", "warn"] };
@@ -330,6 +439,125 @@ function openDetail(kind, id, opener) {
   state.selected = { kind, id };
   renderDetail();
   showDialog($("#detail"), opener);
+}
+
+function renderIncidentDetail(item, problem = "") {
+  inbox.detail = item;
+  const entity = incidentEntity(item);
+  const closed = item.state === "closed";
+  const focused = document.activeElement;
+  $("#incident-reference").textContent = "Incidencia #" + item.id;
+  put($("#incident-badges"), incidentSeverity(item.severity) + " " + badge(incidentStates[item.state] || item.state));
+  $("#incident-title").textContent = incidentRules[item.rule] || item.rule;
+  $("#incident-description").textContent = item.title;
+  const summary = [[entity.type, entity.name]];
+  if (entity.id && entity.name !== entity.id) summary.push([item.entity.kind === "player" ? "Steam64" : "ID de grupo", entity.id, true]);
+  summary.push(["Primera vez", incidentDate(item.opened_iso)], ["Última vez", incidentDate(item.updated_iso)]);
+  put($("#incident-facts"), facts(summary));
+  const profile = $("#incident-profile");
+  profile.hidden = !entity.key;
+  profile.textContent = "Abrir ficha de " + entity.type.toLowerCase();
+  notice($("#incident-profile-note"), entity.id && !entity.key ? (state.data ? "La entidad ya no figura en el directorio." : "Directorio sin actualizar.") : "");
+  put($("#incident-evidence"), incidentEvidence(item));
+  $("#incident-raw").textContent = JSON.stringify(item.evidence, null, 2);
+  $("#incident-resolution").hidden = !closed;
+  if (closed) put($("#incident-closure"), facts([
+    ["Quién la cerró", item.closed_by === "system" ? "Se resolvió sola" : item.closed_by || "Sin identificar"],
+    ["Fecha de cierre", incidentDate(item.closed_iso)], ["Nota", item.note || "Sin nota registrada"],
+  ]));
+  notice($("#incident-message"), problem || (closed ? "" : inbox.actionError));
+  $("#incident-actions").hidden = closed;
+  $("#incident-seen").hidden = item.state !== "open";
+  $("#incident-seen").disabled = !!problem;
+  $("#incident-seen").setAttribute("aria-busy", String(inbox.marking.has(item.id)));
+  $("#incident-close").disabled = !!problem || inbox.marking.has(item.id);
+  if (focused === $("#incident-seen") && item.state === "seen" && !$("#incident-close").disabled) $("#incident-close").focus();
+  if (closed && $("#incident-actions").contains(focused)) $("#incident-dismiss").focus();
+  if (closed && action?.incidentId === item.id && !sending && $("#action-dialog").open && !$("#action-submit").hidden) {
+    $("#action-dialog").opener = $("#incident-dismiss");
+    receipt(action, item.closed_by === "system" ? "La incidencia se resolvió sola mientras estaba abierto el diálogo." : "La incidencia ya se ha cerrado.", "warn");
+  }
+}
+async function syncIncidentDetail(sequence) {
+  const selected = inbox.detail;
+  if (!selected) return;
+  const row = inbox.rows.find((item) => item.id === selected.id);
+  if (row || selected.state === "closed") {
+    renderIncidentDetail(row || selected);
+    return;
+  }
+  // Puede haber pasado al historial entre dos sondeos de la bandeja.
+  try {
+    const data = await request(incidentsPath("all", selected.severity, 1000));
+    if (sequence !== viewRequests.incidents || inbox.detail !== selected) return;
+    const current = data.incidents.find((item) => item.id === selected.id);
+    renderIncidentDetail(current || selected, current ? "" : "La incidencia ya no figura entre los resultados recientes.");
+  } catch (error) {
+    if (sequence === viewRequests.incidents && inbox.detail === selected) renderIncidentDetail(selected, "Detalle sin actualizar. " + error.message);
+  }
+}
+function openIncident(row) {
+  const item = inbox.rows.find((entry) => entry.id === Number(row.dataset.incident));
+  if (!item) return;
+  inbox.actionError = "";
+  $(".incident-raw").open = false;
+  renderIncidentDetail(item);
+  showDialog($("#incident-detail"), row.querySelector("button"));
+  $("#incident-detail").scrollTop = 0;
+}
+function applyIncidentResult(item) {
+  // Una lectura iniciada antes del POST ya no representa el estado confirmado.
+  viewRequests.incidents++;
+  if (inbox.rows.some((row) => row.id === item.id)) {
+    const filter = incidentFilter();
+    const belongs = filter === "open" ? item.state !== "closed" : filter === item.state;
+    const updated = belongs ? inbox.rows.map((row) => row.id === item.id ? item : row) : inbox.rows.filter((row) => row.id !== item.id);
+    renderIncidentRows(updated);
+  }
+  if (inbox.detail?.id === item.id) renderIncidentDetail(item);
+}
+async function markIncidentSeen() {
+  const item = inbox.detail;
+  if (!item || item.state !== "open" || inbox.marking.has(item.id)) return;
+  inbox.marking.add(item.id);
+  inbox.actionError = "";
+  renderIncidentDetail(item);
+  let updated, errorMessage;
+  try {
+    const data = await request("/api/incidents/" + item.id + "/seen", {});
+    updated = data.incident;
+  } catch (error) { errorMessage = error.message; }
+  inbox.marking.delete(item.id);
+  if (updated) {
+    applyIncidentResult(updated);
+    toast("Incidencia marcada como vista.");
+  } else {
+    if (inbox.detail?.id === item.id) {
+      inbox.actionError = errorMessage;
+      renderIncidentDetail(inbox.detail);
+    }
+    toast(errorMessage, true);
+  }
+  refresh();
+}
+function closeIncident(opener) {
+  const item = inbox.detail;
+  if (!item || item.state === "closed") return;
+  openAction({
+    incidentId: item.id, title: "Cerrar incidencia", description: `#${item.id} · ${item.title}`, submit: "Confirmar cierre",
+    fields: '<label class="field">Nota de cierre<textarea name="note" required rows="3" aria-describedby="incident-note-help" placeholder="Indica cómo se resolvió"></textarea><small id="incident-note-help">Obligatoria · <span id="incident-note-count">0</span> / 500 caracteres</small></label>',
+    validate: (form, values) => {
+      const note = values.get("note").trim();
+      if (!note) return invalid(form.elements.note, "Escribe una nota de cierre.");
+      return [...note].length <= 500 || invalid(form.elements.note, "La nota admite hasta 500 caracteres.");
+    },
+    run: async (values) => {
+      const data = await request("/api/incidents/" + item.id + "/close", { note: values.get("note").trim() });
+      applyIncidentResult(data.incident);
+      if ($("#action-dialog").open) $("#action-dialog").opener = $("#incident-dismiss");
+      return { message: "Incidencia cerrada. La nota se ha guardado en el historial." };
+    },
+  }, opener);
 }
 
 const inventorySlots = {
@@ -869,7 +1097,15 @@ async function submitAction(event) {
     receipt(spec, result.message, result.tone || (result.order ? "" : "success"), result.consult);
     if (result.order) watchOrder(spec, result.order);
   } catch (error) {
-    receipt(spec, spec.verb ? inventoryEditFailure(error, spec.verb) : error.message, "error");
+    if (spec.incidentId && spec === action && $("#action-dialog").open && ![404, 409].includes(error.status)) {
+      $("#action-status").className = "notice error";
+      notice($("#action-status"), error.message);
+      form.elements.note.disabled = false;
+      $("#action-submit").disabled = false;
+      form.elements.note.focus();
+    } else {
+      receipt(spec, spec.verb ? inventoryEditFailure(error, spec.verb) : error.message, "error");
+    }
   } finally {
     sending = false;
     refresh();
@@ -1317,23 +1553,39 @@ function setupMap() {
     if (node) openDetail(node.layer === "flags" ? "group" : "player", node.dataset.id, node);
   });
 }
-const viewRequests = { audit: 0, map: 0, bans: 0 };
+const viewRequests = { audit: 0, map: 0, bans: 0, incidents: 0 };
 async function loadView(name, retryImage = false) {
   if (!Object.hasOwn(viewRequests, name)) return;
   const sequence = ++viewRequests[name];
   const panel = $("#tab-" + name);
   panel.setAttribute("aria-busy", "true");
   try {
-    const data = await request(name === "audit" ? "/api/audit?limit=200" : "/api/" + name);
+    let path = name === "audit" ? "/api/audit?limit=200" : "/api/" + name;
+    if (name === "incidents") path = incidentsPath(incidentFilter(), $("#incident-severity").value);
+    const data = await request(path);
     if (sequence !== viewRequests[name]) return;
     if (name === "audit") renderAudit(data.entries);
     if (name === "bans") renderBans(data);
     if (name === "map") updateMap(data, null, retryImage);
+    if (name === "incidents") {
+      renderIncidentRows(data.incidents);
+      renderIncidentSources(data);
+      await syncIncidentDetail(sequence);
+    }
   } catch (error) {
     if (sequence !== viewRequests[name]) return;
     if (name === "audit") put($("#audit-body"), empty(6, "No se pudo cargar la auditoría. " + error.message, true));
     if (name === "bans") renderBans(null, error);
     if (name === "map") updateMap(null, error, false);
+    if (name === "incidents") {
+      inbox.rows = [];
+      put($("#incidents-body"), empty(7, "No se pudo cargar la bandeja. " + error.message, true));
+      put($("#incidents-list-note"), "Bandeja sin actualizar");
+      $("#incidents-evaluated").textContent = "";
+      $("#incident-sources-status").textContent = "Sin actualizar";
+      put($("#incident-sources-body"), '<p class="meta">No se pudo consultar el estado de las reglas y la ingesta.</p>');
+      if (inbox.detail) renderIncidentDetail(inbox.detail, "Detalle sin actualizar. " + error.message);
+    }
   } finally {
     if (sequence === viewRequests[name]) panel.removeAttribute("aria-busy");
   }
@@ -1354,7 +1606,7 @@ async function refresh(retryImage = false) {
         state.error = "";
       } catch (error) { state.data = null; state.error = error.message; }
       notice($("#state-error"), state.error ? "No se pudo actualizar el estado del servidor. " + state.error : "");
-      renderHealth(); renderPlayers(); renderGroups(); renderDetail();
+      renderHealth(); renderIncidentCounts(); renderPlayers(); renderGroups(); renderDetail();
       await refreshInventoryOrders();
       await loadView(state.tab, retryMissingImage);
     } while (refreshAgain);
@@ -1371,7 +1623,7 @@ function switchTab(name) {
     button.setAttribute("aria-selected", String(active));
     button.tabIndex = active ? 0 : -1;
     $("#" + button.getAttribute("aria-controls")).hidden = !active;
-    if (active) document.title = button.textContent.trim() + " · SimpleGroup Panel";
+    if (active) document.title = $("#tab-" + name + " h1").textContent + " · SimpleGroup Panel";
   }
   activeTip = null;
   if (name === "map") scheduleMap();
@@ -1398,6 +1650,34 @@ function bindTabs(tabs, activate) {
 function setup() {
   $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
   bindTabs($$(".tab"), (tab) => switchTab(tab.dataset.tab));
+  const resetIncidentRows = () => {
+    inbox.rows = [];
+    put($("#incidents-body"), empty(7, "Cargando incidencias…"));
+    put($("#incidents-list-note"), "");
+  };
+  $("#open-incidents").addEventListener("click", () => {
+    const open = $("#incident-states input[value=open]");
+    open.checked = true;
+    $("#incident-severity").value = "";
+    resetIncidentRows();
+    switchTab("incidents");
+    open.focus();
+  });
+  $(".incident-filters").addEventListener("change", () => {
+    resetIncidentRows();
+    loadView("incidents");
+  });
+  $("#incidents-body").addEventListener("click", (event) => {
+    const row = event.target.closest("tr[data-incident]");
+    if (row) openIncident(row);
+  });
+  $("#incident-seen").addEventListener("click", markIncidentSeen);
+  $("#incident-close").addEventListener("click", (event) => closeIncident(event.currentTarget));
+  $("#incident-profile").addEventListener("click", (event) => {
+    if (!inbox.detail) return;
+    const entity = incidentEntity(inbox.detail);
+    if (entity.key) openDetail(inbox.detail.entity.kind, entity.key, event.currentTarget);
+  });
   bindTabs($$("#player-tabs [role=tab]"), switchPlayerTab);
   $("#inventory-load").addEventListener("click", consultInventory);
   $("#inventory-add").addEventListener("click", (event) => addInventoryItem(event.currentTarget));
@@ -1438,7 +1718,7 @@ function setup() {
     $$("[data-close]", dialog).forEach((b) => b.addEventListener("click", () => dialog.close()));
     dialog.addEventListener("keydown", (event) => {
       if (event.key !== "Tab") return;
-      const controls = $$("button:enabled, input:enabled, textarea:enabled", dialog).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
+      const controls = $$("button:enabled, input:enabled, textarea:enabled, select:enabled, summary", dialog).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
       const first = controls[0], last = controls.at(-1);
       const boundary = event.shiftKey ? first : last;
       if (boundary && document.activeElement === boundary) {
@@ -1449,17 +1729,27 @@ function setup() {
     dialog.addEventListener("close", () => {
       if (dialog.open) return; // Un cierre anterior puede llegar después de reabrir la ficha.
       if (dialog === $("#detail")) state.selected = null;
+      if (dialog === $("#incident-detail")) inbox.detail = null;
       if (dialog === $("#action-dialog")) action = null;
       recoverFocus(dialog.opener);
       if (document.activeElement === document.body) {
         const parent = $("dialog[open]");
-        (parent?.querySelector("[data-close]") || $("#nav-" + state.tab)).focus({ preventScroll: true });
+        const filter = dialog === $("#incident-detail") && $("#incident-states input:checked");
+        (parent?.querySelector("[data-close]") || filter || $("#nav-" + state.tab)).focus({ preventScroll: true });
       }
     });
   }
   const form = $("#action-form");
   form.addEventListener("submit", submitAction);
-  form.addEventListener("input", (event) => event.target.setCustomValidity(""));
+  form.addEventListener("input", (event) => {
+    const field = event.target;
+    field.setCustomValidity("");
+    if (action?.incidentId && field.name === "note") {
+      const length = [...field.value.trim()].length;
+      $("#incident-note-count").textContent = number.format(length);
+      if (length > 500) field.setCustomValidity("La nota admite hasta 500 caracteres.");
+    }
+  });
   form.addEventListener("change", (event) => {
     if (event.target.name !== "duration") return;
     const custom = event.target.value === "custom";

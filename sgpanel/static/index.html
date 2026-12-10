@@ -20,6 +20,7 @@
     <button id="nav-groups" class="tab" data-tab="groups" role="tab" aria-selected="false" aria-controls="tab-groups" tabindex="-1"><span data-icon="layers"></span>Grupos</button>
     <button id="nav-map" class="tab" data-tab="map" role="tab" aria-selected="false" aria-controls="tab-map" tabindex="-1"><span data-icon="map"></span>Mapa</button>
     <span class="nav-label" aria-hidden="true">Administración</span>
+    <button id="nav-incidents" class="tab" data-tab="incidents" role="tab" aria-selected="false" aria-controls="tab-incidents" tabindex="-1"><span data-icon="alert"></span>Incidencias <span id="nav-incidents-count" class="count">—</span></button>
     <button id="nav-bans" class="tab" data-tab="bans" role="tab" aria-selected="false" aria-controls="tab-bans" tabindex="-1"><span data-icon="ban"></span>Bans</button>
     <button id="nav-audit" class="tab" data-tab="audit" role="tab" aria-selected="false" aria-controls="tab-audit" tabindex="-1"><span data-icon="log"></span>Auditoría</button>
   </nav>
@@ -31,7 +32,7 @@
 <div class="shell">
   <header class="topbar">
     <div class="server-label"><span data-icon="server"></span><strong>Servidor DayZ</strong><span id="rcon-status" class="badge">Consultando RCon…</span></div>
-    <div class="top-actions"><span id="clock" class="clock" title="Hora del servidor">—</span><button id="refresh" class="button"><span data-icon="refresh"></span>Actualizar</button></div>
+    <div class="top-actions"><button id="open-incidents" class="button" aria-controls="tab-incidents" aria-label="Abrir incidencias"><span data-icon="alert"></span><span id="header-incidents-count">— abiertas</span><span id="header-critical" class="badge bad" hidden></span></button><span id="clock" class="clock" title="Hora del servidor">—</span><button id="refresh" class="button"><span data-icon="refresh"></span>Actualizar</button></div>
   </header>
   <main id="workspace" tabindex="-1">
     <div id="state-error" class="notice error" role="status" hidden></div>
@@ -104,6 +105,29 @@
       </div>
     </section>
 
+    <section id="tab-incidents" class="view" role="tabpanel" aria-labelledby="nav-incidents" hidden>
+      <div class="view-title"><h1>Incidencias</h1><span id="incidents-evaluated" class="meta"></span></div>
+      <article class="card">
+        <div class="card-bar incident-filters">
+          <fieldset id="incident-states"><legend class="sr-only">Estado de las incidencias</legend>
+            <label><input class="sr-only" type="radio" name="incident-state" value="open" checked><span>Abiertas</span></label>
+            <label><input class="sr-only" type="radio" name="incident-state" value="seen"><span>Vistas</span></label>
+            <label><input class="sr-only" type="radio" name="incident-state" value="closed"><span>Historial</span></label>
+          </fieldset>
+          <label class="incident-severity">Severidad <select id="incident-severity"><option value="">Todas</option><option value="critical">Crítica</option><option value="warning">Aviso</option></select></label>
+        </div>
+        <div class="table-wrap"><table class="incident-table" aria-label="Bandeja de incidencias" aria-describedby="incidents-list-note">
+          <thead><tr><th>Severidad</th><th>Regla / Título</th><th>Entidad</th><th>Primera vez</th><th>Última vez</th><th class="num">Recuento</th><th>Estado</th></tr></thead>
+          <tbody id="incidents-body"><tr><td class="empty" colspan="7">Cargando incidencias…</td></tr></tbody>
+        </table></div>
+        <p id="incidents-list-note" class="card-note" role="status"></p>
+      </article>
+      <details id="incident-sources" class="card incident-sources">
+        <summary><span data-icon="sliders"></span><strong>Reglas e ingesta</strong><span id="incident-sources-status" class="meta"></span><span class="disclosure-icon" data-icon="chevron"></span></summary>
+        <div id="incident-sources-body" class="incident-sources-body"></div>
+      </details>
+    </section>
+
     <section id="tab-bans" class="view" role="tabpanel" aria-labelledby="nav-bans" hidden>
       <div class="view-title"><h1>Bans</h1></div>
       <p id="bans-status" class="notice error" role="status" hidden></p>
@@ -130,6 +154,22 @@
 </div>
 
 <dialog id="health-dialog" class="modal" aria-labelledby="health-title"><div class="dialog-bar"><h2 id="health-title">Salud del servidor</h2><button class="icon-button" data-close aria-label="Cerrar salud"><span data-icon="close"></span></button></div><div id="health" class="dialog-pad">Cargando estado…</div></dialog>
+
+<dialog id="incident-detail" class="drawer" aria-labelledby="incident-title">
+  <div class="dialog-bar"><span id="incident-reference" class="meta"></span><button id="incident-dismiss" class="icon-button" data-close aria-label="Cerrar detalle de incidencia"><span data-icon="close"></span></button></div>
+  <div class="dialog-pad">
+    <div id="incident-badges" aria-live="polite" aria-atomic="true"></div>
+    <h2 id="incident-title"></h2><p id="incident-description" class="muted"></p>
+    <div id="incident-facts"></div>
+    <button id="incident-profile" class="button small" aria-haspopup="dialog" hidden></button>
+    <p id="incident-profile-note" class="secondary" hidden></p>
+    <h3>Evidencia</h3><div id="incident-evidence"></div>
+    <details class="incident-raw"><summary>Ver datos</summary><pre id="incident-raw"></pre></details>
+    <section id="incident-resolution" hidden><h3>Cierre</h3><div id="incident-closure"></div></section>
+    <p id="incident-message" class="notice" role="status" hidden></p>
+  </div>
+  <div id="incident-actions" class="dialog-foot"><button id="incident-seen" class="button">Marcar como vista</button><button id="incident-close" class="button accent" aria-haspopup="dialog">Cerrar incidencia</button></div>
+</dialog>
 
 <dialog id="detail" class="drawer" aria-labelledby="detail-title">
   <div class="dialog-bar"><span id="detail-kind" class="meta"></span><button id="detail-close" class="icon-button" data-close aria-label="Cerrar ficha"><span data-icon="close"></span></button></div>
