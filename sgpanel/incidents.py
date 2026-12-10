@@ -121,6 +121,8 @@ def incident_json(row: dict[str, Any]) -> dict[str, Any]:
     opened = row.get("opened_at")
     updated = row.get("updated_at")
     closed = row.get("closed_at")
+    first_event = row.get("first_event_at")
+    last_event = row.get("last_event_at")
     return {
         "id": int(row["id"]),
         "rule": row["rule"],
@@ -137,6 +139,10 @@ def incident_json(row: dict[str, Any]) -> dict[str, Any]:
         "closed_iso": iso(closed),
         "closed_by": row.get("closed_by") or "",
         "note": row.get("note") or "",
+        "first_event_at": first_event,
+        "first_event_iso": iso(first_event),
+        "last_event_at": last_event,
+        "last_event_iso": iso(last_event),
     }
 
 
@@ -271,11 +277,16 @@ class Engine:
         evidence: dict[str, Any],
         now: float,
         reopen: bool = True,
+        first_event_at: float | None = None,
+        last_event_at: float | None = None,
     ) -> bool:
         """Abre si no había incidencia activa; si la había, actualiza. True = abierta.
 
         `reopen=False`: si esa (regla, entidad) ya se cerró a mano, no se vuelve a
         abrir (las reglas de evento no deben resucitar lo que un admin cerró).
+
+        `first_event_at`/`last_event_at` son la hora del evento (reglas de evento)
+        o de la detección (reglas de estado); si no se pasan, quedan sin tocar.
         """
         active = audit.find_active_incident(self.cfg.db_path, rule, key)
         if active is None:
@@ -290,10 +301,18 @@ class Engine:
                 title=title,
                 evidence=evidence,
                 at=now,
+                first_event_at=first_event_at,
+                last_event_at=last_event_at,
             )
             return True
         audit.touch_incident(
-            self.cfg.db_path, int(active["id"]), title=title, evidence=evidence, at=now
+            self.cfg.db_path,
+            int(active["id"]),
+            title=title,
+            evidence=evidence,
+            at=now,
+            first_event_at=first_event_at,
+            last_event_at=last_event_at,
         )
         return False
 
@@ -383,6 +402,9 @@ class Engine:
                 title=title,
                 evidence=evidence,
                 now=now,
+                # Regla de estado: primera y última detección.
+                first_event_at=now,
+                last_event_at=now,
             )
             return (1 if opened else 0, 0)
         return (0, self._close_active(RULE_MOD_READ_ONLY, now))
@@ -406,12 +428,17 @@ class Engine:
             self.cfg.db_path, RULE_SAVE_FAILED, entity_key("mod", "mod")
         )
         count = len(rows)
+        # Por `at`, no por orden de llegada: los eventos pueden ingerirse tarde y
+        # fuera de orden.
+        stamps = [float(row["at"]) for row in rows]
+        first_at = min(stamps)
+        last_at = max(stamps)
         if active is None:
             evidence = {
-                "first_at": rows[0]["at"],
-                "first_iso": iso(rows[0]["at"]),
-                "last_at": last["at"],
-                "last_iso": iso(last["at"]),
+                "first_at": first_at,
+                "first_iso": iso(first_at),
+                "last_at": last_at,
+                "last_iso": iso(last_at),
                 "count": count,
                 "detail": last_detail,
             }
@@ -424,13 +451,18 @@ class Engine:
                 title="Fallo al guardar los grupos",
                 evidence=evidence,
                 at=now,
+                first_event_at=first_at,
+                last_event_at=last_at,
             )
             opened = 1
         else:
             evidence = dict(active.get("evidence") or {})
             evidence["count"] = int(evidence.get("count") or 0) + count
-            evidence["last_at"] = last["at"]
-            evidence["last_iso"] = iso(last["at"])
+            # La evidencia también se queda con el mínimo y el máximo.
+            evidence["first_at"] = min(float(evidence.get("first_at") or first_at), first_at)
+            evidence["first_iso"] = iso(evidence["first_at"])
+            evidence["last_at"] = max(float(evidence.get("last_at") or last_at), last_at)
+            evidence["last_iso"] = iso(evidence["last_at"])
             evidence["last_detail"] = last_detail
             audit.touch_incident(
                 self.cfg.db_path,
@@ -438,6 +470,8 @@ class Engine:
                 title=f"Fallo al guardar los grupos ({evidence['count']} eventos)",
                 evidence=evidence,
                 at=now,
+                first_event_at=first_at,
+                last_event_at=last_at,
             )
             opened = 0
         audit.set_state(self.cfg.db_path, SAVE_FAILED_BOOKMARK, str(int(last["id"])))
@@ -461,8 +495,11 @@ class Engine:
                 uid = row.get("uid") or ""
                 if not uid:
                     continue
-                entry = totals.setdefault(uid, {"total": 0, "last_at": row["at"]})
+                entry = totals.setdefault(
+                    uid, {"total": 0, "first_at": row["at"], "last_at": row["at"]}
+                )
                 entry["total"] += _count_of(_payload(row))
+                entry["first_at"] = min(float(entry["first_at"]), float(row["at"]))
                 entry["last_at"] = max(float(entry["last_at"]), float(row["at"]))
             day_iso = dt.datetime.fromtimestamp(day_start, dt.timezone.utc).strftime("%Y-%m-%d")
             for uid, entry in totals.items():
@@ -479,6 +516,8 @@ class Engine:
                     "total": int(entry["total"]),
                     "threshold": threshold,
                     "builds": int(entry["total"]),
+                    "first_at": entry["first_at"],
+                    "first_iso": iso(entry["first_at"]),
                     "last_at": entry["last_at"],
                     "last_iso": iso(entry["last_at"]),
                 }
@@ -490,6 +529,8 @@ class Engine:
                     evidence=evidence,
                     now=now,
                     reopen=False,
+                    first_event_at=entry["first_at"],
+                    last_event_at=entry["last_at"],
                 ):
                     opened += 1
         return (opened, 0)
@@ -562,6 +603,9 @@ class Engine:
                 title=title,
                 evidence=evidence,
                 now=now,
+                # Regla de estado: primera y última detección.
+                first_event_at=now,
+                last_event_at=now,
             ):
                 opened += 1
         return (opened, self._close_outside(RULE_FLAG_EXPIRING, keep, now))
