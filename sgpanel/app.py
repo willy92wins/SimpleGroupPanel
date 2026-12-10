@@ -13,21 +13,36 @@ import contextlib
 import datetime as dt
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
+from starlette.datastructures import Headers
 
-from . import audit, identity, incidents, inventory, routes, tls
+from . import (
+    audit,
+    identity,
+    identitymap,
+    incidents,
+    inventory,
+    netguard,
+    routes,
+    sessions,
+    steam_openid,
+    tls,
+    users,
+)
 from .auth import AuthService, new_csrf_token
 from .config import Config
 from .deps import CSRF_COOKIE, POLICY_DEPENDENCIES, AuthRequired
 from .rcon import RconClient, RconError
 from .sources import adm as adm_source
+from .sources import admstore
 from .sources import events as events_source
 from .sources import groups as groups_source
 from .sources import adminqueue, modconfig, playersdb, vehicles
+
 
 # Única lista blanca: login (sin sesión posible) y su CSS. Todo lo demás exige sesión.
 WHITELIST: set[tuple[str, str]] = {
@@ -42,6 +57,17 @@ WHITELIST_PREFIXES: tuple[str, ...] = ("/static/login",)
 
 RCON_TTL_OK = 10.0
 RCON_TTL_ERROR = 5.0
+
+#: Clave de `kv` con el último día (UTC, entero) en que se purgó la auditoría (§6).
+PURGE_STATE_KEY = "audit_purge_day"
+
+#: Rutas con su propio límite de peticiones (§11): `POST /login`, `/auth/steam*`, `/auth/emergency`.
+LOGIN_PATHS: tuple[str, ...] = ("/login", "/auth/emergency")
+LOGIN_PREFIXES: tuple[str, ...] = ("/auth/steam",)
+
+
+def _is_login_path(path: str) -> bool:
+    return path in LOGIN_PATHS or path.startswith(LOGIN_PREFIXES)
 
 
 def _iso(value: dt.datetime | None) -> str | None:
@@ -76,6 +102,109 @@ def unprotected_routes(app: FastAPI) -> list[tuple[str, str]]:
             if not is_route_protected(route):
                 found.append((method, route.path))
     return found
+
+
+async def _reject(send, scope, receive, status: int, detail: str) -> None:
+    """Respuesta mínima del middleware de red (no pasa por los routers)."""
+    response = JSONResponse({"detail": detail}, status_code=status)
+    await response(scope, receive, send)
+
+
+async def _read_body(receive, limit: int) -> tuple[bytes, bool]:
+    """Lee el cuerpo por trozos y corta en cuanto pasa de `limit` (SPEC-V3 §11).
+
+    Devuelve `(cuerpo, pasado_de_tamaño)`. Se lee en streaming: un cuerpo de 1 GB no se carga
+    para responder 413, se abandona en el trozo que cruza el límite.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            break  # desconexión del cliente: se sirve lo que haya llegado
+        chunk = message.get("body", b"") or b""
+        total += len(chunk)
+        if total > limit:
+            return b"", True
+        chunks.append(chunk)
+        if not message.get("more_body", False):
+            break
+    return b"".join(chunks), False
+
+
+class NetGate:
+    """Middleware de red de SPEC-V3 §11 y §13: IP real, límites por IP y tamaño del cuerpo.
+
+    ASGI puro (no `BaseHTTPMiddleware`): así controla el `receive` y puede cortar un cuerpo
+    grande sin leerlo entero. Es el middleware **más externo** (se añade el último), de modo que
+    el límite y el 429 se aplican antes de tocar la base de datos o los ficheros del mod.
+
+    - IP: `netguard.client_ip(peer, X-Forwarded-For, trusted_proxies)`; queda en
+      `request.state.client_ip` para que `deps.client_ip` la use.
+    - Límite por IP (`ratelimit.per_ip_per_minute`) y otro para `/login`, `/auth/steam*` y
+      `/auth/emergency` (`ratelimit.login_per_ip_per_minute`) → 429 `{"detail": ...}`.
+      El límite por Steam64 (§11) lo aplica `deps._steam_principal`, que es donde ya se conoce
+      el Steam64 autenticado; aquí no se validaría la cookie dos veces por petición.
+    - Cuerpo mayor que `netguard.MAX_BODY_BYTES` → 413.
+
+    En modo `password` (compatibilidad V2) solo se resuelve la IP y se aplica el tope de cuerpo:
+    la V2 no tenía límite de peticiones y su comportamiento no cambia.
+    """
+
+    def __init__(
+        self,
+        app,
+        cfg: Config,
+        clock: Callable[[], float],
+        limiter_ip: netguard.RateLimiter,
+        limiter_login: netguard.RateLimiter,
+    ) -> None:
+        self.app = app
+        self.cfg = cfg
+        self.clock = clock
+        self.limiter_ip = limiter_ip
+        self.limiter_login = limiter_login
+        self.enforce_rate = cfg.auth_mode == "steam"
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        peer = (scope.get("client") or ("", 0))[0]
+        ip = netguard.client_ip(peer, headers.get("x-forwarded-for"), self.cfg.server.trusted_proxies)
+        scope.setdefault("state", {})["client_ip"] = ip
+
+        if self.enforce_rate:
+            stamp = self.clock()
+            if not self.limiter_ip.allow(ip, stamp):
+                await _reject(send, scope, receive, 429, "demasiadas peticiones")
+                return
+            if _is_login_path(scope.get("path", "")) and not self.limiter_login.allow(ip, stamp):
+                await _reject(send, scope, receive, 429, "demasiadas peticiones")
+                return
+
+        declared = headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > netguard.MAX_BODY_BYTES:
+            await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
+            return
+
+        body, too_big = await _read_body(receive, netguard.MAX_BODY_BYTES)
+        if too_big:
+            await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
+            return
+
+        delivered = False
+
+        async def replay():
+            nonlocal delivered
+            if delivered:
+                return {"type": "http.disconnect"}
+            delivered = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
 
 
 class Panel:
@@ -135,6 +264,36 @@ class Panel:
     def evaluate_incidents(self, now: float | None = None) -> dict[str, Any]:
         """Un ciclo de ingesta + reglas (lo llama el lifespan y los tests)."""
         return self.incidents.evaluate(now)
+
+    # -- mantenimiento de V3 (§5 y §6) -------------------------------------
+    def sweep_sessions(self, now: float) -> list[tuple[str, str, float]]:
+        """Barrido de sesiones vencidas. En modo `password` no hay tabla de V3: no hace nada."""
+        cfg = self.cfg
+        if cfg.auth_mode != "steam":
+            return []
+        return sessions.sweep(
+            cfg.db_path,
+            float(now),
+            float(cfg.auth.idle_minutes) * 60.0,
+            float(cfg.auth.absolute_hours) * 3600.0,
+            audit.writer,
+        )
+
+    def maintenance(self, now: float) -> dict[str, Any]:
+        """Un ciclo del barrido: sesiones vencidas y purga diaria de la auditoría (§5 y §6).
+
+        La purga se hace una vez por día UTC; el día queda en `kv` para que un reinicio no la
+        repita. `now` es inyectable (lifespan, tests) y nunca se usa `time.time()` aquí.
+        """
+        cfg = self.cfg
+        closed = self.sweep_sessions(now)
+        purged = 0
+        if cfg.auth_mode == "steam":
+            day = str(int(float(now) // 86400.0))
+            if audit.get_state(cfg.db_path, PURGE_STATE_KEY, "") != day:
+                purged = audit.purge_older_than(cfg.db_path, cfg.audit.retention_days, float(now))
+                audit.set_state(cfg.db_path, PURGE_STATE_KEY, day)
+        return {"closed": closed, "purged": purged}
 
     # -- estado -----------------------------------------------------------
     def build_state(self) -> dict[str, Any]:
@@ -366,8 +525,11 @@ def create_app(
     *,
     queued_poll_interval: float | None = inventory.POLL_QUEUED_INTERVAL_SECONDS,
     incidents_interval: float | None = None,
+    clock: Callable[[], float] | None = None,
+    sweep_interval: float | None = 30.0,
 ) -> FastAPI:
     panel = Panel(cfg)
+    clock = clock if clock is not None else time.time
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -378,10 +540,18 @@ def create_app(
         `incidents_interval` es el intervalo del motor de reglas; None usa
         `[incidents] interval_seconds` y <= 0 desactiva el sondeo (y la
         evaluación del arranque, que así queda en manos del test).
+
+        En modo `steam` (SPEC-V3 §1 del encargo, §5 y §6) se crean las tablas de V3
+        (`users`, `user_sessions`, `openid_nonces`, `uid_map`, `adm_events`) y corre el
+        mantenimiento: un barrido al arrancar y cada `sweep_interval` segundos (30 por
+        defecto), que cierra las sesiones vencidas y purga la auditoría una vez al día.
+        En modo `password` no se toca nada de esto (V2 exacto).
         """
+        tasks: list[asyncio.Task[None]] = []
         queued_task: asyncio.Task[None] | None = None
         if queued_poll_interval is not None and queued_poll_interval > 0:
             queued_task = asyncio.create_task(inventory.queued_poller(cfg, queued_poll_interval))
+            tasks.append(queued_task)
         interval = cfg.incidents.interval_seconds if incidents_interval is None else incidents_interval
         incidents_task: asyncio.Task[None] | None = None
         if interval is not None and interval > 0:
@@ -390,12 +560,35 @@ def create_app(
             except Exception:  # noqa: BLE001 - una BD rota no impide servir el panel
                 pass
             incidents_task = asyncio.create_task(incidents.evaluate_poller(panel.incidents, interval))
+            tasks.append(incidents_task)
+
+        sweeper: asyncio.Task[None] | None = None
+        if cfg.auth_mode == "steam":
+            users.init(cfg.db_path)
+            sessions.init(cfg.db_path)
+            steam_openid.nonce_store_init(cfg.db_path)
+            identitymap.init(cfg.db_path)
+            admstore.init(cfg.db_path)
+            try:
+                await asyncio.to_thread(panel.maintenance, clock())
+            except Exception:  # noqa: BLE001 - el mantenimiento no impide servir el panel
+                pass
+            if sweep_interval is not None and sweep_interval > 0:
+
+                async def _maintenance_loop() -> None:
+                    while True:
+                        await asyncio.sleep(sweep_interval)
+                        try:
+                            await asyncio.to_thread(panel.maintenance, clock())
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                sweeper = asyncio.create_task(_maintenance_loop())
+                tasks.append(sweeper)
         try:
             yield
         finally:
-            for task in (queued_task, incidents_task):
-                if task is None:
-                    continue
+            for task in tasks:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
@@ -410,6 +603,11 @@ def create_app(
     # Estado que leen los routers a través de `sgpanel/deps.py`.
     app.state.panel = panel
     app.state.config = cfg
+    # Reloj del proceso (inyectable en tests) y límites en memoria de §11.
+    app.state.clock = clock
+    app.state.ratelimit_ip = netguard.RateLimiter(cfg.ratelimit.per_ip_per_minute)
+    app.state.ratelimit_login = netguard.RateLimiter(cfg.ratelimit.login_per_ip_per_minute)
+    app.state.ratelimit_steam64 = netguard.RateLimiter(cfg.ratelimit.per_ip_per_minute)
 
     @app.exception_handler(AuthRequired)
     async def _auth_required_handler(_request: Request, _exc: AuthRequired):
@@ -451,5 +649,15 @@ def create_app(
     bad = unprotected_routes(app)
     if bad:  # fail-closed en el propio arranque del objeto app
         raise RuntimeError(f"rutas sin auth fuera de la lista blanca: {bad}")
+
+    # Middleware de red de §11, añadido el último = el más externo: el límite y el tope de
+    # cuerpo se aplican antes de que `security_headers` o los routers toquen nada.
+    app.add_middleware(
+        NetGate,
+        cfg=cfg,
+        clock=clock,
+        limiter_ip=app.state.ratelimit_ip,
+        limiter_login=app.state.ratelimit_login,
+    )
 
     return app
