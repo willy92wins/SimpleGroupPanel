@@ -50,6 +50,9 @@ SOURCE_DISCONNECT = "disconnect"
 # §1.5 y §2: `type` es una clase de `CfgVehicles`/`CfgMagazines`.
 TYPE_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 
+# Detalle del panel cuando la edición se aplicó y el mod no mandó foto nueva.
+APPLIED_WITHOUT_PHOTO_DETAIL = "edición aplicada; el mod no devolvió la foto nueva"
+
 # Códigos de §1.4 que son respuesta válida del mod (no error del panel).
 BUSINESS_RESULTS = (
     "not_online",
@@ -425,6 +428,24 @@ def _body(
     return body
 
 
+def _flags(
+    body: dict[str, Any],
+    *,
+    applied: bool,
+    has_photo: bool,
+) -> dict[str, Any]:
+    """Añade a la respuesta de una edición los dos campos que lee la interfaz.
+
+    - `applied`: el mod dio la edición por aplicada (`m_Result = ok`). Con
+      `has_photo` falso dice exactamente «se aplicó, pero no hay foto nueva»
+      (mod V2b cuando la foto pasa de 256 KB, ver `complete_edit`).
+    - `has_photo`: llegó la foto «de después» y es válida (`data` no es null).
+    """
+    body["applied"] = applied
+    body["has_photo"] = has_photo
+    return body
+
+
 def _taken_at(data: Any, received: float) -> Any:
     """Fecha de la foto: la que dé el mod, o el momento de recibirla."""
     if isinstance(data, dict):
@@ -512,9 +533,17 @@ def complete_edit(
 ) -> tuple[int, dict[str, Any]]:
     """Cierra una edición (§2) y construye `(http_status, cuerpo)`.
 
-    - `ok`: 200 con la foto nueva validada (y la guarda como «de después»).
+    - `ok` con `m_Data`: 200 con la foto nueva validada (y la guarda como «de después»).
+    - `ok` sin `m_Data`: 200, edición aplicada sin foto nueva (mod V2b cuando la
+      foto pasa de 256 KB: `m_Detail` acaba en «; snapshot too large»). Se
+      registra `ok` con `object_count` NULL y sin foto «de después»; la
+      respuesta lo dice con `applied: true` + `has_photo: false`.
+    - `ok` con `m_Data` inválido: 502 `bad_data` (el mod sí dio la edición por
+      aplicada: `applied: true`, `has_photo: false`).
     - `queued`: 202, orden no final; la fila de auditoría sigue abierta.
     - código de §1.4 (`not_found`, `bad_class`, ...): 200 con ese `result`.
+
+    Todas las respuestas llevan `applied` y `has_photo` (ver `_flags`).
     """
     received = time.time()
     status = str((row or {}).get("status") or "unknown")
@@ -523,8 +552,10 @@ def complete_edit(
         result = str((row or {}).get("result") or status)
         detail = str((row or {}).get("detail") or "sin resultado del mod")
         audit.finish_inventory_op(cfg.db_path, order_id, result, None, detail, at=received)
-        return 200, _body(
-            ok=False, status=status, result=result, detail=detail, order_id=order_id
+        return 200, _flags(
+            _body(ok=False, status=status, result=result, detail=detail, order_id=order_id),
+            applied=False,
+            has_photo=False,
         )
 
     code = str(doc.get("m_Result") or "failed")
@@ -543,7 +574,29 @@ def complete_edit(
         )
         body["id"] = order_id
         body["pending"] = True
-        return 202, body
+        return 202, _flags(body, applied=False, has_photo=False)
+
+    if code == "ok" and data is None:
+        # §1.1 + V2b: el mod aplicó la edición pero la foto nueva no cabía en el
+        # outbox (256 KB) y responde `ok` SIN `m_Data`, con `m_Detail`
+        # terminado en «; snapshot too large». La edición SÍ se aplicó: se
+        # registra `ok` sin foto «de después» (la última foto no se toca) y la
+        # respuesta lo dice con `applied: true` + `has_photo: false`.
+        detail = detail or APPLIED_WITHOUT_PHOTO_DETAIL
+        audit.finish_inventory_op(
+            cfg.db_path, order_id, "ok", None, detail, at=received
+        )
+        return 200, _flags(
+            _body(
+                ok=True,
+                status="ok",
+                result="ok",
+                detail=detail,
+                order_id=order_id,
+            ),
+            applied=True,
+            has_photo=False,
+        )
 
     if code == "ok":
         try:
@@ -552,8 +605,17 @@ def complete_edit(
             audit.finish_inventory_op(
                 cfg.db_path, order_id, "bad_data", None, str(exc), at=received
             )
-            return 502, _body(
-                ok=False, status=status, result="bad_data", detail=str(exc), order_id=order_id
+            return 502, _flags(
+                _body(
+                    ok=False,
+                    status=status,
+                    result="bad_data",
+                    detail=str(exc),
+                    order_id=order_id,
+                ),
+                # El mod dio la edición por aplicada; lo que no llegó es la foto.
+                applied=True,
+                has_photo=False,
             )
 
         source = _source_of(data)
@@ -562,24 +624,32 @@ def complete_edit(
         steam64 = str((row or {}).get("player_uid") or _snapshot_steam(data))
         audit.save_inventory_photo(cfg.db_path, steam64, data, source=source, at=received)
         audit.finish_inventory_op(cfg.db_path, order_id, "ok", count, detail, at=received)
-        return 200, _body(
-            ok=True,
-            status="ok",
-            result="ok",
-            data=data,
-            source=source,
-            taken_at=taken_at,
-            detail=detail,
-            order_id=order_id,
+        return 200, _flags(
+            _body(
+                ok=True,
+                status="ok",
+                result="ok",
+                data=data,
+                source=source,
+                taken_at=taken_at,
+                detail=detail,
+                order_id=order_id,
+            ),
+            applied=True,
+            has_photo=True,
         )
 
     audit.finish_inventory_op(cfg.db_path, order_id, code, None, detail, at=received)
-    return 200, _body(
-        ok=code in BUSINESS_RESULTS,
-        status=status,
-        result=code,
-        detail=detail,
-        order_id=order_id,
+    return 200, _flags(
+        _body(
+            ok=code in BUSINESS_RESULTS,
+            status=status,
+            result=code,
+            detail=detail,
+            order_id=order_id,
+        ),
+        applied=False,
+        has_photo=False,
     )
 
 
