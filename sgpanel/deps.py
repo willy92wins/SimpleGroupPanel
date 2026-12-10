@@ -16,10 +16,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
+from dataclasses import dataclass
+from typing import Callable
+
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import actions
+from . import actions, perms
+from .auditmodel import Actor
 from .auth import csrf_matches
 from .config import Config
 
@@ -72,6 +76,102 @@ def require_csrf(request: Request, supplied: str | None = None) -> None:
 def actor(request: Request, session: Any) -> str:
     """Actor de auditoría V2: `ip=... session=...` (mismo texto que antes)."""
     return f"ip={client_ip(request)} session={session.session_id}"
+
+
+# -- autorización V3 (SPEC-V3 §7) [contrato fijo de la oleada 2] ---------
+#
+# Toda ruta no pública depende de `current_principal`, `require_perm(<permiso>)` o
+# `require_owner`. `is_route_protected` (app.py) reconoce esos tres nombres y el
+# `require_session` de la V2. En modo `password` el principal es el de la V2: una
+# sesión con todos los permisos (comportamiento exacto de V2). En modo `steam` lo
+# resuelve `_steam_principal` (carril x01).
+
+
+@dataclass(frozen=True)
+class Principal:
+    """Quién hace la petición. `steam64` vacío en modo password y en emergencia."""
+
+    steam64: str
+    session_id: str
+    kind: str  # password | steam | emergency
+    owner: bool
+    perms: frozenset[str]  # efectivos (perms.effective)
+    ip: str
+    name: str = ""
+
+    def has(self, perm: str) -> bool:
+        return self.owner or perm in self.perms
+
+    def actor(self) -> Actor:
+        label = "emergency" if self.kind == "emergency" else ("password" if self.kind == "password" else "")
+        return Actor(steam64=self.steam64, session_id=self.session_id, ip=self.ip, label=label)
+
+
+def auth_mode(request: Request) -> str:
+    auth = getattr(get_config(request), "auth", None)
+    return getattr(auth, "mode", "password") or "password"
+
+
+async def _steam_principal(request: Request) -> Principal | None:
+    """Modo steam: valida la cookie contra `user_sessions` (carril x01). None = sin sesión."""
+    raise HTTPException(503, "modo steam todavía no cableado")
+
+
+async def current_principal(request: Request) -> Principal:
+    """Política `self`: cualquier sesión válida. 401 en /api/, `AuthRequired` en HTML."""
+    cached = getattr(request.state, "principal", None)
+    if isinstance(cached, Principal):
+        return cached
+    if auth_mode(request) == "steam":
+        principal = await _steam_principal(request)
+        if principal is None:
+            if request.url.path.startswith("/api/"):
+                raise HTTPException(401, "sesión requerida")
+            raise AuthRequired()
+    else:
+        session = await require_session(request)
+        principal = Principal(
+            steam64="",
+            session_id=session.session_id,
+            kind="password",
+            owner=True,
+            perms=frozenset(perms.PERMISSIONS),
+            ip=client_ip(request),
+        )
+    request.state.principal = principal
+    return principal
+
+
+def forbidden(perm: str) -> HTTPException:
+    return HTTPException(403, f"permiso requerido: {perm}")
+
+
+def require_perm(perm: str) -> Callable[[Request], Any]:
+    """Dependencia de la política `perm:<permiso>`. Devuelve el `Principal`."""
+    if perm not in perms.PERMISSIONS:
+        raise ValueError(f"permiso desconocido: {perm}")
+
+    async def require_perm_dep(request: Request) -> Principal:
+        principal = await current_principal(request)
+        if not principal.has(perm):
+            raise forbidden(perm)
+        return principal
+
+    require_perm_dep.__name__ = "require_perm"
+    require_perm_dep.perm = perm  # type: ignore[attr-defined]
+    return require_perm_dep
+
+
+async def require_owner(request: Request) -> Principal:
+    principal = await current_principal(request)
+    if not principal.owner:
+        raise HTTPException(403, "solo el dueño")
+    return principal
+
+
+POLICY_DEPENDENCIES: frozenset[str] = frozenset(
+    {"require_session", "current_principal", "require_perm", "require_owner"}
+)
 
 
 # -- helpers de petición/respuesta ---------------------------------------

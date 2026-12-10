@@ -22,7 +22,7 @@ from fastapi.routing import APIRoute
 from . import audit, identity, incidents, inventory, routes, tls
 from .auth import AuthService, new_csrf_token
 from .config import Config
-from .deps import CSRF_COOKIE, AuthRequired
+from .deps import CSRF_COOKIE, POLICY_DEPENDENCIES, AuthRequired
 from .rcon import RconClient, RconError
 from .sources import adm as adm_source
 from .sources import events as events_source
@@ -54,7 +54,7 @@ def _dependency_names(route: APIRoute) -> set[str]:
 
 
 def is_route_protected(route: APIRoute) -> bool:
-    return "require_session" in _dependency_names(route)
+    return bool(_dependency_names(route) & POLICY_DEPENDENCIES)
 
 
 def unprotected_routes(app: FastAPI) -> list[tuple[str, str]]:
