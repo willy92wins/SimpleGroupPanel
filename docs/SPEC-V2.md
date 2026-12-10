@@ -201,7 +201,14 @@ Activación con `m_EventsEnabled` (por defecto false), misma migración de confi
 |---|---|---|
 | Mod en solo lectura / fallo de guardado | crítica | `read_only`, `save_failed`, salud V1 |
 | Muchas construcciones bloqueadas de un mismo jugador en un día (umbral `[incidents] build_blocked_per_day`, defecto 20) | aviso | `build_blocked` |
-| Bandera que caduca en menos de `[incidents] flag_expiry_hours` (defecto 24) con 0 miembros conectados | aviso | `groups.json` + RCon (sin evento nuevo) |
+| Bandera que caduca en menos de `[incidents] flag_expiry_hours` (defecto 24) con 0 miembros conectados | aviso | `groups.json` (`m_FlagExpiresAt`, campo nuevo) + RCon |
+
+**Corrección (2026-12-10):** `groups.json` no guarda la vida de la bandera (los campos del grupo están en
+`scripts/3_Game/LFPG_GroupData.c:51-78`: `m_Tier`, `m_FlagPosition`…, nada de tiempo). La regla de bandera necesita
+un campo nuevo por grupo, **`m_FlagExpiresAt`** (entero, segundos Unix UTC en que la bandera desaparece si nadie la
+refresca; `0` = sin bandera o desconocido), que el mod calcula al guardar desde la vida que le quede a la bandera.
+**[DESIGN]**: la sesión del mod decide de dónde sale el dato y cita `path:line`. Sin el campo, el panel no evalúa
+la regla y lo dice en la bandeja («el mod no informa de la caducidad de las banderas»).
 
 Reglas elegidas por el dueño el 2026-12-09. Bandera abandonada, disoluciones, expulsiones y cambios de
 líder quedan fuera de V2.
