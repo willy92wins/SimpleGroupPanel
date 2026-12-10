@@ -19,6 +19,11 @@ from typing import Sequence
 #: §11: tamaño máximo del cuerpo de una petición. Lo aplica el middleware de `app.py` (integración).
 MAX_BODY_BYTES = 64 * 1024
 
+#: Peticiones simultáneas máximas que atiende el servidor (revisión de Sol, hallazgo 14).
+#: El límite de bytes no acota un cuerpo que llega gota a gota: `__main__.py` pasa este tope
+#: a Uvicorn (`limit_concurrency`), que responde 503 por encima sin llegar a los routers.
+MAX_CONCURRENT_REQUESTS = 64
+
 #: Número máximo de saltos que se aceptan en `X-Forwarded-For`; más = cabecera mal formada.
 #: (Basta para acotar también el tamaño: con 32 saltos la cabecera no pasa de ~1,5 KB.)
 MAX_FORWARDED_HOPS = 32
@@ -100,7 +105,9 @@ class RateLimiter:
 
     Memoria acotada: las claves cuyo cubo ya se ha rellenado del todo no guardan información (valen lo mismo que
     una clave nueva) y se purgan en barridos periódicos; además el número de claves vivas tiene un tope
-    (``max_keys``, ``DEFAULT_MAX_KEYS``) con desalojo del menos usado reciente.
+    (``max_keys``, ``DEFAULT_MAX_KEYS``) con desalojo del menos usado reciente. El desalojo **no** regala una
+    ráfaga (revisión de Sol, hallazgo 13): la clave que entra hereda el presupuesto del cubo que desaloja
+    (recargado hasta ``now``), de modo que rotar claves no multiplica las fichas disponibles.
 
     ``per_minute <= 0`` desactiva el límite (``allow`` siempre True); el valor se decide en la configuración, no
     aquí.
@@ -131,9 +138,22 @@ class RateLimiter:
         bucket = self._buckets.get(key)
         if bucket is None:
             room = max(1, int(self.max_keys))
+            # Revisión de Sol, hallazgo 13: la tabla está acotada por `max_keys`, así que un
+            # cliente que rote claves puede empujar fuera a una clave que está gastando su
+            # ráfaga. Si la clave desalojada volviera (o si la clave nueva es del mismo
+            # atacante) y estrenara un cubo lleno, el desalojo regalaría una ráfaga por
+            # cada clave nueva. La clave que entra hereda el presupuesto del cubo que
+            # desaloja: como máximo lo que ese cubo tenía, nunca la capacidad entera.
+            tokens = self._capacity
             while len(self._buckets) >= room:
-                self._buckets.popitem(last=False)  # desaloja el menos usado reciente
-            tokens, last = self._capacity, now
+                _, (evicted_tokens, evicted_last) = self._buckets.popitem(last=False)
+                # El presupuesto heredado se recarga hasta `now` igual que si la clave
+                # hubiera seguido viva: el desalojo no pierde ni regala fichas.
+                refilled = evicted_tokens
+                if now > evicted_last:
+                    refilled = min(self._capacity, evicted_tokens + (now - evicted_last) * self._rate)
+                tokens = min(tokens, refilled)
+            last = now
         else:
             tokens, last = bucket
             if now > last:  # reloj hacia atras: no se regalan fichas

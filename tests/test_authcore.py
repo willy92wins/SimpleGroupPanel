@@ -26,7 +26,8 @@ from fastapi import APIRouter
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from sgpanel import audit, deps, routes as routes_mod, sessions, users
+from sgpanel import audit, deps, netguard, routes as routes_mod, sessions, users
+from sgpanel import __main__ as panel_main
 from sgpanel.app import create_app, unprotected_routes
 from sgpanel.auditmodel import Actor, null_writer
 from sgpanel.config import (
@@ -55,9 +56,13 @@ UA = "pytest-agent/1.0"
 
 
 def steam_config(
-    tmp_path: Path, *, per_ip: int = 1000, login: int = 1000
+    tmp_path: Path, *, per_ip: int = 1000, login: int = 1000, emergency_link: bool = True
 ) -> Config:
-    """Configuración de modo `steam` (dos dueños posibles, límites altos por defecto)."""
+    """Configuración de modo `steam` (dos dueños posibles, límites altos por defecto).
+
+    `emergency_link=True` es lo que hace falta para que una sesión `kind="emergency"`
+    ya emitida siga valiendo (§12); el test del hallazgo 11 lo apaga.
+    """
     cfg = Config(path=tmp_path / "panel.toml")
     cfg.server = ServerConfig(
         bind="127.0.0.1",
@@ -72,6 +77,7 @@ def steam_config(
         owner_steam64=(OWNER,),
         idle_minutes=30,
         absolute_hours=12,
+        emergency_link=emergency_link,
     )
     cfg.dayz = DayzConfig(
         profile_dir=FIXTURES,
@@ -301,6 +307,47 @@ def test_touch_requires_csrf(tmp_path: Path):
         assert client.post("/api/session/touch", follow_redirects=False).status_code == 403
 
 
+def test_post_rejected_by_csrf_is_not_activity(tmp_path: Path):
+    """Sol #10: un POST sin token CSRF válido no renueva `last_activity`.
+
+    Antes, cualquier método distinto de GET contaba como actividad humana antes de
+    comprobar el CSRF: un POST del mismo sitio (rechazado con 403) prolongaba la sesión
+    hasta el tope absoluto.
+    """
+    cfg = steam_config(tmp_path)
+    clock = {"t": NOW}
+    app = build_app(cfg, clock=lambda: clock["t"])
+    seed_user(cfg.db_path, MEMBER, "Miembro")
+    opened = NOW - 20 * 60  # última actividad humana hace 20 min
+    token, sid = open_steam_session(cfg.db_path, MEMBER, now=opened)
+
+    with steam_client(cfg, app=app) as (_app, client):
+        use_cookie(client, token)
+
+        # Sin cabecera CSRF: 403 y la sesión solo avanza `last_seen`.
+        # (`abs=`: en marcas unix la tolerancia relativa de pytest.approx se come
+        # diferencias de cientos de segundos.)
+        assert client.post("/api/session/touch", follow_redirects=False).status_code == 403
+        row = session_row(cfg.db_path, sid)
+        assert float(row["last_activity"]) == pytest.approx(opened, abs=1e-6)
+        assert float(row["last_seen"]) == pytest.approx(NOW, abs=1e-6)
+
+        # Tampoco un POST de acción rechazado por CSRF cuenta como actividad.
+        clock["t"] = NOW + 60
+        assert client.post(f"/api/players/{MEMBER}/kick", follow_redirects=False).status_code == 403
+        assert float(session_row(cfg.db_path, sid)["last_activity"]) == pytest.approx(opened, abs=1e-6)
+
+        # Con el token correcto, sí: la comprobación no bloquea la actividad legítima.
+        headers = csrf_header(client)
+        clock["t"] = NOW + 120
+        assert client.post("/api/session/touch", headers=headers, follow_redirects=False).status_code == 200
+        assert float(session_row(cfg.db_path, sid)["last_activity"]) == pytest.approx(NOW + 120, abs=1e-6)
+
+        # Y la sesión sigue viva pasada la inactividad contada desde `opened`.
+        clock["t"] = NOW + 120 + 25 * 60
+        assert client.get("/api/state").status_code == 200
+
+
 def test_logout_closes_session_and_audits(tmp_path: Path):
     cfg = steam_config(tmp_path)
     app = build_app(cfg)
@@ -338,6 +385,39 @@ def test_emergency_session_is_owner(tmp_path: Path):
     with steam_client(cfg, app=app) as (_app, client):
         use_cookie(client, token)
         assert client.get("/api/state").status_code == 200
+
+
+def test_emergency_session_dies_when_the_channel_is_switched_off(tmp_path: Path):
+    """Sol #11: apagar `emergency_link` anula las sesiones de emergencia ya emitidas.
+
+    El flag se comprobaba solo al canjear el enlace; tras reiniciar con
+    `emergency_link = false`, una cookie de emergencia vigente seguía siendo dueño.
+    """
+    cfg = steam_config(tmp_path)  # emergency_link = True
+    app = build_app(cfg)
+    users.init(cfg.db_path)
+    token, sid = open_steam_session(cfg.db_path, "", kind="emergency")
+    assert principal_of(app, token) is not None
+
+    # El dueño apaga el canal y reinicia el panel: la cookie emitida deja de valer.
+    cfg.auth.emergency_link = False
+    off_app = build_app(cfg)
+
+    assert principal_of(off_app, token) is None
+    row = session_row(cfg.db_path, sid)
+    assert row["ended_at"] is not None
+    assert row["end_reason"] == "revoked"
+    assert float(row["ended_at"]) == pytest.approx(NOW)
+    events = [r for r in audit_rows(cfg.db_path, "session_end") if r["target"] == f"session:{sid}"]
+    assert len(events) == 1 and events[0]["detail"] == "revoked"
+
+    # Idempotente: una segunda petición con la misma cookie no duplica el cierre.
+    assert principal_of(off_app, token) is None
+    assert len([r for r in audit_rows(cfg.db_path, "session_end") if r["target"] == f"session:{sid}"]) == 1
+
+    with steam_client(cfg, app=off_app) as (_app, client):
+        use_cookie(client, token)
+        assert client.get("/api/state").status_code == 401
 
 
 # -- 3. permisos efectivos (deps._steam_principal) -------------------------
@@ -544,3 +624,52 @@ def test_login_page_receives_the_auth_mode(tmp_path: Path, monkeypatch):
     with steam_client(cfg) as (_app, http):
         assert http.get("/login").status_code == 200
     assert seen["MODE"] == "steam"
+
+
+# -- 7. arranque: log de acceso y peticiones simultáneas (Sol #2 y #14) ----
+
+
+def _panel_toml(tmp_path: Path, *, port: int = 8443) -> Path:
+    """`panel.toml` mínimo válido en modo steam detrás de proxy (sin TLS propio)."""
+    path = tmp_path / "panel.toml"
+    path.write_text(
+        "[server]\n"
+        'bind = "127.0.0.1"\n'
+        f"port = {port}\n"
+        f'data_dir = "{(tmp_path / "data").as_posix()}"\n'
+        'public_url = "https://panel.example.test"\n'
+        'tls = "proxy"\n'
+        "\n[auth]\n"
+        'mode = "steam"\n'
+        'owner_steam64 = ["76561190000000001"]\n'
+        "\n[dayz]\n"
+        f'profile_dir = "{FIXTURES.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_serve_turns_off_the_access_log_and_caps_concurrency(tmp_path: Path, monkeypatch):
+    """Sol #2 y #14: Uvicorn no registra URIs y acota las peticiones simultáneas.
+
+    El log de acceso de Uvicorn escribe la URI completa, y la query de
+    `/auth/steam/return` (`state`) o de `/auth/emergency` (`t`) es una credencial
+    todavía utilizable si la petición no llega al handler (un 429 antes).
+    """
+    config_path = _panel_toml(tmp_path)
+    seen: dict[str, object] = {}
+
+    def fake_run(app, **kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+    monkeypatch.setattr("sgpanel.app.create_app", lambda cfg: object())
+
+    assert panel_main._serve(["--config", str(config_path)]) == 0
+
+    assert seen["access_log"] is False
+    assert seen["limit_concurrency"] == netguard.MAX_CONCURRENT_REQUESTS
+    assert 0 < netguard.MAX_CONCURRENT_REQUESTS < 10_000
+    # El resto del arranque no cambia.
+    assert seen["host"] == "127.0.0.1" and seen["port"] == 8443
+    assert seen["proxy_headers"] is False

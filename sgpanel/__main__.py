@@ -15,7 +15,7 @@ import getpass
 import sys
 import time
 
-from . import __version__, audit, emergency, tls
+from . import __version__, audit, emergency, netguard, tls
 from .auth import hash_password
 from .config import ConfigError, load_config
 
@@ -82,7 +82,16 @@ def _serve(argv: list[str]) -> int:
         host=host,
         port=port,
         log_level="info",
+        # Revisión de Sol, hallazgo 2 (P1): el log de acceso de Uvicorn escribe la URI
+        # completa y la query de `GET /auth/steam/return` (el `state`) o de
+        # `GET /auth/emergency` (el token de un solo uso) es una credencial que sigue
+        # valiendo si la petición muere antes del handler (un 429 del middleware). Caddy
+        # ya registra el acceso con esas dos rutas excluidas (`log_skip` en el Caddyfile).
+        access_log=False,
         proxy_headers=False,  # la IP real la decide netguard con trusted_proxies, no uvicorn
+        # Revisión de Sol, hallazgo 14: tope de peticiones simultáneas, no solo de bytes
+        # (un cuerpo de 64 KB puede llegar gota a gota sin plazo propio en el panel).
+        limit_concurrency=netguard.MAX_CONCURRENT_REQUESTS,
         **ssl_args,
     )
     return 0

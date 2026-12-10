@@ -210,5 +210,37 @@ def test_key_count_is_capped_evicting_least_recently_used():
         limiter.allow(f"key-{index}", 0.0)
     assert len(limiter) == 10
     assert limiter.allow("key-99", 0.0) is False  # su ficha sigue gastada
-    assert limiter.allow("key-0", 0.0) is True  # desalojada: se reabre con el cubo lleno
+    # Sol #13: la clave desalojada no se reabre con el cubo lleno; hereda el presupuesto
+    # del cubo que se desalojó al entrar ella (aquí, agotado).
+    assert limiter.allow("key-0", 0.0) is False
     assert len(limiter) == 10
+
+
+# -- RateLimiter: el desalojo no regala ráfagas (revisión de Sol, hallazgo 13) ----
+
+
+def test_eviction_does_not_hand_a_full_bucket_to_a_new_key():
+    """Con la tabla saturada, una clave nueva no estrena ráfaga: hereda la desalojada."""
+    limiter = RateLimiter(per_minute=60, burst=5)  # 1 ficha/s, capacidad 5
+    limiter.max_keys = 3
+    for ip in ("198.51.100.1", "198.51.100.2", "198.51.100.3"):
+        for _ in range(5):
+            assert limiter.allow(ip, 0.0) is True
+        assert limiter.allow(ip, 0.0) is False  # cubo agotado
+
+    # La cuarta IP real entra con el presupuesto de la clave desalojada (cero), no con 5.
+    assert sum(limiter.allow("198.51.100.99", 0.0) for _ in range(5)) == 0
+    # Y la desalojada, si vuelve antes de su recarga, tampoco recupera la ráfaga.
+    assert sum(limiter.allow("198.51.100.1", 0.0) for _ in range(5)) == 0
+    # La recarga sigue valiendo: 5 s después hay 5 fichas, ni una más.
+    assert sum(limiter.allow("198.51.100.1", 5.0) for _ in range(6)) == 5
+
+
+def test_eviction_keeps_what_the_evicted_bucket_had_left():
+    """El presupuesto heredado es el real del cubo desalojado, no siempre cero."""
+    limiter = RateLimiter(per_minute=60, burst=3)  # 1 ficha/s
+    limiter.max_keys = 2
+    assert limiter.allow("a", 0.0) is True  # a: 2 fichas
+    assert limiter.allow("b", 0.0) is True  # b: 2 fichas; a es la más antigua
+    # "c" desaloja a "a", que conserva 2 fichas: entra con esas 2, no con la ráfaga de 3.
+    assert sum(limiter.allow("c", 0.0) for _ in range(4)) == 2

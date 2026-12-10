@@ -113,6 +113,54 @@ def test_caddyfile_sends_forwarded_for_and_never_overrides_the_panel_csp():
 # -- DEPLOY.md ---------------------------------------------------------------
 
 
+def test_caddyfile_does_not_log_the_auth_queries_with_credentials():
+    """Sol #2: `/auth/steam/return` (state) y `/auth/emergency` (token) no se registran.
+
+    Redactar la query no basta: `openid.return_to` lleva el `state` dentro de su
+    valor, así que la petición entera se excluye del log de acceso.
+    """
+    caddyfile = _read(CADDYFILE)
+
+    # `log_skip` solo tiene efecto si el vhost tiene `log` (aviso de Caddy).
+    assert re.search(r"(?m)^\s*log\s*\{", caddyfile), "falta el bloque log del vhost"
+    matcher = re.search(r"(?m)^\s*@(\w+)\s+path\s+(.+?)\s*$", caddyfile)
+    assert matcher is not None, "falta el matcher `path` de las rutas de autenticación"
+    paths = set(matcher.group(2).split())
+    assert {"/auth/steam/return", "/auth/emergency"} <= paths, paths
+    assert re.search(rf"(?m)^\s*log_skip\s+@{matcher.group(1)}\s*$", caddyfile), "falta log_skip"
+
+
+def test_caddyfile_sets_the_server_read_timeouts():
+    """Sol #14: plazo total de lectura del cuerpo, además del de inactividad."""
+    caddyfile = _read(CADDYFILE)
+
+    block = re.search(r"(?ms)^\s*timeouts\s*\{(.*?)^\s*\}", caddyfile)
+    assert block is not None, "falta el bloque `timeouts` del servidor en las opciones globales"
+    body = block.group(1)
+    for key in ("read_header", "read_body_idle", "read_body"):
+        found = re.search(rf"(?m)^\s*{key}\s+(\S+)", body)
+        assert found is not None, f"falta {key} en los timeouts del servidor"
+        assert re.fullmatch(r"\d+(?:\.\d+)?(?:ms|s|m|h)", found.group(1)), found.group(1)
+    # `timeouts` cuelga de `servers`, no del vhost.
+    assert re.search(r"(?ms)^\s*servers\s*\{.*?^\s*timeouts\s*\{", caddyfile)
+
+
+def test_deploy_md_documents_the_timeouts_and_the_concurrency_cap():
+    """Sol #14: la receta explica los plazos y el tope de peticiones simultáneas."""
+    text = _read(DEPLOY_MD).lower()
+
+    for needed in (
+        "read_body",
+        "read_header",
+        "timeouts",
+        "limit_concurrency",
+        "simultáneas",
+        "log_skip",
+        "caddy ≥ 2.8",
+    ):
+        assert needed in text, needed
+
+
 def test_deploy_docs_have_no_personal_paths_nor_real_steam64():
     """Repo público: ni rutas de una máquina concreta ni Steam64 de verdad."""
     for path in (DEPLOY_MD, CADDYFILE, SERVICE_PS1):
