@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sqlite3
 import time
@@ -9,15 +10,22 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+from sgpanel.auditmodel import AuditEntry
+
+# `steam64`, `session_id` e `ip` son las columnas de la V3 (docs/SPEC-V3.md §6).
+# En las BD nuevas las crea el esquema; en las de la V2 las añade `_migrate`.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit (
-    id     INTEGER PRIMARY KEY AUTOINCREMENT,
-    at     REAL NOT NULL,
-    action TEXT NOT NULL,
-    actor  TEXT NOT NULL DEFAULT '',
-    target TEXT NOT NULL DEFAULT '',
-    result TEXT NOT NULL DEFAULT 'ok',
-    detail TEXT NOT NULL DEFAULT ''
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    at         REAL NOT NULL,
+    action     TEXT NOT NULL,
+    actor      TEXT NOT NULL DEFAULT '',
+    target     TEXT NOT NULL DEFAULT '',
+    result     TEXT NOT NULL DEFAULT 'ok',
+    detail     TEXT NOT NULL DEFAULT '',
+    steam64    TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    ip         TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -149,6 +157,14 @@ INVENTORY_OP_MIGRATIONS: dict[str, str] = {
     "photo_after": "BLOB",
 }
 
+# Columnas que la V3 añade a `audit` (docs/SPEC-V3.md §6). Aditivas: las filas de
+# la V2 se quedan como están y reciben la cadena vacía; `actor` se mantiene.
+AUDIT_MIGRATIONS: dict[str, str] = {
+    "steam64": "TEXT NOT NULL DEFAULT ''",
+    "session_id": "TEXT NOT NULL DEFAULT ''",
+    "ip": "TEXT NOT NULL DEFAULT ''",
+}
+
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=5.0)
@@ -168,11 +184,22 @@ def init_db(db_path: str | Path) -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Añade a una BD de la V2a las columnas nuevas de `inventory_ops`."""
+    """Añade a una BD antigua las columnas nuevas de `inventory_ops` y de `audit`.
+
+    Es idempotente: `init_db` la ejecuta en cada apertura y solo altera lo que
+    falte (patrón de la V2b, ampliado con las columnas de la V3).
+    """
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(inventory_ops)")}
     for name, ddl in INVENTORY_OP_MIGRATIONS.items():
         if name not in existing:
             conn.execute(f"ALTER TABLE inventory_ops ADD COLUMN {name} {ddl}")
+    audit_columns = {row["name"] for row in conn.execute("PRAGMA table_info(audit)")}
+    for name, ddl in AUDIT_MIGRATIONS.items():
+        if name not in audit_columns:
+            conn.execute(f"ALTER TABLE audit ADD COLUMN {name} {ddl}")
+    # Índices de la consulta de la V3 (`query`) y de la purga por retención.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_steam64_at ON audit(steam64, at)")
 
 
 def log(
@@ -218,6 +245,180 @@ def _iso(ts: float) -> str:
     import datetime as dt
 
     return dt.datetime.fromtimestamp(ts).isoformat(timespec="seconds")
+
+
+# -- auditoría de la V3 (docs/SPEC-V3.md §6) --------------------------------
+#
+# Las filas nuevas llevan, además del texto libre de `actor` de la V2, el
+# steam64, la sesión y la IP en columnas propias para poder filtrar. Los
+# escritores de la V3 no hacen commit: escriben con la conexión del llamador
+# (contrato de `sgpanel/auditmodel.py`).
+
+AUDIT_QUERY_COLUMNS = "id, at, action, actor, steam64, session_id, ip, target, result, detail"
+AUDIT_QUERY_LIMIT_MAX = 500
+
+
+def writer(conn: sqlite3.Connection, entry: AuditEntry) -> None:
+    """`AuditWriter` real: INSERT en `audit` con la conexión dada, **sin commit**.
+
+    La columna `actor` guarda el texto legible (`actor.label`; si no hay, el
+    steam64) y las columnas `steam64`/`session_id`/`ip` salen de `entry.actor`.
+    La base tiene que estar migrada (`init_db`) antes de abrir la transacción.
+    """
+    actor = entry.actor
+    conn.execute(
+        "INSERT INTO audit (at, action, actor, steam64, session_id, ip, target, result, detail) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            time.time(),
+            entry.action,
+            actor.label or actor.steam64,
+            actor.steam64,
+            actor.session_id,
+            actor.ip,
+            entry.target,
+            entry.result,
+            entry.detail,
+        ),
+    )
+
+
+def log_v3(
+    db_path: str | Path,
+    action: str,
+    *,
+    steam64: str = "",
+    session_id: str = "",
+    ip: str = "",
+    actor: str = "",
+    target: str = "",
+    result: str = "ok",
+    detail: str = "",
+    at: float | None = None,
+) -> int:
+    """Como `log`, pero con las columnas de la V3. Devuelve el `id` de la fila.
+
+    `actor` es el texto libre de la V2; `steam64`/`session_id`/`ip` son las
+    columnas nuevas. No sustituye a `log`: ese sigue igual para no romper a los
+    llamadores de la V2.
+    """
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute(
+            "INSERT INTO audit (at, action, actor, steam64, session_id, ip, target, result, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (stamp, action, actor, steam64, session_id, ip, target, result, detail),
+        )
+        conn.commit()
+        return int(cursor.lastrowid or 0)
+    finally:
+        conn.close()
+
+
+def _iso_utc(ts: float) -> str:
+    """ISO 8601 en UTC con sufijo `Z`, como los `at` de la V3."""
+    return dt.datetime.fromtimestamp(float(ts), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _epoch(value: Any, name: str) -> float | None:
+    """Convierte un instante a epoch: epoch numérico o ISO 8601 (sin zona = UTC)."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{name}: instante inválido: {value!r}")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        iso = text[:-1] + "+00:00" if text[-1:] in ("Z", "z") else text
+        try:
+            parsed = dt.datetime.fromisoformat(iso)
+        except ValueError as exc:
+            raise ValueError(f"{name}: fecha ISO 8601 inválida: {value!r}") from exc
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    raise ValueError(f"{name}: instante inválido: {value!r}")
+
+
+def query(
+    db_path: str | Path,
+    *,
+    steam64: str | None = None,
+    action: str | None = None,
+    since: str | float | None = None,
+    until: str | float | None = None,
+    before_id: int | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Filas de `audit` con filtros, de la más nueva a la más antigua (id DESC).
+
+    `since` es inclusivo y `until` exclusivo (`at >= since`, `at < until`), igual
+    que `events_of_type` (audit.py:813-818). Los dos aceptan epoch o ISO 8601 UTC
+    (`2026-12-10T12:00:00Z`); las fechas sin zona se interpretan como UTC.
+    `before_id` pagina hacia atrás (id < before_id) y `limit` se acota a 500.
+    Cada fila lleva `at` (epoch) y `at_iso` (ISO 8601 UTC con `Z`).
+    """
+    init_db(db_path)
+    limit = max(1, min(int(limit), AUDIT_QUERY_LIMIT_MAX))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if steam64:
+        clauses.append("steam64 = ?")
+        params.append(str(steam64))
+    if action:
+        clauses.append("action = ?")
+        params.append(str(action))
+    since_ts = _epoch(since, "since")
+    if since_ts is not None:
+        clauses.append("at >= ?")
+        params.append(since_ts)
+    until_ts = _epoch(until, "until")
+    if until_ts is not None:
+        clauses.append("at < ?")
+        params.append(until_ts)
+    if before_id is not None:
+        clauses.append("id < ?")
+        params.append(int(before_id))
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(limit)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            f"SELECT {AUDIT_QUERY_COLUMNS} FROM audit {where}ORDER BY id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["at_iso"] = _iso_utc(item["at"])
+        out.append(item)
+    return out
+
+
+def purge_older_than(db_path: str | Path, days: float, now: float) -> int:
+    """Borra la auditoría con `at` anterior a `now - days` y devuelve cuántas filas.
+
+    `days <= 0` desactiva la purga (devuelve 0): una retención mal configurada no
+    debe vaciar la tabla. Pensada para la tarea diaria de `[audit] retention_days`.
+    """
+    if float(days) <= 0:
+        return 0
+    cutoff = float(now) - float(days) * 86400.0
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute("DELETE FROM audit WHERE at < ?", (cutoff,))
+        conn.commit()
+        return int(cursor.rowcount)
+    finally:
+        conn.close()
 
 
 def set_state(db_path: str | Path, key: str, value: str) -> None:
