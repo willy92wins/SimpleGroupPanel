@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import json
 import threading
@@ -15,7 +16,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 
-from . import actions, audit, identity, inventory, orders, tls
+from . import actions, audit, identity, inventory, orders, tls, typesxml
 from .auth import AuthService, csrf_matches, new_csrf_token
 from .config import Config
 from .rcon import RconClient, RconError
@@ -369,10 +370,37 @@ async def _form_or_json(request: Request) -> dict[str, Any]:
     return {key: values[0] if values else "" for key, values in parsed.items()}
 
 
-def create_app(cfg: Config) -> FastAPI:
+def create_app(
+    cfg: Config,
+    *,
+    queued_poll_interval: float | None = inventory.POLL_QUEUED_INTERVAL_SECONDS,
+) -> FastAPI:
     panel = Panel(cfg)
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, title="SimpleGroup Panel")
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        """Sondeo en segundo plano de las órdenes en cola (§1.5); se para al cerrar.
+
+        `queued_poll_interval` es inyectable para tests; None o <= 0 lo desactiva.
+        """
+        task: asyncio.Task[None] | None = None
+        if queued_poll_interval is not None and queued_poll_interval > 0:
+            task = asyncio.create_task(inventory.queued_poller(cfg, queued_poll_interval))
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    app = FastAPI(
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        title="SimpleGroup Panel",
+        lifespan=lifespan,
+    )
     app.state.panel = panel
 
     @app.exception_handler(AuthRequired)
@@ -714,6 +742,159 @@ def create_app(cfg: Config) -> FastAPI:
         if not body.get("ok"):
             body.setdefault("error", body.get("detail") or "sin resultado del mod")
         return JSONResponse(body, status_code=status_code)
+
+    # -- inventario: edición (V2b, docs/SPEC-V2.md §1.2-§1.5 y §2) ---------
+    def _inventory_steam(steam64: str) -> str | None:
+        try:
+            return str(identity.normalize_steam64(steam64))
+        except identity.IdentityError:
+            return None
+
+    def _edit_response(result: tuple[int, dict[str, Any]]) -> JSONResponse:
+        status_code, body = result
+        if not body.get("ok"):
+            body.setdefault("error", body.get("detail") or "sin resultado del mod")
+        return JSONResponse(body, status_code=status_code)
+
+    @app.post("/api/players/{steam64}/inventory/remove", dependencies=protected)
+    async def api_inventory_remove(steam64: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        body = await _form_or_json(request)
+        steam = _inventory_steam(steam64)
+        if steam is None:
+            return order_error("Steam64 inválido", 400)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            inventory.check_confirm(body)
+            item_type = inventory.request_type(body.get("type"))
+            has_net = body.get("net") is not None
+            has_path = body.get("path") is not None
+            if has_net == has_path:
+                raise inventory.InventoryError(
+                    "se espera 'net' o 'path' (exactamente uno)", 400
+                )
+            net = inventory.request_net(body.get("net")) if has_net else None
+            path = inventory.request_path(body.get("path")) if has_path else None
+            args: dict[str, Any] = {"type": item_type}
+            if net is not None:
+                args["net"] = net
+            else:
+                args["path"] = path
+            order_id, _channel = inventory.start_edit(
+                cfg,
+                steam,
+                actor,
+                inventory.REMOVE_ACTION,
+                args,
+                item_type=item_type,
+                net=net,
+                item_path=path,
+            )
+        except inventory.InventoryError as exc:
+            return order_error(exc.detail, exc.status_code)
+        row, doc = await inventory.await_result(cfg, order_id)
+        return _edit_response(inventory.complete_edit(cfg, order_id, row, doc))
+
+    @app.post("/api/players/{steam64}/inventory/add", dependencies=protected)
+    async def api_inventory_add(steam64: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        body = await _form_or_json(request)
+        steam = _inventory_steam(steam64)
+        if steam is None:
+            return order_error("Steam64 inválido", 400)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            inventory.check_confirm(body)
+            item_type = inventory.request_type(body.get("type"))
+            parent_net = (
+                inventory.request_net(body["parent_net"])
+                if body.get("parent_net") is not None
+                else None
+            )
+            parent_path = (
+                inventory.request_path(body["parent_path"])
+                if body.get("parent_path") is not None
+                else None
+            )
+            if parent_net is not None and parent_path is not None:
+                raise inventory.InventoryError(
+                    "'parent_net' y 'parent_path' no pueden ir juntos", 400
+                )
+            quantity = inventory.request_quantity(body.get("quantity"))
+            args: dict[str, Any] = {
+                "type": item_type,
+                "parent_net": parent_net,
+                "parent_path": parent_path,
+                "quantity": quantity,
+            }
+            order_id, _channel = inventory.start_edit(
+                cfg,
+                steam,
+                actor,
+                inventory.ADD_ACTION,
+                args,
+                item_type=item_type,
+                net=parent_net,
+                item_path=parent_path,
+            )
+        except inventory.InventoryError as exc:
+            return order_error(exc.detail, exc.status_code)
+        row, doc = await inventory.await_result(cfg, order_id)
+        return _edit_response(inventory.complete_edit(cfg, order_id, row, doc))
+
+    @app.post(
+        "/api/players/{steam64}/inventory/pending/{order_id}/cancel", dependencies=protected
+    )
+    async def api_inventory_cancel(steam64: str, order_id: str, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        body = await _form_or_json(request)
+        steam = _inventory_steam(steam64)
+        if steam is None:
+            return order_error("Steam64 inválido", 400)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            inventory.check_confirm(body)
+        except inventory.InventoryError as exc:
+            return order_error(exc.detail, exc.status_code)
+        if not adminqueue.valid_id(order_id):
+            return order_error("id de orden inválido", 400)
+        pending = audit.get_order(cfg.db_path, order_id)
+        if (
+            pending is None
+            or pending["player_uid"] != steam
+            or pending["status"] != orders.QUEUED
+            or pending["action"] not in inventory.EDIT_ACTIONS
+        ):
+            return order_error("orden pendiente desconocida para ese jugador", 404)
+        try:
+            cancel_id = inventory.start_cancel(cfg, steam, order_id, actor)
+        except inventory.InventoryError as exc:
+            return order_error(exc.detail, exc.status_code)
+        return JSONResponse(
+            {
+                "ok": True,
+                "pending": True,
+                "result": orders.QUEUED,
+                "id": order_id,
+                "cancel_order_id": cancel_id,
+            },
+            status_code=202,
+        )
+
+    @app.get("/api/players/{steam64}/inventory/pending", dependencies=protected)
+    async def api_inventory_pending(steam64: str):
+        steam = _inventory_steam(steam64)
+        if steam is None:
+            return order_error("Steam64 inválido", 400)
+        items = inventory.pending_orders(cfg, steam)
+        return JSONResponse({"ok": True, "pending": items, "count": len(items)})
+
+    @app.get("/api/inventory/classes", dependencies=protected)
+    async def api_inventory_classes(q: str = ""):
+        return JSONResponse(typesxml.list_classes(cfg, q))
 
     def _static_response(name: str, media_type: str) -> Response:
         path = STATIC_DIR / name

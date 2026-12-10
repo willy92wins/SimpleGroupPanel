@@ -1,10 +1,16 @@
-"""Mod falso del canal de admin (`docs/ADMIN-QUEUE.md` v1 y v2), para tests.
+"""Mod falso del canal de admin (`docs/ADMIN-QUEUE.md` v1, `docs/SPEC-V2.md` v2).
 
 Procesa `inbox/*.json` contra un dict de grupos / jugadores y deja `outbox/` +
 `status.json`, con el comportamiento del mod real. Por defecto habla contrato
 v2 (`m_Version: 2` + `m_Actions`); `version=1` reproduce un mod antiguo para
 probar el 409 de inventario. Las órdenes v1 se siguen aceptando en modo v2,
 igual que el mod real.
+
+V2b: `inventory_remove`, `inventory_add` e `inventory_cancel` sobre el
+inventario falso del jugador. Si el jugador no está conectado, la orden se
+mueve a `pending/<steam64>/<id>.json` y el `outbox` queda en `queued`
+(resultado NO final, §1.5); `reconnect` las aplica en orden y reescribe cada
+`outbox` con el resultado final.
 """
 
 from __future__ import annotations
@@ -24,6 +30,25 @@ GROUP_NAME = "Nexo"
 PLAYER_UID = "76561190000000001"  # m_PlayerUID del mod = identity.GetPlainId() = Steam64
 
 SNAPSHOT_ACTION = adminqueue.SNAPSHOT_ACTION
+REMOVE_ACTION = adminqueue.REMOVE_ACTION
+ADD_ACTION = adminqueue.ADD_ACTION
+CANCEL_ACTION = adminqueue.CANCEL_ACTION
+EDIT_ACTIONS = (REMOVE_ACTION, ADD_ACTION)
+
+# §1.5: una pendiente de más de 30 días caduca (`expired`).
+PENDING_MAX_AGE_SECONDS = 30 * 86400
+
+# Clases que el mod falso considera inventariables (§1.3). Configurable por
+# instancia con `classes=`, como el `CfgVehicles` real.
+DEFAULT_CLASSES = (
+    "AKM",
+    "Ammo_762x39",
+    "BandageDressing",
+    "Mag_STANAG_30Rnd",
+    "PSO1Optic",
+    "Rag",
+    "WaterBottle",
+)
 
 
 def sample_inventory(steam64: str, name: str = "Dev", source: str | None = None) -> dict[str, Any]:
@@ -123,6 +148,86 @@ def photo_inventory(steam64: str, taken_at: float | None = None) -> dict[str, An
     return data
 
 
+# -- recorrido del inventario ----------------------------------------------
+
+
+def iter_items(data: dict[str, Any]):
+    """Recorre el inventario y devuelve `(item, parent)` de cada objeto.
+
+    `parent` permite borrarlo: `("hands", data, item)`,
+    `("attachments", lista, item)` o `("cargo", celdas, celda)`.
+    """
+
+    def visit(item: dict[str, Any], parent: tuple[str, Any, Any]):
+        yield item, parent
+        cargo = item.get("cargo")
+        entries = cargo.get("items") if isinstance(cargo, dict) else None
+        if isinstance(entries, list):
+            for entry in list(entries):
+                child = entry.get("item") if isinstance(entry, dict) else None
+                if isinstance(child, dict):
+                    yield from visit(child, ("cargo", entries, entry))
+        attachments = item.get("attachments")
+        if isinstance(attachments, list):
+            for child in list(attachments):
+                if isinstance(child, dict):
+                    yield from visit(child, ("attachments", attachments, child))
+
+    hands = data.get("hands")
+    if isinstance(hands, dict):
+        yield from visit(hands, ("hands", data, hands))
+    attachments = data.get("attachments")
+    if isinstance(attachments, list):
+        for item in list(attachments):
+            if isinstance(item, dict):
+                yield from visit(item, ("attachments", attachments, item))
+
+
+def find_item(
+    data: dict[str, Any],
+    *,
+    net: Any = None,
+    path: Any = None,
+) -> tuple[dict[str, Any] | None, tuple[str, Any, Any] | None]:
+    """Objeto por `net` o por `path` (== estructural) dentro del inventario."""
+    for item, parent in iter_items(data):
+        if net is not None and item.get("net") == net:
+            return item, parent
+        if path is not None and item.get("path") == path:
+            return item, parent
+    return None, None
+
+
+def remove_item(parent: tuple[str, Any, Any]) -> None:
+    kind, holder, node = parent
+    if kind == "hands":
+        holder["hands"] = None
+    elif kind in ("attachments", "cargo"):
+        holder.remove(node)
+
+
+def free_slot(data: dict[str, Any]) -> str:
+    used = {item.get("slot") for item in data.get("attachments") or [] if isinstance(item, dict)}
+    if "Body" not in used:
+        return "Body"
+    index = 2
+    while f"Body{index}" in used:
+        index += 1
+    return f"Body{index}"
+
+
+def free_cell(cargo: dict[str, Any], count: int) -> tuple[int, int] | None:
+    width = int(cargo.get("w") or 0)
+    height = int(cargo.get("h") or 0)
+    if width < 1 or height < 1:
+        return None
+    col = count % width
+    row = count // width
+    if row >= height:
+        return None
+    return row, col
+
+
 class FakeMod:
     """Procesa `inbox/*.json` contra grupos y jugadores, como el mod real."""
 
@@ -135,6 +240,8 @@ class FakeMod:
         players: dict[str, dict] | None = None,
         actions: list[str] | None = None,
         padding: int = 0,
+        classes: list[str] | None = None,
+        capacity: int | None = None,
     ):
         self.profile = profile
         self.groups = (
@@ -147,12 +254,18 @@ class FakeMod:
         self.players = {} if players is None else players
         self.actions = list(adminqueue.V2_ACTIONS if actions is None else actions)
         self.padding = padding
+        # §1.3: clases inventariables y capacidad del contenedor (None = sin tope).
+        self.classes = list(DEFAULT_CLASSES if classes is None else classes)
+        self.capacity = capacity
         self.executed: list[dict] = []
+        self._tick = 123456
+        self._next_net = 1000
         self._lock = threading.Lock()
         self._stop: threading.Event | None = None
         self._thread: threading.Thread | None = None
         adminqueue.inbox_dir(profile).mkdir(parents=True, exist_ok=True)
         adminqueue.outbox_dir(profile).mkdir(parents=True, exist_ok=True)
+        adminqueue.pending_dir(profile).mkdir(parents=True, exist_ok=True)
         self.heartbeat()
 
     # -- latido -----------------------------------------------------------
@@ -180,18 +293,34 @@ class FakeMod:
                     path.unlink(missing_ok=True)
                     continue
                 code, detail, data = self._execute(path, order_id)
-                doc: dict[str, Any] = {
-                    "m_Version": self.version,
-                    "m_Id": order_id,
-                    "m_Result": code,
-                    "m_Detail": detail,
-                }
-                if data is not None:
-                    doc["m_Data"] = data
-                (outbox / f"{order_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+                self._write_outbox(order_id, code, detail, data)
                 path.unlink(missing_ok=True)
                 done.append((order_id, code))
             return done
+
+    def _write_outbox(
+        self,
+        order_id: str,
+        code: str,
+        detail: str,
+        data: dict[str, Any] | None = None,
+    ) -> Path:
+        """Escribe `outbox/<id>.json` (tmp + rename, como el mod real)."""
+        outbox = adminqueue.outbox_dir(self.profile)
+        outbox.mkdir(parents=True, exist_ok=True)
+        doc: dict[str, Any] = {
+            "m_Version": self.version,
+            "m_Id": order_id,
+            "m_Result": code,
+            "m_Detail": detail,
+        }
+        if data is not None:
+            doc["m_Data"] = data
+        target = outbox / f"{order_id}.json"
+        temporary = outbox / f"{order_id}.tmp"
+        temporary.write_text(json.dumps(doc), encoding="utf-8")
+        os.replace(temporary, target)
+        return target
 
     # -- hilo de sondeo (para probar el endpoint que espera) --------------
     def start(self, interval: float = 0.02) -> "FakeMod":
@@ -244,6 +373,14 @@ class FakeMod:
             if version != 2:
                 return "bad_request", "m_Version", None
             return self._execute_snapshot(doc)
+        if action in EDIT_ACTIONS:
+            if version != 2:
+                return "bad_request", "m_Version", None
+            return self._execute_edit(doc)
+        if action == CANCEL_ACTION:
+            if version != 2:
+                return "bad_request", "m_Version", None
+            return self._execute_cancel(doc)
         return "bad_request", "acción desconocida", None
 
     def _execute_v1(self, doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
@@ -293,6 +430,216 @@ class FakeMod:
             return "failed", "inventario malformado", None
         self.executed.append(doc)
         return "ok", "inventario en vivo", self._with_padding(copy.deepcopy(inventory))
+
+    # -- edición (§1.2, §1.3, §1.5) ---------------------------------------
+    def _execute_edit(self, doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+        uid = doc.get("m_PlayerUid")
+        args = doc.get("m_Args")
+        if not isinstance(uid, str) or not isinstance(args, dict):
+            return "bad_request", "faltan campos", None
+        if not adminqueue.PLAYER_UID_PATTERN.match(uid):
+            return "bad_request", "m_PlayerUid inválido", None
+
+        player = self.players.get(uid)
+        state = player.get("state", "online") if isinstance(player, dict) else "offline"
+        if player is None or state == "offline":
+            return self._queue(doc)
+        if state == "dead":
+            return "not_alive", "el jugador está muerto", None
+
+        data = self._inventory_for(uid)
+        if doc.get("m_Action") == REMOVE_ACTION:
+            return self._apply_remove(doc, data, args)
+        return self._apply_add(doc, data, args)
+
+    def _apply_pending(self, doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+        """Aplica una orden de la cola sobre un jugador ya reconectado."""
+        uid = doc.get("m_PlayerUid")
+        args = doc.get("m_Args")
+        if not isinstance(uid, str) or not isinstance(args, dict):
+            return "bad_request", "faltan campos", None
+        data = self._inventory_for(uid)
+        if doc.get("m_Action") == REMOVE_ACTION:
+            return self._apply_remove(doc, data, args)
+        return self._apply_add(doc, data, args)
+
+    def _apply_remove(
+        self,
+        doc: dict[str, Any],
+        data: dict[str, Any],
+        args: dict[str, Any],
+    ) -> tuple[str, str, dict[str, Any] | None]:
+        item_type = args.get("type")
+        net = args.get("net")
+        path = args.get("path")
+        if net is None and path is None:
+            return "bad_request", "falta 'net' o 'path'", None
+        if net is not None and not (isinstance(net, list) and len(net) == 2):
+            return "bad_request", "'net' inválido", None
+        item, parent = find_item(data, net=net, path=path)
+        if item is None or parent is None:
+            return "not_found", "el objeto no está en el inventario del jugador", None
+        if item.get("type") != item_type:
+            return (
+                "type_mismatch",
+                f"el objeto es {item.get('type')!r} y se pidió {item_type!r}",
+                None,
+            )
+        remove_item(parent)
+        self.executed.append(doc)
+        return "ok", "objeto borrado con su contenido", self._snapshot(data)
+
+    def _apply_add(
+        self,
+        doc: dict[str, Any],
+        data: dict[str, Any],
+        args: dict[str, Any],
+    ) -> tuple[str, str, dict[str, Any] | None]:
+        item_type = args.get("type")
+        if item_type not in self.classes:
+            return "bad_class", f"clase desconocida o no inventariable: {item_type!r}", None
+        parent_net = args.get("parent_net")
+        parent_path = args.get("parent_path")
+        if parent_net is not None and parent_path is not None:
+            return "bad_request", "parent_net y parent_path juntos", None
+
+        container: dict[str, Any] | None = None
+        if parent_net is not None or parent_path is not None:
+            container, _parent = find_item(
+                data,
+                net=parent_net if parent_net is not None else None,
+                path=parent_path if parent_path is not None else None,
+            )
+            if container is None:
+                return "not_found", "el contenedor no está en el inventario del jugador", None
+            cargo = container.get("cargo")
+            entries = cargo.get("items") if isinstance(cargo, dict) else None
+            if not isinstance(entries, list):
+                return "no_space", "el contenedor no admite carga", None
+            target: list[Any] = entries
+        else:
+            target = data.setdefault("attachments", [])
+            if not isinstance(target, list):
+                return "failed", "inventario malformado", None
+
+        if self.capacity is not None and len(target) >= self.capacity:
+            return "no_space", f"no cabe: el contenedor admite {self.capacity} objetos", None
+
+        self._next_net += 1
+        item: dict[str, Any] = {"net": [self._next_net, 0], "type": item_type}
+        quantity = args.get("quantity")
+        if isinstance(quantity, int) and quantity > 0:
+            item["quantity"] = quantity
+            item["quantity_max"] = quantity
+
+        if container is None:
+            slot = free_slot(data)
+            item["slot"] = slot
+            item["path"] = [{"slot": slot}]
+            target.append(item)
+        else:
+            cargo = container["cargo"]
+            cell = free_cell(cargo, len(target))
+            if cell is None:
+                return "no_space", "no queda hueco en la rejilla del contenedor", None
+            row, col = cell
+            raw_base = container.get("path")
+            base: list[Any] = raw_base if isinstance(raw_base, list) else []
+            item["path"] = base + [{"cargo": [row, col]}]
+            target.append({"row": row, "col": col, "w": 1, "h": 2, "item": item})
+
+        self.executed.append(doc)
+        return "ok", "objeto añadido", self._snapshot(data)
+
+    def _execute_cancel(self, doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+        uid = doc.get("m_PlayerUid")
+        args = doc.get("m_Args")
+        if not isinstance(uid, str) or not isinstance(args, dict):
+            return "bad_request", "faltan campos", None
+        target = args.get("id")
+        if not adminqueue.valid_id(target):
+            return "bad_request", "id de pendiente inválido", None
+        pending = adminqueue.pending_dir(self.profile) / uid / f"{target}.json"
+        if not pending.is_file():
+            return "not_found", "no existe esa orden pendiente", None
+        pending.unlink()
+        # El resultado final lo escribe el mod en el outbox de la pendiente.
+        self._write_outbox(str(target), "cancelled", "cancelada desde el panel", None)
+        self.executed.append(doc)
+        return "ok", "orden pendiente cancelada", None
+
+    # -- cola al reconectar (§1.5) ----------------------------------------
+    def _queue(self, doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+        uid = str(doc.get("m_PlayerUid"))
+        directory = adminqueue.pending_dir(self.profile) / uid
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{doc['m_Id']}.json").write_text(json.dumps(doc), encoding="utf-8")
+        return "queued", "jugador desconectado: orden en cola", None
+
+    def pending_files(self, uid: str) -> list[Path]:
+        """Órdenes que esperan al jugador (para asertos de test)."""
+        return sorted((adminqueue.pending_dir(self.profile) / uid).glob("*.json"))
+
+    def reconnect(
+        self,
+        uid: str,
+        same_character: bool = True,
+        now: float | None = None,
+    ) -> list[tuple[str, str]]:
+        """Reconecta al jugador y aplica sus pendientes en orden (§1.5).
+
+        Por cada pendiente reescribe su `outbox` con el resultado final:
+        `expired` si tiene más de 30 días, `not_found` + «character changed» si
+        el personaje es nuevo, o el resultado de aplicarla.
+        """
+        player = self.players.setdefault(uid, {"state": "online", "name": "Dev"})
+        player["state"] = "online"
+        player.setdefault("inventory", None)
+        if not same_character:
+            # Personaje nuevo: el inventario anterior ya no existe.
+            player["inventory"] = None
+        stamp = time.time() if now is None else float(now)
+        directory = adminqueue.pending_dir(self.profile) / uid
+        try:
+            paths = sorted(directory.glob("*.json"))
+        except OSError:
+            return []
+        results: list[tuple[str, str]] = []
+        for path in paths:
+            order_id = path.stem
+            try:
+                age = stamp - path.stat().st_mtime
+            except OSError:
+                age = 0.0
+            if age > PENDING_MAX_AGE_SECONDS:
+                code, detail, data = "expired", "pendiente de más de 30 días", None
+            elif not same_character:
+                code, detail, data = "not_found", "character changed", None
+            else:
+                try:
+                    doc = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    code, detail, data = "bad_request", "no parsea", None
+                else:
+                    code, detail, data = self._apply_pending(doc)
+            self._write_outbox(order_id, code, detail, data)
+            path.unlink(missing_ok=True)
+            results.append((order_id, code))
+        return results
+
+    # -- utilidades --------------------------------------------------------
+    def _inventory_for(self, uid: str) -> dict[str, Any]:
+        player = self.players.setdefault(uid, {"state": "online", "name": "Dev"})
+        inventory = player.get("inventory")
+        if not isinstance(inventory, dict):
+            inventory = sample_inventory(uid, player.get("name", "Dev"))
+            player["inventory"] = inventory
+        return inventory
+
+    def _snapshot(self, data: dict[str, Any]) -> dict[str, Any]:
+        self._tick += 1
+        data["taken_at_tick"] = self._tick
+        return self._with_padding(copy.deepcopy(data))
 
     def _with_padding(self, data: dict[str, Any]) -> dict[str, Any]:
         if self.padding > 0:

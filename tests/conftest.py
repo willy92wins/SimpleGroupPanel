@@ -228,8 +228,8 @@ def make_config(
 
 
 @contextlib.contextmanager
-def logged_client(cfg: Config, password: str = PASSWORD):
-    app = create_app(cfg)
+def logged_client(cfg: Config, password: str = PASSWORD, **app_kwargs):
+    app = create_app(cfg, **app_kwargs)
     with TestClient(app, base_url="https://testserver") as client:
         csrf = client.get("/login").cookies.get("sgp_csrf")
         response = client.post(

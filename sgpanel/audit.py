@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +64,8 @@ CREATE TABLE IF NOT EXISTS admin_orders (
 CREATE INDEX IF NOT EXISTS idx_admin_orders_status ON admin_orders(status, created);
 
 -- Auditoría de inventario (V2a, docs/SPEC-V2.md §2): una fila por orden de
--- inventario. Nunca se guarda la foto: para el snapshot, solo el número de objetos.
+-- inventario. Desde V2b guarda además el objeto afectado (`item_type`, `net` o
+-- `item_path`) y las fotos de antes y de después, comprimidas con zlib (BLOB).
 CREATE TABLE IF NOT EXISTS inventory_ops (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     order_id     TEXT NOT NULL DEFAULT '',
@@ -73,12 +76,35 @@ CREATE TABLE IF NOT EXISTS inventory_ops (
     action       TEXT NOT NULL DEFAULT '',
     result       TEXT NOT NULL DEFAULT 'pending',
     object_count INTEGER,
-    detail       TEXT NOT NULL DEFAULT ''
+    detail       TEXT NOT NULL DEFAULT '',
+    item_type    TEXT NOT NULL DEFAULT '',
+    net          TEXT NOT NULL DEFAULT '',
+    item_path    TEXT NOT NULL DEFAULT '',
+    photo_before BLOB,
+    photo_after  BLOB
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_ops_order ON inventory_ops(order_id);
 CREATE INDEX IF NOT EXISTS idx_inventory_ops_steam ON inventory_ops(steam64, at);
+
+-- Última foto válida por jugador (V2b §2: «foto de antes» de una edición).
+CREATE TABLE IF NOT EXISTS inventory_photos (
+    steam64 TEXT PRIMARY KEY,
+    at      REAL NOT NULL,
+    source  TEXT NOT NULL DEFAULT '',
+    data    BLOB NOT NULL
+);
 """
+
+# Columnas que la V2b añade a `inventory_ops`. Las BD creadas por la V2a no las
+# tienen: `init_db` las añade con ALTER TABLE (migración compatible).
+INVENTORY_OP_MIGRATIONS: dict[str, str] = {
+    "item_type": "TEXT NOT NULL DEFAULT ''",
+    "net": "TEXT NOT NULL DEFAULT ''",
+    "item_path": "TEXT NOT NULL DEFAULT ''",
+    "photo_before": "BLOB",
+    "photo_after": "BLOB",
+}
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
@@ -92,9 +118,18 @@ def init_db(db_path: str | Path) -> None:
     conn = connect(db_path)
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Añade a una BD de la V2a las columnas nuevas de `inventory_ops`."""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(inventory_ops)")}
+    for name, ddl in INVENTORY_OP_MIGRATIONS.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE inventory_ops ADD COLUMN {name} {ddl}")
 
 
 def log(
@@ -163,7 +198,18 @@ def get_state(db_path: str | Path, key: str, default: str = "") -> str:
         conn.close()
 
 
-# -- inventario (V2a) -------------------------------------------------------
+# -- inventario (V2a/V2b) ---------------------------------------------------
+
+
+def pack_photo(data: Any) -> bytes:
+    """JSON compacto + zlib: lo que se guarda en las columnas de foto."""
+    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return zlib.compress(raw, 9)
+
+
+def unpack_photo(blob: Any) -> Any:
+    """Inverso de `pack_photo`. Lanza `ValueError`/`zlib.error` si no es válido."""
+    return json.loads(zlib.decompress(bytes(blob)).decode("utf-8"))
 
 
 def begin_inventory_op(
@@ -173,6 +219,11 @@ def begin_inventory_op(
     steam64: str,
     action: str,
     at: float | None = None,
+    *,
+    item_type: str = "",
+    net: str = "",
+    item_path: str = "",
+    photo_before: bytes | None = None,
 ) -> None:
     """Registra la orden de inventario en `pending` (idempotente por order_id)."""
     stamp = time.time() if at is None else float(at)
@@ -180,10 +231,54 @@ def begin_inventory_op(
     conn = connect(db_path)
     try:
         conn.execute(
-            "INSERT INTO inventory_ops (order_id, at, actor, steam64, action, result) "
-            "VALUES (?, ?, ?, ?, ?, 'pending') "
+            "INSERT INTO inventory_ops "
+            "(order_id, at, actor, steam64, action, result, item_type, net, item_path, photo_before) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?) "
             "ON CONFLICT(order_id) DO NOTHING",
-            (order_id, stamp, actor, steam64, action),
+            (order_id, stamp, actor, steam64, action, item_type, net, item_path, photo_before),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def mark_inventory_queued(
+    db_path: str | Path,
+    order_id: str,
+    detail: str = "",
+    at: float | None = None,
+) -> None:
+    """Deja la fila en `queued` (no final: `finished` sigue NULL)."""
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE inventory_ops SET result = 'queued', detail = ? "
+            "WHERE order_id = ? AND finished IS NULL",
+            (detail, order_id),
+        )
+        conn.execute(
+            "UPDATE admin_orders SET detail = ?, updated = ? WHERE id = ? AND status = 'queued'",
+            (detail, stamp, order_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def set_inventory_after(
+    db_path: str | Path,
+    order_id: str,
+    data: Any | None,
+) -> None:
+    """Guarda la foto de después (None = sin foto válida)."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE inventory_ops SET photo_after = ? WHERE order_id = ?",
+            (None if data is None else pack_photo(data), order_id),
         )
         conn.commit()
     finally:
@@ -198,14 +293,14 @@ def finish_inventory_op(
     detail: str = "",
     at: float | None = None,
 ) -> None:
-    """Cierra la fila de `inventory_ops` con el resultado final."""
+    """Cierra la fila de `inventory_ops` con el resultado final (una sola vez)."""
     stamp = time.time() if at is None else float(at)
     init_db(db_path)
     conn = connect(db_path)
     try:
         conn.execute(
             "UPDATE inventory_ops SET result = ?, object_count = ?, detail = ?, finished = ? "
-            "WHERE order_id = ?",
+            "WHERE order_id = ? AND finished IS NULL",
             (result, object_count, detail, stamp, order_id),
         )
         conn.commit()
@@ -213,12 +308,59 @@ def finish_inventory_op(
         conn.close()
 
 
+def save_inventory_photo(
+    db_path: str | Path,
+    steam64: str,
+    data: Any,
+    source: str = "",
+    at: float | None = None,
+) -> None:
+    """Guarda la última foto válida de un jugador (la «de antes» de una edición)."""
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO inventory_photos (steam64, at, source, data) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(steam64) DO UPDATE SET at = excluded.at, source = excluded.source, "
+            "data = excluded.data",
+            (steam64, stamp, source, pack_photo(data)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def latest_inventory_photo(db_path: str | Path, steam64: str) -> dict[str, Any] | None:
+    """Última foto guardada del jugador: {at, source, blob, data} o None."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT steam64, at, source, data FROM inventory_photos WHERE steam64 = ?",
+            (steam64,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    item = dict(row)
+    blob = bytes(item["data"])
+    try:
+        item["data"] = unpack_photo(blob)
+    except (ValueError, zlib.error):
+        item["data"] = None
+    item["blob"] = blob
+    return item
+
+
 def get_inventory_op(db_path: str | Path, order_id: str) -> dict[str, Any] | None:
     init_db(db_path)
     conn = connect(db_path)
     try:
         row = conn.execute(
-            "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail "
+            "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail, "
+            "item_type, net, item_path, photo_before, photo_after "
             "FROM inventory_ops WHERE order_id = ?",
             (order_id,),
         ).fetchone()
@@ -233,9 +375,42 @@ def recent_inventory_ops(db_path: str | Path, limit: int = 200) -> list[dict[str
     conn = connect(db_path)
     try:
         rows = conn.execute(
-            "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail "
+            "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail, "
+            "item_type, net, item_path, photo_before IS NOT NULL AS has_before, "
+            "photo_after IS NOT NULL AS has_after "
             "FROM inventory_ops ORDER BY id DESC LIMIT ?",
             (limit,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
+def queued_order_ids(db_path: str | Path) -> list[str]:
+    """Ids de órdenes en cola del mod (`queued`, §1.5), de la más antigua a la más nueva."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id FROM admin_orders WHERE status = 'queued' ORDER BY created, id"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [row["id"] for row in rows]
+
+
+def player_queued_orders(db_path: str | Path, steam64: str) -> list[dict[str, Any]]:
+    """Órdenes en cola de un jugador, con el objeto afectado si lo hay."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT o.id, o.action, o.actor, o.created, o.updated, o.result, o.detail, "
+            "p.item_type, p.net, p.item_path, p.at AS op_at "
+            "FROM admin_orders o LEFT JOIN inventory_ops p ON p.order_id = o.id "
+            "WHERE o.status = 'queued' AND o.player_uid = ? "
+            "ORDER BY o.created, o.id",
+            (steam64,),
         ).fetchall()
     finally:
         conn.close()

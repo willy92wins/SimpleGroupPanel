@@ -30,8 +30,12 @@ STATUS_VERSION_V2 = 2
 ACTIONS = ("remove_member", "dissolve_group")
 
 # Contrato v2 (docs/SPEC-V2.md §1): el mod v2 acepta órdenes v1 y v2 y anuncia
-# en `status.json` lo que sabe hacer. El panel V2a solo encola `inventory_snapshot`.
+# en `status.json` lo que sabe hacer. V2a: `inventory_snapshot`; V2b: edición
+# (`inventory_remove`, `inventory_add`) y cancelación de una pendiente.
 SNAPSHOT_ACTION = "inventory_snapshot"
+REMOVE_ACTION = "inventory_remove"
+ADD_ACTION = "inventory_add"
+CANCEL_ACTION = "inventory_cancel"
 V2_ACTIONS = (
     "remove_member",
     "dissolve_group",
@@ -40,14 +44,17 @@ V2_ACTIONS = (
     "inventory_add",
     "inventory_cancel",
 )
-ENQUEUE_ACTIONS = ACTIONS + (SNAPSHOT_ACTION,)
+ENQUEUE_ACTIONS = ACTIONS + (SNAPSHOT_ACTION, REMOVE_ACTION, ADD_ACTION, CANCEL_ACTION)
 # Acciones v2 cuyo jugador va en `m_PlayerUid` y el grupo vacío.
-PLAYER_ONLY_ACTIONS = ("inventory_snapshot",)
+PLAYER_ONLY_ACTIONS = (SNAPSHOT_ACTION, REMOVE_ACTION, ADD_ACTION, CANCEL_ACTION)
 
 # Contrato v2: `outbox/<id>.json` de más de 256 KB se trata como fallo.
 MAX_RESULT_BYTES = 256 * 1024
 # `m_Args` es un objeto pequeño de parámetros, no un blob.
 MAX_ARGS_BYTES = 16 * 1024
+
+# §1.5: resultado NO final. La orden espera en `pending/<steam64>/`.
+QUEUED_RESULT = "queued"
 
 # `<32 hex>` minúscula: lo que el mod acepta en el nombre del fichero.
 ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
@@ -86,6 +93,11 @@ def inbox_dir(profile_dir: str | Path | None) -> Path:
 
 def outbox_dir(profile_dir: str | Path | None) -> Path:
     return admin_dir(profile_dir) / "outbox"
+
+
+def pending_dir(profile_dir: str | Path | None) -> Path:
+    """`admin/pending/<steam64>/<id>.json`: cola del mod (§1.5). El panel solo lee."""
+    return admin_dir(profile_dir) / "pending"
 
 
 def status_path(profile_dir: str | Path | None) -> Path:
@@ -392,7 +404,11 @@ def consume_result(profile_dir: str | Path | None, order_id: str) -> bool:
 
 
 def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: float | None = None) -> int:
-    """Borra los `outbox/*.json` con más de `max_age_days` días (mtime). Devuelve cuántos."""
+    """Borra los `outbox/*.json` con más de `max_age_days` días (mtime). Devuelve cuántos.
+
+    No borra los que digan `m_Result = "queued"`: esa orden sigue esperando al
+    jugador (§1.5) y su outbox es el único sitio donde llegará el resultado final.
+    """
     stamp = time.time() if now is None else float(now)
     try:
         directory = outbox_dir(profile_dir)
@@ -408,9 +424,21 @@ def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: f
         if not entry.name.endswith(".json") or not entry.is_file():
             continue
         try:
-            if entry.stat().st_mtime < with_age_limit:
-                entry.unlink()
-                removed += 1
+            if entry.stat().st_mtime >= with_age_limit:
+                continue
+            if _is_queued_result(entry):
+                continue
+            entry.unlink()
+            removed += 1
         except OSError:
             continue
     return removed
+
+
+def _is_queued_result(path: Path) -> bool:
+    """True si `outbox/<id>.json` contiene el resultado no final `queued`."""
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    return isinstance(doc, dict) and doc.get("m_Result") == QUEUED_RESULT

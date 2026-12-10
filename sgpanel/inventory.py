@@ -1,9 +1,13 @@
-"""Ficha de inventario del jugador (V2a, `docs/SPEC-V2.md` §1.1 y §2).
+"""Ficha de inventario del jugador (V2a) y edición (V2b): `docs/SPEC-V2.md` §1 y §2.
 
-Solo lectura: el panel encola `inventory_snapshot` por el canal de admin v2,
-espera el resultado con los plazos del contrato (`sgpanel/orders.py`) y valida
-la estructura de `m_Data` antes de devolverla. La foto al desconectar
-(`m_Data.source = "disconnect"`) llega por el mismo camino.
+- V2a (solo lectura): el panel encola `inventory_snapshot` por el canal de admin
+  v2, espera el resultado con los plazos del contrato (`sgpanel/orders.py`) y
+  valida la estructura de `m_Data` antes de devolverla. La foto al desconectar
+  (`m_Data.source = "disconnect"`) llega por el mismo camino.
+- V2b (edición): `inventory_remove` e `inventory_add`, con `net` (jugador
+  conectado) o `path` (direccionamiento estable, §1.5). Si el mod responde
+  `queued` el panel deja la orden en ese estado (no final) y la vuelve a mirar
+  en segundo plano (`queued_poller`) hasta que llegue el resultado final.
 
 La validación es la puerta de seguridad del panel: `m_Data` viene del mod, pero
 no se confía en él. Nunca se propaga una excepción sin capturar hacia la API.
@@ -12,9 +16,11 @@ no se confía en él. Nunca se propaga una excepción sin capturar hacia la API.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
+import re
+import sqlite3
 import time
-from pathlib import Path
 from typing import Any
 
 from . import audit, orders
@@ -22,6 +28,10 @@ from .config import Config
 from .sources import adminqueue
 
 SNAPSHOT_ACTION = adminqueue.SNAPSHOT_ACTION
+REMOVE_ACTION = adminqueue.REMOVE_ACTION
+ADD_ACTION = adminqueue.ADD_ACTION
+CANCEL_ACTION = adminqueue.CANCEL_ACTION
+EDIT_ACTIONS = (REMOVE_ACTION, ADD_ACTION)
 
 # Límites del contrato §1.1 (profundidad y número de objetos).
 MAX_DEPTH = 6
@@ -30,9 +40,27 @@ MAX_OBJECTS = 400
 # Sondeo del endpoint mientras espera el `outbox` (los plazos mandan).
 WAIT_INTERVAL_SECONDS = 0.2
 
+# §1.5: el panel vuelve a mirar las órdenes en cola cada minuto.
+POLL_QUEUED_INTERVAL_SECONDS = 60.0
+
 # `m_Data.source` cuando la foto es en vivo (la de desconexión la marca el mod).
 SOURCE_LIVE = "live"
 SOURCE_DISCONNECT = "disconnect"
+
+# §1.5 y §2: `type` es una clase de `CfgVehicles`/`CfgMagazines`.
+TYPE_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+
+# Códigos de §1.4 que son respuesta válida del mod (no error del panel).
+BUSINESS_RESULTS = (
+    "not_online",
+    "not_alive",
+    "not_found",
+    "type_mismatch",
+    "bad_class",
+    "no_space",
+    "cancelled",
+    "expired",
+)
 
 
 class InventoryError(ValueError):
@@ -57,7 +85,7 @@ class ChannelDown(InventoryError):
 
 
 class ModUnsupported(InventoryError):
-    """El mod no anuncia `inventory_snapshot` (409: actualízalo)."""
+    """El mod no anuncia la acción pedida (409: actualízalo)."""
 
     status_code = 409
 
@@ -87,29 +115,37 @@ def _bad(where: str, detail: str) -> SnapshotDataError:
     return SnapshotDataError(f"m_Data inválido en {where}: {detail}")
 
 
-def _check_net(value: Any, where: str) -> None:
+def _net_problem(value: Any) -> str | None:
     if (
         not isinstance(value, list)
         or len(value) != 2
         or not all(_is_int(part) and part >= 0 for part in value)
     ):
-        raise _bad(where, "'net' debe ser [low, high] de dos enteros no negativos")
+        return "'net' debe ser [low, high] de dos enteros no negativos"
+    return None
 
 
-def _check_path(path: Any, where: str) -> None:
+def _check_net(value: Any, where: str) -> None:
+    problem = _net_problem(value)
+    if problem:
+        raise _bad(where, problem)
+
+
+def _path_problem(path: Any) -> tuple[str, str] | None:
+    """(dónde, qué) del primer problema de una `path`, o None si es válida."""
     if not isinstance(path, list) or not path:
-        raise _bad(where, "'path' debe ser una lista no vacía")
+        return ("", "'path' debe ser una lista no vacía")
     if len(path) > MAX_DEPTH + 2:
-        raise _bad(where, f"'path' con más de {MAX_DEPTH + 2} pasos")
+        return ("", f"'path' con más de {MAX_DEPTH + 2} pasos")
     for index, step in enumerate(path):
         if not isinstance(step, dict) or not step:
-            raise _bad(f"{where}.path[{index}]", "cada paso debe ser un objeto")
+            return (f"[{index}]", "cada paso debe ser un objeto")
         has_slot = "slot" in step
         has_cargo = "cargo" in step
         if has_slot == has_cargo:
-            raise _bad(f"{where}.path[{index}]", "cada paso lleva 'slot' o 'cargo' (uno solo)")
+            return (f"[{index}]", "cada paso lleva 'slot' o 'cargo' (uno solo)")
         if has_slot and (not isinstance(step["slot"], str) or not step["slot"]):
-            raise _bad(f"{where}.path[{index}]", "'slot' debe ser texto no vacío")
+            return (f"[{index}]", "'slot' debe ser texto no vacío")
         if has_cargo:
             cargo = step["cargo"]
             if (
@@ -117,7 +153,14 @@ def _check_path(path: Any, where: str) -> None:
                 or len(cargo) != 2
                 or not all(_is_int(part) and part >= 0 for part in cargo)
             ):
-                raise _bad(f"{where}.path[{index}]", "'cargo' debe ser [fila, columna]")
+                return (f"[{index}]", "'cargo' debe ser [fila, columna]")
+    return None
+
+
+def _check_path(path: Any, where: str) -> None:
+    problem = _path_problem(path)
+    if problem:
+        raise _bad(f"{where}.path{problem[0]}", problem[1])
 
 
 def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
@@ -236,34 +279,85 @@ def validate_snapshot(data: Any) -> int:
 # -- canal ------------------------------------------------------------------
 
 
-def _channel(cfg: Config) -> dict[str, Any]:
+def check_channel(cfg: Config, action: str = SNAPSHOT_ACTION) -> dict[str, Any]:
+    """Canal vivo y mod que anuncia `action`; si no, `ChannelDown`/`ModUnsupported`."""
     channel = adminqueue.channel_status(cfg.dayz.profile_dir)
     if not channel["alive"]:
         raise ChannelDown(f"Canal de admin inactivo: {channel['reason']}")
-    if not adminqueue.supports(channel, SNAPSHOT_ACTION):
+    if not adminqueue.supports(channel, action):
         version = channel.get("version")
+        label = "inventario" if action == SNAPSHOT_ACTION else action
         raise ModUnsupported(
-            f"el mod no soporta inventario (actualízalo): canal v{version} sin "
-            f"{SNAPSHOT_ACTION} en m_Actions"
+            f"el mod no soporta {label} (actualízalo): canal v{version} sin "
+            f"{action} en m_Actions"
         )
     return channel
+
+
+# Nombre interno que usaban `start_snapshot` y `start_edit`.
+_channel = check_channel
+
+
+def _enqueue(
+    cfg: Config,
+    action: str,
+    steam64: str,
+    actor: str,
+    channel: dict[str, Any],
+    args: dict[str, Any],
+) -> str:
+    """Encola la orden y registra `admin_orders`. Devuelve el id."""
+    try:
+        order_id = adminqueue.enqueue(cfg.dayz.profile_dir, action, "", steam64, actor, args=args)
+    except adminqueue.AdminQueueError as exc:
+        # Validación = 400; fallo al escribir el inbox = 503 (canal roto).
+        code = 503 if str(exc).startswith("no se pudo encolar") else 400
+        raise InventoryError(f"no se puede encolar la orden de inventario: {exc}", code) from exc
+    created = time.time()
+    audit.create_order(cfg.db_path, order_id, action, "", steam64, actor, created)
+    orders.remember_poll_seconds(cfg, channel["poll_seconds"])
+    return order_id
 
 
 def start_snapshot(cfg: Config, steam64: str, actor: str) -> tuple[str, dict[str, Any]]:
     """Comprueba el canal, encola `inventory_snapshot` y registra la auditoría."""
     channel = _channel(cfg)
-    profile = cfg.dayz.profile_dir
-    try:
-        order_id = adminqueue.enqueue(profile, SNAPSHOT_ACTION, "", steam64, actor, args={})
-    except adminqueue.AdminQueueError as exc:
-        # Validación = 400; fallo al escribir el inbox = 503 (canal roto).
-        code = 503 if str(exc).startswith("no se pudo encolar") else 400
-        raise InventoryError(f"no se puede encolar la orden de inventario: {exc}", code) from exc
+    order_id = _enqueue(cfg, SNAPSHOT_ACTION, steam64, actor, channel, {})
+    audit.begin_inventory_op(cfg.db_path, order_id, actor, steam64, SNAPSHOT_ACTION)
+    return order_id, channel
 
-    created = time.time()
-    audit.create_order(cfg.db_path, order_id, SNAPSHOT_ACTION, "", steam64, actor, created)
-    orders.remember_poll_seconds(cfg, channel["poll_seconds"])
-    audit.begin_inventory_op(cfg.db_path, order_id, actor, steam64, SNAPSHOT_ACTION, at=created)
+
+def start_edit(
+    cfg: Config,
+    steam64: str,
+    actor: str,
+    action: str,
+    args: dict[str, Any],
+    *,
+    item_type: str,
+    net: list[int] | None = None,
+    item_path: list[Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Encola una edición (`inventory_remove`/`inventory_add`) y la audita (§2).
+
+    La foto «de antes» es la última que tenga el panel de ese jugador, si la hay.
+    """
+    if action not in EDIT_ACTIONS:
+        raise InventoryError(f"acción de edición desconocida: {action!r}", 400)
+    channel = _channel(cfg, action)
+    order_id = _enqueue(cfg, action, steam64, actor, channel, args)
+    before = audit.latest_inventory_photo(cfg.db_path, steam64)
+    audit.begin_inventory_op(
+        cfg.db_path,
+        order_id,
+        actor,
+        steam64,
+        action,
+        item_type=item_type,
+        net="" if net is None else json.dumps(net),
+        item_path="" if item_path is None else json.dumps(item_path),
+        photo_before=None if before is None else before["blob"],
+    )
     return order_id, channel
 
 
@@ -276,7 +370,7 @@ async def await_result(
     """Espera el `outbox` con los plazos de `orders.py`. Devuelve (fila, resultado).
 
     El documento se captura antes de `resolve_order`, porque cerrar la orden
-    consume `outbox/<id>.json`.
+    consume `outbox/<id>.json` (salvo con `queued`, que no se consume).
     """
     profile = cfg.dayz.profile_dir
     channel = adminqueue.channel_status(profile)
@@ -310,8 +404,9 @@ def _body(
     source: str | None = None,
     taken_at: Any = None,
     detail: str = "",
+    order_id: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    body: dict[str, Any] = {
         "ok": ok,
         "status": status,
         "result": result,
@@ -320,6 +415,9 @@ def _body(
         "taken_at": taken_at,
         "detail": detail,
     }
+    if order_id is not None:
+        body["order_id"] = order_id
+    return body
 
 
 def _taken_at(data: Any, received: float) -> Any:
@@ -331,6 +429,24 @@ def _taken_at(data: Any, received: float) -> Any:
         if _is_number(value):
             return float(value)
     return received
+
+
+def _source_of(data: Any) -> str:
+    raw = data.get("source") if isinstance(data, dict) else None
+    return SOURCE_DISCONNECT if raw == SOURCE_DISCONNECT else SOURCE_LIVE
+
+
+def _validated(data: Any, row: dict[str, Any] | None) -> int:
+    """Valida la foto y que sea del jugador pedido. Lanza `SnapshotDataError`."""
+    count = validate_snapshot(data)
+    expected = str((row or {}).get("player_uid") or "")
+    player = data.get("player") if isinstance(data, dict) else None
+    reported = str(player.get("steam64")) if isinstance(player, dict) else ""
+    if expected and reported != expected:
+        raise SnapshotDataError(
+            f"m_Data inválido: el mod devolvió el jugador {reported} y se pidió {expected}"
+        )
+    return count
 
 
 def complete(
@@ -358,22 +474,17 @@ def complete(
 
     if code == "ok":
         try:
-            count = validate_snapshot(data)
-            expected = str((row or {}).get("player_uid") or "")
-            player = data.get("player") if isinstance(data, dict) else None
-            reported = str(player.get("steam64")) if isinstance(player, dict) else ""
-            if expected and reported != expected:
-                raise SnapshotDataError(
-                    f"m_Data inválido: el mod devolvió el jugador {reported} y se pidió {expected}"
-                )
+            count = _validated(data, row)
         except SnapshotDataError as exc:
             audit.finish_inventory_op(cfg.db_path, order_id, "bad_data", None, str(exc), at=received)
             body = _body(ok=False, status=status, result="bad_data", detail=str(exc))
             return 502, body
 
-        raw_source = data.get("source") if isinstance(data, dict) else None
-        source = SOURCE_DISCONNECT if raw_source == SOURCE_DISCONNECT else SOURCE_LIVE
+        source = _source_of(data)
         taken_at = _taken_at(data, received)
+        # Última foto válida del jugador: la «de antes» de la próxima edición.
+        steam64 = str((row or {}).get("player_uid") or _snapshot_steam(data))
+        audit.save_inventory_photo(cfg.db_path, steam64, data, source=source, at=received)
 
     audit.finish_inventory_op(cfg.db_path, order_id, code, count, detail, at=received)
     ok = code in ("ok", "not_online", "not_alive")
@@ -386,3 +497,230 @@ def complete(
         taken_at=taken_at,
         detail=detail,
     )
+
+
+def complete_edit(
+    cfg: Config,
+    order_id: str,
+    row: dict[str, Any] | None,
+    doc: dict[str, Any] | None,
+) -> tuple[int, dict[str, Any]]:
+    """Cierra una edición (§2) y construye `(http_status, cuerpo)`.
+
+    - `ok`: 200 con la foto nueva validada (y la guarda como «de después»).
+    - `queued`: 202, orden no final; la fila de auditoría sigue abierta.
+    - código de §1.4 (`not_found`, `bad_class`, ...): 200 con ese `result`.
+    """
+    received = time.time()
+    status = str((row or {}).get("status") or "unknown")
+
+    if doc is None:
+        result = str((row or {}).get("result") or status)
+        detail = str((row or {}).get("detail") or "sin resultado del mod")
+        audit.finish_inventory_op(cfg.db_path, order_id, result, None, detail, at=received)
+        return 200, _body(
+            ok=False, status=status, result=result, detail=detail, order_id=order_id
+        )
+
+    code = str(doc.get("m_Result") or "failed")
+    detail = str(doc.get("m_Detail") or "")
+    data = doc.get("m_Data")
+
+    if code == adminqueue.QUEUED_RESULT:
+        # §1.5: no final. La orden espera al jugador; la fila sigue abierta.
+        audit.mark_inventory_queued(cfg.db_path, order_id, detail, at=received)
+        body = _body(
+            ok=True,
+            status=orders.QUEUED,
+            result=adminqueue.QUEUED_RESULT,
+            detail=detail,
+            order_id=order_id,
+        )
+        body["id"] = order_id
+        body["pending"] = True
+        return 202, body
+
+    if code == "ok":
+        try:
+            count = _validated(data, row)
+        except SnapshotDataError as exc:
+            audit.finish_inventory_op(
+                cfg.db_path, order_id, "bad_data", None, str(exc), at=received
+            )
+            return 502, _body(
+                ok=False, status=status, result="bad_data", detail=str(exc), order_id=order_id
+            )
+
+        source = _source_of(data)
+        taken_at = _taken_at(data, received)
+        audit.set_inventory_after(cfg.db_path, order_id, data)
+        steam64 = str((row or {}).get("player_uid") or _snapshot_steam(data))
+        audit.save_inventory_photo(cfg.db_path, steam64, data, source=source, at=received)
+        audit.finish_inventory_op(cfg.db_path, order_id, "ok", count, detail, at=received)
+        return 200, _body(
+            ok=True,
+            status="ok",
+            result="ok",
+            data=data,
+            source=source,
+            taken_at=taken_at,
+            detail=detail,
+            order_id=order_id,
+        )
+
+    audit.finish_inventory_op(cfg.db_path, order_id, code, None, detail, at=received)
+    return 200, _body(
+        ok=code in BUSINESS_RESULTS,
+        status=status,
+        result=code,
+        detail=detail,
+        order_id=order_id,
+    )
+
+
+# -- cola de órdenes pendientes (§1.5) --------------------------------------
+
+
+def _snapshot_steam(data: Any) -> str:
+    player = data.get("player") if isinstance(data, dict) else None
+    return str(player.get("steam64")) if isinstance(player, dict) else ""
+
+
+def start_cancel(cfg: Config, steam64: str, pending_id: str, actor: str) -> str:
+    """Encola `inventory_cancel {"id": pending_id}` (§1.5). Devuelve el id del cancel.
+
+    Es una orden sin vuelta atrás propia: el resultado final (`cancelled`) lo
+    escribe el mod en el `outbox` de la orden pendiente, y el sondeo la cierra.
+    """
+    check_channel(cfg, CANCEL_ACTION)
+    try:
+        cancel_id = adminqueue.enqueue(
+            cfg.dayz.profile_dir, CANCEL_ACTION, "", steam64, actor, args={"id": pending_id}
+        )
+    except adminqueue.AdminQueueError as exc:
+        code = 503 if str(exc).startswith("no se pudo encolar") else 400
+        raise InventoryError(f"no se puede encolar la cancelación: {exc}", code) from exc
+    audit.log(
+        cfg.db_path,
+        CANCEL_ACTION,
+        actor,
+        target=steam64,
+        result="pending",
+        detail=f"orden={cancel_id} cancela la pendiente {pending_id}",
+    )
+    return cancel_id
+
+
+def poll_queued_orders(cfg: Config) -> list[dict[str, Any]]:
+    """Resuelve las órdenes en cola y cierra su auditoría. Devuelve las cerradas.
+
+    Idempotente: si el mod aún no ha dejado resultado final la orden sigue
+    `queued` y no se toca nada; si lo dejó, `resolve_order` la cierra y aquí se
+    guarda la foto de después (o el código) en `inventory_ops`.
+    """
+    closed: list[dict[str, Any]] = []
+    for order_id in audit.queued_order_ids(cfg.db_path):
+        captured: dict[str, Any] = {}
+        row = orders.resolve_order(cfg, order_id, capture=captured)
+        if row is None or row.get("status") == orders.QUEUED:
+            continue  # sigue esperando al jugador
+        complete_edit(cfg, order_id, row, captured.get("doc"))
+        closed.append(row)
+    return closed
+
+
+async def queued_poller(cfg: Config, interval: float = POLL_QUEUED_INTERVAL_SECONDS) -> None:
+    """Tarea del ciclo de vida de la app: sondea las órdenes en cola cada `interval` s.
+
+    La BD rota no debe matar el sondeo: el error se ignora hasta el siguiente
+    ciclo. Al cerrar la app la tarea se cancela (`CancelledError` propaga).
+    """
+    delay = max(0.01, float(interval))
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            await asyncio.to_thread(poll_queued_orders, cfg)
+        except (sqlite3.Error, OSError):
+            continue
+
+
+def pending_orders(cfg: Config, steam64: str) -> list[dict[str, Any]]:
+    """Órdenes `queued` de un jugador, en la forma que consume la interfaz."""
+    out: list[dict[str, Any]] = []
+    for row in audit.player_queued_orders(cfg.db_path, steam64):
+        net = _loads_or_none(row.get("net"))
+        item_path = _loads_or_none(row.get("item_path"))
+        created = row.get("created")
+        out.append(
+            {
+                "id": row["id"],
+                "action": row["action"],
+                "type": row.get("item_type") or "",
+                "net": net,
+                "path": item_path,
+                "created": created,
+                "created_iso": _iso(created),
+                "actor": row.get("actor") or "",
+                "detail": row.get("detail") or "",
+            }
+        )
+    return out
+
+
+def _loads_or_none(value: Any) -> Any:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return json.loads(value)
+    except ValueError:
+        return None
+
+
+def _iso(stamp: Any) -> str | None:
+    if not isinstance(stamp, (int, float)) or isinstance(stamp, bool):
+        return None
+    import datetime as dt
+
+    return dt.datetime.fromtimestamp(float(stamp)).isoformat(timespec="seconds")
+
+
+def check_confirm(body: dict[str, Any]) -> None:
+    """`confirm: true` explícito en el cuerpo (§5: sin confirmación, 400)."""
+    value = body.get("confirm")
+    if value is not True and str(value).strip().lower() not in ("true", "1", "on", "yes"):
+        raise InventoryError("falta 'confirm: true' en el cuerpo de la petición", 400)
+
+
+def request_type(value: Any) -> str:
+    """Valida el formato de `type` (§2, §5): la existencia la decide el mod."""
+    if not isinstance(value, str) or not TYPE_PATTERN.match(value):
+        raise InventoryError(
+            "'type' inválido: se espera una clase de 1-64 caracteres [A-Za-z0-9_]", 400
+        )
+    return value
+
+
+def request_net(value: Any) -> list[int]:
+    """Valida el formato de `net` en la petición (400, no 502: es del panel)."""
+    problem = _net_problem(value)
+    if problem:
+        raise InventoryError(problem, 400)
+    return list(value)
+
+
+def request_path(value: Any) -> list[Any]:
+    """Valida el formato de `path` en la petición (§1.5)."""
+    problem = _path_problem(value)
+    if problem:
+        suffix = f".path{problem[0]}" if problem[0] else ".path"
+        raise InventoryError(f"{suffix}: {problem[1]}", 400)
+    return list(value)
+
+
+def request_quantity(value: Any) -> int | None:
+    """`quantity` opcional: entero 1..1000000, o None."""
+    if value is None:
+        return None
+    if not _is_int(value) or value < 1 or value > 1_000_000:
+        raise InventoryError("'quantity' inválido: entero entre 1 y 1000000", 400)
+    return value

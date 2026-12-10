@@ -44,6 +44,8 @@ class DayzConfig:
     profile_dir: Path | None = None
     players_db: Path | None = None
     adm_glob: str = "*.ADM"
+    # V2b §8.3: `types.xml` de la misión (ruta o glob) para el buscador de clases.
+    types_xml: Path | None = None
 
 
 @dataclass
@@ -235,6 +237,7 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
         profile_dir=_resolve(dayz.get("profile_dir"), "dayz.profile_dir", base),
         players_db=_resolve(dayz.get("players_db"), "dayz.players_db", base),
         adm_glob=_as_str(dayz.get("adm_glob"), "dayz.adm_glob", "*.ADM") or "*.ADM",
+        types_xml=_resolve(dayz.get("types_xml"), "dayz.types_xml", base),
     )
     cfg.rcon = RconConfig(
         host=_as_str(rcon.get("host"), "rcon.host", "127.0.0.1"),

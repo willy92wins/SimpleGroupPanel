@@ -23,7 +23,7 @@ Pega el hash argon2 que imprime en `panel.toml`, sección `[auth]`, clave `passw
 ### 2. Rutas en `panel.toml`
 
 - `[server]`: `bind`, `port`, `data_dir` (ahí viven `panel.db`, el certificado y `backups/`).
-- `[dayz]`: `profile_dir` = carpeta `-profiles=` del servidor (dentro está `SimpleGroup/` y los `.ADM`); `players_db` = ruta a `storage_1/players.db` de la misión; `adm_glob`.
+- `[dayz]`: `profile_dir` = carpeta `-profiles=` del servidor (dentro está `SimpleGroup/` y los `.ADM`); `players_db` = ruta a `storage_1/players.db` de la misión; `adm_glob`; `types_xml` = ruta (o glob) a los `types.xml` de la misión, solo para el buscador de clases de V2b (vacío = buscador desactivado).
 - `[rcon]`: `host`, `port`, `password` (o la variable de entorno `SGPANEL_RCON_PASSWORD`, que gana al fichero).
 - `[reset]`: `mode` = `delete` (por defecto, verificado: `DELETE FROM Players WHERE UID=?`, exige jugador fuera de RCon y última línea ADM de desconexión, con backup previo), `alive0` (`UPDATE Players SET Alive=0`, también verificado), `pending` (botón deshabilitado, la API devuelve 409) o `queued`.
 
@@ -64,8 +64,24 @@ Requiere un mod con **canal de órdenes v2** (`m_Version: 2` en `status.json` y 
 - `POST /api/players/{steam64}/inventory/snapshot` (con sesión y CSRF, como el resto de rutas que escriben): encola `inventory_snapshot`, espera el resultado con los plazos del canal (`3 * m_PollSeconds + 10` s, más 30 s de cortesía si el mod ya cogió la orden) y devuelve `{status, result, data, source, taken_at}`.
 - `source` es `live` para una foto en vivo y `disconnect` cuando el mod devuelve la foto guardada al desconectarse (`docs/SPEC-V2.md` §1.5); `taken_at` es la fecha que dé el mod o, si no la manda, el momento en que el panel recibió la foto.
 - `not_online` y `not_alive` llegan con HTTP 200 y ese `result`: significan que el mod no pudo leer el inventario, no un error del panel. Canal no vivo: `503`. `m_Data` malformado o fuera de límites (profundidad > 6, más de 400 objetos): `502` controlado, sin traza.
-- Cada consulta queda en `inventory_ops` de `panel.db` (quién, cuándo, Steam64, acción, resultado y número de objetos) y en la auditoría. La foto no se guarda en la base de datos.
+- Cada consulta queda en `inventory_ops` de `panel.db` (quién, cuándo, Steam64, acción, resultado y número de objetos) y en la auditoría. Desde V2b, además, la última foto válida de cada jugador se guarda comprimida (zlib) en `inventory_photos`: es la «foto de antes» de la siguiente edición.
 - Un `outbox/<id>.json` de más de 256 KB se trata como `failed` («snapshot too large»), según el contrato v2.
+
+## V2b — editar el inventario (borrar y añadir piezas)
+
+Requiere el mismo canal v2 que la V2a, con `inventory_remove` e `inventory_add` en `m_Actions` (y `inventory_cancel` para cancelar pendientes). Sin esa acción el endpoint responde `409` con «el mod no soporta inventory_remove/add (actualízalo)».
+
+- `POST /api/players/{steam64}/inventory/remove` `{net | path, type, confirm: true}`: borra la pieza (y su contenido) del jugador conectado (por `net`) o de la cola por ruta (`path`, §1.5).
+- `POST /api/players/{steam64}/inventory/add` `{type, parent_net | parent_path | null, quantity | null, confirm: true}`: añade una pieza al inventario del jugador o dentro de un contenedor.
+- `GET /api/players/{steam64}/inventory/pending`: órdenes `queued` de ese jugador (jugador desconectado, §1.5), con el objeto afectado y su fecha.
+- `POST /api/players/{steam64}/inventory/pending/{id}/cancel` `{confirm: true}`: encola `inventory_cancel` para retirar la pendiente; el mod deja `cancelled` en su resultado.
+- `GET /api/inventory/classes?q=texto`: hasta 50 clases de `[dayz] types_xml` (búsqueda sin distinguir mayúsculas). Sin `types_xml` responde `{"available": false, "classes": []}` y la interfaz usa un campo de texto libre.
+
+Respuestas (formato al del snapshot: `{ok, status, result, data, source, taken_at, detail}`): `ok` → 200 con la foto nueva ya validada; `queued` → **202** con `id` y `pending: true`; `not_found`, `type_mismatch`, `bad_class`, `no_space`, `cancelled`, `expired`, `not_online`, `not_alive` → 200 con ese `result` (no son errores del panel); canal no vivo → 503; sin `confirm` → 400; `net`/`path`/`type`/`quantity` con formato inválido → 400.
+
+- **Cola al reconectar**: si el jugador no está conectado, el mod encola la edición y responde `queued` (resultado no final). El panel deja la orden en `queued`, no consume su `outbox` y la vuelve a mirar cada 60 s con una tarea en segundo plano; mientras siga en cola no caduca por plazo: la cierra el mod cuando el jugador vuelve (aplicada, `not_found` «character changed» si el personaje es nuevo, `expired` a los 30 días) o el panel cuando se cancela.
+- **Auditoría**: cada edición queda en `inventory_ops` con `type`, `net`/`path`, el resultado y las fotos de antes (la última foto válida que tuviera el panel de ese jugador) y de después, comprimidas con zlib. La tabla se migra sola si viene de la V2a (`ALTER TABLE`). Tras `not_found` o `type_mismatch` no se reintenta nada.
+- El panel no escribe `players.db` ni `groups.json` para inventario: la fuente de verdad es el mod.
 
 ## Mapa
 

@@ -1,12 +1,16 @@
 """Resolución de órdenes panel -> mod: plazos y estado final (V1.5).
 
-Contrato: `docs/ADMIN-QUEUE.md` §Plazos del panel.
+Contrato: `docs/ADMIN-QUEUE.md` §Plazos del panel; resultado no final `queued`
+en `docs/SPEC-V2.md` §1.5.
 
 - Espera de resultado: `3 * m_PollSeconds + 10` s.
 - Al vencer, el panel intenta borrar `inbox/<id>.json`:
     * lo borra      -> `cancelled` (la orden no se aplicó)
     * ya no estaba  -> el mod la cogió; 30 s más de cortesía al `outbox`
                        y, si no llega, `unknown`.
+- `m_Result = "queued"` NO es final: la orden pasa a `queued`, su `outbox` no se
+  consume (el mod lo reescribe con el resultado final al reconectar) y no se le
+  aplican los plazos de arriba.
 El reloj se inyecta (`now`) para que los tests no duerman.
 """
 
@@ -21,6 +25,10 @@ from .sources import adminqueue
 
 TERMINAL = ("ok", "error", "cancelled")
 OPEN = ("pending", "unknown")
+# §1.5: estado no terminal de una orden que espera al jugador desconectado.
+QUEUED = adminqueue.QUEUED_RESULT
+# Estados desde los que se puede cerrar una orden (incluye `queued`).
+CLOSABLE = OPEN + (QUEUED,)
 
 # Cortesía extra cuando el mod ya cogió la orden del inbox (contrato).
 EXTRA_GRACE_SECONDS = 30.0
@@ -64,6 +72,8 @@ def resolve_order(
     consumirlo (la foto de inventario viaja en él).
 
     Idempotente: un estado terminal no vuelve a auditarse ni a tocar el canal.
+    Una orden `queued` solo se cierra cuando el mod deja un resultado final en
+    su mismo `outbox`; mientras tanto no se consume ni caduca por plazo.
     """
     stamp = time.time() if now is None else float(now)
     row = audit.get_order(cfg.db_path, order_id)
@@ -83,10 +93,18 @@ def resolve_order(
             capture["doc"] = result_doc
         code = str(result_doc.get("m_Result") or "failed")
         detail = str(result_doc.get("m_Detail") or "")
-        closed = _close(cfg, row, "ok" if code == "ok" else "error", code, detail, stamp)
+        if code == QUEUED:
+            # No final (§1.5): la orden espera al jugador. El outbox se queda.
+            return _mark_queued(cfg, row, detail, stamp)
+        status = "ok" if code == "ok" else "cancelled" if code == "cancelled" else "error"
+        closed = _close(cfg, row, status, code, detail, stamp)
         if closed is not None and profile:
             adminqueue.consume_result(profile, order_id)
         return closed
+
+    if row["status"] == QUEUED:
+        # Sin outbox y en cola: no es un plazo vencido, es una orden esperando.
+        return row
 
     channel = adminqueue.channel_status(profile, now=stamp)
     deadline = row["created"] + adminqueue.result_wait_seconds(_poll_seconds(cfg, channel))
@@ -118,6 +136,46 @@ def resolve_order(
     )
 
 
+def _target(row: dict[str, Any]) -> str:
+    if row["player_uid"] and not row["group_id"]:
+        return row["player_uid"]  # órdenes de inventario: no hay grupo
+    if row["player_uid"]:
+        return f"{row['group_id']}/{row['player_uid']}"
+    return row["group_id"]
+
+
+def _mark_queued(
+    cfg: Config,
+    row: dict[str, Any],
+    detail: str,
+    stamp: float,
+) -> dict[str, Any]:
+    """Pasa la orden a `queued` (§1.5) sin tocar su `outbox`."""
+    if row["status"] == QUEUED:
+        return row
+    transitioned = audit.update_order(
+        cfg.db_path,
+        row["id"],
+        status=QUEUED,
+        result=QUEUED,
+        detail=detail,
+        updated=stamp,
+        expected=OPEN,
+    )
+    if not transitioned:  # otro hilo/petición la movió antes
+        return audit.get_order(cfg.db_path, row["id"]) or row
+    audit.log(
+        cfg.db_path,
+        row["action"],
+        row["actor"],
+        target=_target(row),
+        result=QUEUED,
+        detail=f"orden={row['id']} en cola del mod: el jugador no está conectado (§1.5)",
+        at=stamp,
+    )
+    return audit.get_order(cfg.db_path, row["id"]) or row
+
+
 def _close(
     cfg: Config,
     row: dict[str, Any],
@@ -134,18 +192,15 @@ def _close(
         result=result,
         detail=detail,
         updated=stamp,
-        expected=OPEN,
+        expected=CLOSABLE,
     )
     if not transitioned:  # otro hilo/petición cerró antes: no duplicar auditoría
         return audit.get_order(cfg.db_path, row["id"])
-    target = row["group_id"] if not row["player_uid"] else f"{row['group_id']}/{row['player_uid']}"
-    if row["player_uid"] and not row["group_id"]:
-        target = row["player_uid"]  # órdenes de inventario: no hay grupo
     audit.log(
         cfg.db_path,
         row["action"],
         row["actor"],
-        target=target,
+        target=_target(row),
         result=result if status != "ok" else "ok",
         detail=f"orden={row['id']} m_Result={result} m_Detail={detail}",
         at=stamp,

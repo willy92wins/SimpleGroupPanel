@@ -16,6 +16,7 @@ session_hours = 12
 profile_dir = ""               # carpeta -profiles= del servidor (contiene SimpleGroup/ y los .ADM)
 players_db = ""                # .../mpmissions/<mision>/storage_1/players.db
 adm_glob = "*.ADM"
+types_xml = ""                 # types.xml de la mision (ruta o glob); vacio = sin buscador de clases
 
 [rcon]
 host = "127.0.0.1"
