@@ -7,7 +7,9 @@ un parámetro (`now`).
 from __future__ import annotations
 
 import datetime as dt
+import email.message
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -23,6 +25,8 @@ STEAM64 = "76561190000000001"
 OTHER_STEAM64 = "76561190000000002"
 ENDPOINT = "https://steamcommunity.com/openid/login"
 SIGNED = "op_endpoint,claimed_id,identity,return_to,response_nonce,assoc_handle"
+#: Respuesta `check_authentication` de OpenID 2.0 bien formada.
+VALID_BODY = f"ns:{oid.OPENID_NS}\nis_valid:true\n"
 
 
 def _ts(iso: str) -> float:
@@ -72,7 +76,7 @@ def good_params(claimed_id: str | None = None, **overrides: str | None) -> dict[
 class Post:
     """Doble de red: registra llamadas y devuelve la respuesta configurada."""
 
-    def __init__(self, body: str = "is_valid:true\n", error: Exception | None = None) -> None:
+    def __init__(self, body: str = VALID_BODY, error: Exception | None = None) -> None:
         self.body = body
         self.error = error
         self.calls: list[tuple[str, dict[str, str]]] = []
@@ -198,6 +202,16 @@ def test_wrong_mode() -> None:
 
 
 @pytest.mark.parametrize(
+    "ns",
+    [None, "", "http://openid.net/signon/1.1", " http://specs.openid.net/auth/2.0"],
+)
+def test_callback_requires_openid_2_namespace(ns: str | None) -> None:
+    """Hallazgo 12: el callback solo vale si trae `openid.ns` 2.0 exacto."""
+    params = good_params(**{"openid.ns": ns})
+    assert reason_of(params) == "ns"
+
+
+@pytest.mark.parametrize(
     "return_to",
     [
         f"{PUBLIC}/auth/steam/return?state={STATE}&evil=1",  # prefijo engañoso
@@ -239,6 +253,7 @@ def test_foreign_op_endpoint() -> None:
         "https://steamcommunity.com/openid/id/76561180000000001",  # prefijo ajeno
         "https://steamcommunity.com/openid/id/",
         "",
+        f"https://steamcommunity.com/openid/id/{STEAM64}\n",  # `$` admitía el salto de línea
     ],
 )
 def test_foreign_or_invalid_claimed_id(claimed: str) -> None:
@@ -294,7 +309,7 @@ def test_replay_is_rejected_before_opening_a_session() -> None:
 
 
 def test_is_valid_false_does_not_consume_the_nonce() -> None:
-    post, consumer = Post(body="is_valid:false\n"), Consumer()
+    post, consumer = Post(body=f"ns:{oid.OPENID_NS}\nis_valid:false\n"), Consumer()
     with pytest.raises(oid.OpenIdError) as excinfo:
         verify(good_params(), post=post, consumer=consumer)
     assert excinfo.value.reason == "is_valid"
@@ -302,7 +317,7 @@ def test_is_valid_false_does_not_consume_the_nonce() -> None:
 
 
 def test_unexpected_body_is_not_valid() -> None:
-    post, consumer = Post(body="ns:http://specs.openid.net/auth/2.0\n"), Consumer()
+    post, consumer = Post(body=f"ns:{oid.OPENID_NS}\n"), Consumer()
     with pytest.raises(oid.OpenIdError) as excinfo:
         verify(good_params(), post=post, consumer=consumer)
     assert excinfo.value.reason == "is_valid"
@@ -322,6 +337,36 @@ def test_earlier_failure_never_calls_the_network() -> None:
     with pytest.raises(oid.OpenIdError):
         verify(good_params(**{"openid.mode": "cancel"}), post=post)
     assert post.calls == []
+
+
+# -- hallazgo 12: forma estricta de la respuesta de Steam -------------------
+
+
+def test_valid_check_authentication_response_is_accepted() -> None:
+    """La respuesta buena de OpenID 2.0 (namespace + una sola línea true) vale."""
+    post = Post(body=f"ns:{oid.OPENID_NS}\nis_valid:true\n")
+    assert verify(good_params(), post=post) == STEAM64
+    assert len(post.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "what"),
+    [
+        ("is_valid:true\n", "sin línea ns"),
+        (f"ns:http://openid.net/signon/1.1\nis_valid:true\n", "ns ajeno"),
+        (f"ns:{oid.OPENID_NS}\nis_valid:true\nis_valid:false\n", "contradictoria"),
+        (f"ns:{oid.OPENID_NS}\nis_valid:false\nis_valid:true\n", "contradictoria al revés"),
+        (f"ns:{oid.OPENID_NS}\nis_valid:true\nis_valid:true\n", "dos líneas true"),
+        (f"ns:{oid.OPENID_NS}\nis_valid:true\ngarbage\n", "línea sin formato"),
+    ],
+)
+def test_ambiguous_check_authentication_response_is_rejected(body: str, what: str) -> None:
+    """Hallazgo 12: ni un cuerpo ambiguo ni una respuesta sin formato 2.0 valen."""
+    post, consumer = Post(body=body), Consumer()
+    with pytest.raises(oid.OpenIdError) as excinfo:
+        verify(good_params(), post=post, consumer=consumer)
+    assert excinfo.value.reason == "is_valid", what
+    assert consumer.calls == []  # un cuerpo dudoso no consume el nonce
 
 
 # -- almacén de nonces (panel.db) ------------------------------------------
@@ -376,35 +421,101 @@ def test_consume_nonce_db_purges_older_than_a_day(tmp_path) -> None:
 # -- http_post --------------------------------------------------------------
 
 
+class FakeHTTPResponse:
+    def __init__(self, body: bytes = b"", status: int = 200) -> None:
+        self.body = body
+        self.status = status
+
+    def __enter__(self) -> "FakeHTTPResponse":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self.body
+
+
+class FakeOpener:
+    def __init__(self, response: FakeHTTPResponse | Exception) -> None:
+        self.response = response
+        self.calls: list[tuple[urllib.request.Request, float | None]] = []
+
+    def open(self, request, timeout=None):
+        self.calls.append((request, timeout))
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
 def test_http_post_uses_verified_tls_and_timeout(monkeypatch) -> None:
     seen: dict[str, Any] = {}
+    opener = FakeOpener(FakeHTTPResponse(b"ns:x\nis_valid:true\n"))
 
-    class FakeResponse:
-        def __enter__(self) -> "FakeResponse":
-            return self
+    def build():
+        seen["opener"] = opener
+        return opener
 
-        def __exit__(self, *_exc: object) -> None:
-            return None
-
-        def read(self) -> bytes:
-            return b"is_valid:true\n"
-
-    def fake_urlopen(request, timeout=None, context=None):
-        seen["request"] = request
-        seen["timeout"] = timeout
-        seen["context"] = context
-        return FakeResponse()
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(oid, "_build_opener", build)
     body = oid.http_post(ENDPOINT, {"openid.mode": "check_authentication"}, timeout=3.5)
-    assert body == "is_valid:true\n"
-    request = seen["request"]
+    assert body == "ns:x\nis_valid:true\n"
+    request, timeout = opener.calls[-1]
     assert request.full_url == ENDPOINT
     assert request.get_method() == "POST"
     assert request.get_header("Content-type") == "application/x-www-form-urlencoded"
     assert request.data == b"openid.mode=check_authentication"
-    assert seen["timeout"] == 3.5
-    context = seen["context"]
-    assert isinstance(context, ssl.SSLContext)
-    assert context.verify_mode == ssl.CERT_REQUIRED
-    assert context.check_hostname is True
+    assert timeout == 3.5
+    assert seen["opener"] is opener
+
+
+def test_default_opener_uses_verified_tls(monkeypatch) -> None:
+    real_create = ssl.create_default_context
+    created: dict[str, ssl.SSLContext] = {}
+
+    def record_context() -> ssl.SSLContext:
+        context = real_create()
+        created["context"] = context
+        return context
+
+    monkeypatch.setattr(oid.ssl, "create_default_context", record_context)
+    opener = oid._build_opener()
+    https = [h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler)]
+    assert len(https) == 1
+    assert https[0]._context is created["context"]
+    assert created["context"].verify_mode == ssl.CERT_REQUIRED
+    assert created["context"].check_hostname is True
+
+
+def test_default_opener_refuses_to_follow_redirects() -> None:
+    """Hallazgo 12: el opener lleva el handler que no sigue 3xx."""
+    opener = oid._build_opener()
+    redirects = [h for h in opener.handlers if isinstance(h, urllib.request.HTTPRedirectHandler)]
+    assert len(redirects) == 1
+    assert redirects[0].redirect_request(
+        urllib.request.Request(ENDPOINT, data=b"x"),
+        None,
+        302,
+        "Found",
+        {},
+        "https://evil.example/openid",
+    ) is None
+
+
+def test_http_post_rejects_a_3xx_response(monkeypatch) -> None:
+    """Hallazgo 12: aunque llegue como respuesta, un 3xx no es un cuerpo válido."""
+    response = FakeHTTPResponse(b"ns:x\nis_valid:true\n", status=302)
+    monkeypatch.setattr(oid, "_build_opener", lambda: FakeOpener(response))
+    with pytest.raises(oid.OpenIdError) as excinfo:
+        oid.http_post(ENDPOINT, {"openid.mode": "check_authentication"})
+    assert excinfo.value.reason == "redirect"
+
+
+def test_http_post_rejects_a_3xx_http_error(monkeypatch) -> None:
+    """El handler sin redirecciones lanza `HTTPError` con el 3xx: motivo propio."""
+    error = urllib.error.HTTPError(
+        ENDPOINT, 302, "Found", email.message.Message(), None
+    )
+    monkeypatch.setattr(oid, "_build_opener", lambda: FakeOpener(error))
+    with pytest.raises(oid.OpenIdError) as excinfo:
+        oid.http_post(ENDPOINT, {"openid.mode": "check_authentication"})
+    assert excinfo.value.reason == "redirect"
