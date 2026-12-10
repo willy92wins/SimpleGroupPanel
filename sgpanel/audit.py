@@ -270,7 +270,7 @@ def writer(conn: sqlite3.Connection, entry: AuditEntry) -> None:
         "INSERT INTO audit (at, action, actor, steam64, session_id, ip, target, result, detail) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
-            time.time(),
+            time.time() if entry.at is None else float(entry.at),
             entry.action,
             actor.label or actor.steam64,
             actor.steam64,

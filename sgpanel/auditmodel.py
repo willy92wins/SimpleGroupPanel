@@ -31,6 +31,7 @@ class AuditEntry:
     target: str = ""
     result: str = "ok"
     detail: str = ""
+    at: float | None = None  # None = hora de escritura; el barrido pasa la de vencimiento
 
 
 AuditWriter = Callable[[sqlite3.Connection, AuditEntry], None]

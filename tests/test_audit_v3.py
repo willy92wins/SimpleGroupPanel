@@ -331,3 +331,21 @@ def test_purge_desactivada_no_borra_nada(tmp_path):
     assert audit.purge_older_than(db, 0, T0) == 0
     assert audit.purge_older_than(db, -1, T0) == 0
     assert len(audit.query(db)) == 1
+
+
+def test_writer_uses_entry_time_when_given(tmp_path):
+    """`AuditEntry.at` fija la hora de la fila; sin ella, la de escritura."""
+    from sgpanel import audit
+    from sgpanel.auditmodel import Actor, AuditEntry
+
+    db = tmp_path / "panel.db"
+    audit.init_db(db)
+    actor = Actor("76561190000000001", "s1", "127.0.0.1")
+    conn = audit.connect(db)
+    try:
+        audit.writer(conn, AuditEntry("session_end", actor, at=1234.0))
+        conn.commit()
+        (at,) = conn.execute("SELECT at FROM audit WHERE action = 'session_end'").fetchone()
+    finally:
+        conn.close()
+    assert at == 1234.0

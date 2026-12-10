@@ -157,6 +157,7 @@ def _finish_row(
             actor,
             target=f"session:{session_id}",
             detail=reason,
+            at=float(at),
         ),
     )
     return True

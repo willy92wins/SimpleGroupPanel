@@ -549,3 +549,17 @@ def test_history_filters_by_steam_and_paginates(tmp_path: Path):
         first.session_id,
     ]
     assert len(sessions.history(db, None, 999999, None)) == 4  # límite acotado, no rompe
+
+
+def test_sweep_audit_entry_carries_expiry_time(tmp_path: Path):
+    """El session_end del barrido lleva la hora de vencimiento, no la de detección."""
+    db = tmp_path / "panel.db"
+    sessions.init(db)
+    write, entries = memory_writer()
+    _open(db, write, 0.0)
+    entries.clear()
+
+    sessions.sweep(db, 5000.0, IDLE, ABSOLUTE, write)
+
+    (end,) = _endings(entries)
+    assert end.at == 1800.0

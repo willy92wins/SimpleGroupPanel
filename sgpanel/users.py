@@ -18,28 +18,11 @@ import sqlite3
 from pathlib import Path
 from typing import Callable
 
-from . import audit
+from . import audit, perms
 from .auditmodel import Actor, AuditEntry, AuditWriter
 
-# Catálogo cerrado de permisos, copiado literalmente de SPEC-V3 §4 (mismo orden
-# que la tabla). La fuente de verdad será ``perms.PERMISSIONS`` (otro carril);
-# el integrador sustituirá esta copia local por ese import. Un permiso fuera de
-# aquí es un error en ``grant``.
-PERMISSIONS: tuple[str, ...] = (
-    "players.view",
-    "map.view",
-    "inventory.view",
-    "inventory.edit",
-    "players.kick",
-    "players.ban",
-    "players.reset",
-    "groups.manage",
-    "incidents.view",
-    "incidents.manage",
-    "audit.view",
-    "users.view",
-    "perms.grant",
-)
+# Catálogo cerrado de permisos: la fuente de verdad es ``perms.PERMISSIONS`` (SPEC-V3 §4).
+PERMISSIONS = perms.PERMISSIONS
 
 # Nombres de auditoría. El vocabulario del resto del panel son verbos sueltos
 # («kick», «ban», «reset»), así que aquí van «grant», «revoke», «disable» y

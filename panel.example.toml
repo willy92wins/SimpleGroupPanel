@@ -23,7 +23,6 @@ owner_steam64 = []             # mode = "steam": uno o más; dueños irrevocable
 idle_minutes = 30              # mode = "steam": cierre por inactividad
 absolute_hours = 12            # mode = "steam": tope absoluto de sesión
 emergency_link = false         # true: permite `python -m sgpanel emergency-link` (acceso de emergencia)
-emergency_password = ""        # contraseña de emergencia (no hay formulario en la web de V3)
 
 [dayz]
 profile_dir = ""               # carpeta -profiles= del servidor (contiene SimpleGroup/ y los .ADM)

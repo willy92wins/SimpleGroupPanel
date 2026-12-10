@@ -62,9 +62,6 @@ class AuthConfig:
     absolute_hours: int = 12
     # V3 §12: permite `python -m sgpanel emergency-link`.
     emergency_link: bool = False
-    # V3 §2 (BRIEF): contraseña de emergencia. La web de V3 no tiene formulario
-    # de contraseña (§12); se acepta por compatibilidad con el enunciado.
-    emergency_password: str = ""
 
 
 @dataclass
@@ -504,7 +501,6 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
         idle_minutes=_as_int(auth.get("idle_minutes"), "auth.idle_minutes", 30),
         absolute_hours=_as_int(auth.get("absolute_hours"), "auth.absolute_hours", 12),
         emergency_link=_as_bool(auth.get("emergency_link"), "auth.emergency_link", False),
-        emergency_password=_as_str(auth.get("emergency_password"), "auth.emergency_password", ""),
     )
     cfg.dayz = DayzConfig(
         profile_dir=_resolve(dayz.get("profile_dir"), "dayz.profile_dir", base),

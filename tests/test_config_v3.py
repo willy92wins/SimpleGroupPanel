@@ -147,8 +147,7 @@ def test_explicit_values_are_parsed(tmp_path: Path):
             server=f'bind = "127.0.0.1"\npublic_url = "{PUBLIC_URL}/"\ntls = "proxy"\n'
             'trusted_proxies = ["10.0.0.0/8"]',
             auth=f'mode = "steam"\nowner_steam64 = [" {STEAM_A} ", "{STEAM_B}"]\n'
-            "idle_minutes = 15\nabsolute_hours = 6\nemergency_link = true\n"
-            'emergency_password = "no-usar"',
+            "idle_minutes = 15\nabsolute_hours = 6\nemergency_link = true",
             ratelimit="per_ip_per_minute = 30\nlogin_per_ip_per_minute = 3",
             conflict='scope = "all"\ninclude_owner = false\ngrace_seconds = 5\n'
             "recent_logout_minutes = 10",
@@ -161,7 +160,6 @@ def test_explicit_values_are_parsed(tmp_path: Path):
     assert cfg.auth.idle_minutes == 15
     assert cfg.auth.absolute_hours == 6
     assert cfg.auth.emergency_link is True
-    assert cfg.auth.emergency_password == "no-usar"
     assert cfg.ratelimit.per_ip_per_minute == 30
     assert cfg.ratelimit.login_per_ip_per_minute == 3
     assert cfg.conflict.scope == "all"
