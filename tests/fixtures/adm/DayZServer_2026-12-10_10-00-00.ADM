@@ -1,0 +1,9 @@
+AdminLog started on 2026-12-10 at 10:00:00
+10:00:05 | Player "Alice" (id=AliceAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= pos=<100.0, 200.0, 5.0>) is connected
+10:00:06 | Player "Bob" (id=BobBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=) is connecting
+10:00:07 | Player "Bob" (id=BobBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB= pos=<10.5, 20.5, 1.5>) is connected
+10:05:00 | Player "Carol" (id=CarolCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC= pos=<1.0, 2.0, 3.0>) is connected
+10:30:05 | Player "Alice" (id=AliceAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= pos=<110.0, 210.0, 5.0>) has been disconnected
+11:00:00 | Player "Alice" (id=AliceAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= pos=<0.0, 0.0, 0.0>) is connected
+11:20:00 | Player "Bob" (id=BobBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB= pos=<12.0, 22.0, 1.5>) performed EmoteThroat
+12:00:00 | Player "Dave" (id=DaveDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD= pos=<5.0, 5.0, 5.0>) has been disconnected
