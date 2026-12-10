@@ -11,12 +11,20 @@ en `docs/SPEC-V2.md` §1.5.
 - `m_Result = "queued"` NO es final: la orden pasa a `queued`, su `outbox` no se
   consume (el mod lo reescribe con el resultado final al reconectar) y no se le
   aplican los plazos de arriba.
+- Carrera del «plazo vencido» (V2q): el mod ejecuta la orden, escribe el
+  `outbox` y DESPUÉS borra el `inbox` (`LFPG_AdminQueue.c`, paso 5). Si el panel
+  borra el `inbox` justo en medio, la orden sí se aplicó. Por eso:
+    * tras cancelar por plazo, una última lectura del `outbox` en la misma
+      llamada (`resolve_order`);
+    * `reconcile_late` recoge los `outbox` que aparezcan después y pasa la
+      orden al resultado real auditando `order_reconciled`.
 El reloj se inyecta (`now`) para que los tests no duerman.
 """
 
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 from . import audit
@@ -32,6 +40,13 @@ CLOSABLE = OPEN + (QUEUED,)
 
 # Cortesía extra cuando el mod ya cogió la orden del inbox (contrato).
 EXTRA_GRACE_SECONDS = 30.0
+
+# Prefijo del detalle con el que el propio panel cierra una orden por plazo
+# vencido (rama «Plazo vencido»). Es lo que distingue ese cierre del que hace el
+# mod con `m_Result = cancelled`, y lo que `reconcile_late` busca.
+DEADLINE_CANCEL_PREFIX = "sin respuesta del mod en"
+# Acción de auditoría al conciliar un resultado que llegó tarde (V2q).
+RECONCILED_ACTION = "order_reconciled"
 
 # Clave de `kv` donde el panel recuerda el último `m_PollSeconds` visto: si el
 # mod se cae, el plazo se calcula con el sondeo que tenía, no con el de defecto.
@@ -91,16 +106,7 @@ def resolve_order(
     if result_doc is not None:
         if capture is not None:
             capture["doc"] = result_doc
-        code = str(result_doc.get("m_Result") or "failed")
-        detail = str(result_doc.get("m_Detail") or "")
-        if code == QUEUED:
-            # No final (§1.5): la orden espera al jugador. El outbox se queda.
-            return _mark_queued(cfg, row, detail, stamp)
-        status = "ok" if code == "ok" else "cancelled" if code == "cancelled" else "error"
-        closed = _close(cfg, row, status, code, detail, stamp)
-        if closed is not None and profile:
-            adminqueue.consume_result(profile, order_id)
-        return closed
+        return _close_from_doc(cfg, row, result_doc, stamp, profile)
 
     if row["status"] == QUEUED:
         # Sin outbox y en cola: no es un plazo vencido, es una orden esperando.
@@ -113,12 +119,20 @@ def resolve_order(
 
     # Plazo vencido: retirar la orden del inbox si sigue ahí.
     if profile and adminqueue.cancel(profile, order_id):
+        # V2q: el mod escribe el outbox ANTES de borrar el inbox, así que pudo
+        # ejecutar la orden justo antes de que la retiráramos. Una última
+        # mirada; si ya está, vale ese resultado y no el `cancelled`.
+        late_doc = adminqueue.read_result(profile, order_id)
+        if late_doc is not None:
+            if capture is not None:
+                capture["doc"] = late_doc
+            return _close_from_doc(cfg, row, late_doc, stamp, profile)
         return _close(
             cfg,
             row,
             "cancelled",
             "cancelled",
-            f"sin respuesta del mod en {int(deadline - row['created'])} s: orden retirada del inbox, "
+            f"{DEADLINE_CANCEL_PREFIX} {int(deadline - row['created'])} s: orden retirada del inbox, "
             "no se aplicó",
             stamp,
         )
@@ -206,3 +220,123 @@ def _close(
         at=stamp,
     )
     return audit.get_order(cfg.db_path, row["id"])
+
+
+def _status_for(code: str) -> str:
+    """Estado de la orden para un `m_Result` final (mismo criterio que antes)."""
+    return "ok" if code == "ok" else "cancelled" if code == "cancelled" else "error"
+
+
+def _close_from_doc(
+    cfg: Config,
+    row: dict[str, Any],
+    doc: dict[str, Any],
+    stamp: float,
+    profile: str | Path | None,
+) -> dict[str, Any] | None:
+    """Cierra la orden con el documento del `outbox` y lo consume si es final."""
+    code = str(doc.get("m_Result") or "failed")
+    detail = str(doc.get("m_Detail") or "")
+    if code == QUEUED:
+        # No final (§1.5): la orden espera al jugador. El outbox se queda.
+        return _mark_queued(cfg, row, detail, stamp)
+    closed = _close(cfg, row, _status_for(code), code, detail, stamp)
+    if closed is not None and profile:
+        adminqueue.consume_result(profile, row["id"])
+    return closed
+
+
+def _cancelled_by_deadline(row: dict[str, Any]) -> bool:
+    """True si la orden la cerró el panel por plazo vencido (no el mod).
+
+    El detalle lo escribe `resolve_order`; un `cancelled` del mod lleva su
+    propio `m_Detail` en `detail` (`docs/SPEC-V2.md` §1.4).
+    """
+    return (
+        row.get("status") == "cancelled"
+        and str(row.get("result") or "") == "cancelled"
+        and str(row.get("detail") or "").startswith(DEADLINE_CANCEL_PREFIX)
+    )
+
+
+def _outbox_ids(profile_dir: str | Path | None) -> list[str]:
+    """Ids bien formados que tienen `outbox/<id>.json` (sin leerlos)."""
+    try:
+        entries = list(adminqueue.outbox_dir(profile_dir).iterdir())
+    except (OSError, adminqueue.AdminQueueError):
+        return []
+    ids: list[str] = []
+    for entry in entries:
+        if not entry.name.endswith(".json"):
+            continue
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+        if adminqueue.valid_id(entry.stem):
+            ids.append(entry.stem)
+    return ids
+
+
+def reconcile_late(cfg: Config, now: float | None = None) -> list[dict[str, Any]]:
+    """Concilia resultados que llegan después de cancelar por plazo (V2q).
+
+    El panel ya no mira el `outbox` de una orden terminal, así que un resultado
+    que aparezca tras el `cancelled` por plazo se perdía: la orden decía
+    «cancelada» y el objeto se había quitado o añadido. Aquí se recorre
+    `outbox/` y, por cada resultado cuyo id sea de una orden cerrada así, la
+    orden pasa al resultado real y se audita `order_reconciled` con el estado
+    anterior (`cancelled`) y el nuevo. El documento se devuelve para que el
+    llamante haga lo mismo que con un resultado normal (foto «de después»).
+
+    Idempotente: tras conciliar, la orden ya no está `cancelled` y su `outbox`
+    se consume, así que una segunda pasada no hace nada.
+
+    Devuelve `[{"order_id", "row", "doc"}]` de las conciliadas en esta pasada.
+    """
+    stamp = time.time() if now is None else float(now)
+    profile = cfg.dayz.profile_dir
+    if not profile:
+        return []
+    reconciled: list[dict[str, Any]] = []
+    for order_id in _outbox_ids(profile):
+        row = audit.get_order(cfg.db_path, order_id)
+        if row is None or not _cancelled_by_deadline(row):
+            continue
+        doc = adminqueue.read_result(profile, order_id)
+        if doc is None:  # corrupto o de otro id: no se toca nada
+            continue
+        code = str(doc.get("m_Result") or "failed")
+        detail = str(doc.get("m_Detail") or "")
+        status = QUEUED if code == QUEUED else _status_for(code)
+        transitioned = audit.update_order(
+            cfg.db_path,
+            order_id,
+            status=status,
+            result=code,
+            detail=detail,
+            updated=stamp,
+            expected=("cancelled",),
+        )
+        if not transitioned:  # otro hilo/petición la movió: no duplicar
+            continue
+        if code != QUEUED:  # una cola sigue esperando al jugador (§1.5)
+            adminqueue.consume_result(profile, order_id)
+        previous_detail = str(row.get("detail") or "")
+        audit.log(
+            cfg.db_path,
+            RECONCILED_ACTION,
+            row["actor"],
+            target=_target(row),
+            result=code,
+            detail=(
+                f"orden={order_id} conciliada: {row['result']} (por plazo) -> {code}, "
+                f"m_Detail={detail or '-'}; antes: {previous_detail}"
+            ),
+            at=stamp,
+        )
+        current = audit.get_order(cfg.db_path, order_id)
+        if current is not None:
+            reconciled.append({"order_id": order_id, "row": current, "doc": doc})
+    return reconciled
