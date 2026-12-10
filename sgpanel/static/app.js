@@ -36,8 +36,8 @@ function configureAccount(me) {
   put($(".tabs"), nav);
   bindTabs($$(".tab"), (button) => switchTab(button.dataset.tab));
   $(".account").hidden = false;
-  $("#account-name").textContent = me.name || (me.steam64 ? "Cuenta de Steam" : isPassword() ? "Administración local" : "Acceso de emergencia");
-  $("#account-steam").textContent = me.steam64;
+  $("#account-name").textContent = me.name || (me.steam64 ? "Sin nombre" : isPassword() ? "Administración local" : "Acceso de emergencia");
+  put($("#account-steam"), steamProfileLink(me.steam64, "account-steam"));
   $("#account-role").hidden = !me.owner;
   $("#account-role").textContent = me.steam64 || isPassword() ? "Dueño" : "Emergencia";
   $("#my-sessions").hidden = false;
@@ -80,6 +80,16 @@ function icon(name) {
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
+function steamProfileLink(steam, focus) {
+  const text = esc(steam);
+  if (typeof steam !== "string" || !/^\d{17}$/.test(steam)) return text;
+  const focusAttr = focus ? ` data-focus="${esc(focus)}"` : "";
+  return `<a class="steam-profile mono" href="https://steamcommunity.com/profiles/${text}" target="_blank" rel="noopener noreferrer"${focusAttr}>${text}</a>`;
+}
+function linkedIds(value, focus) {
+  return String(value ?? "").split(/(\b\d{17}\b)/).map((part, index) =>
+    steamProfileLink(part, focus && focus + ":" + index)).join("");
+}
 function recoverFocus(node) {
   if (!node) return;
   let target = node.isConnected ? node : null;
@@ -95,15 +105,15 @@ function put(node, html) {
   recoverFocus(focused);
 }
 function notice(node, message) {
-  node.textContent = message;
+  put(node, linkedIds(message, node.id));
   node.hidden = !message;
 }
 function toast(message, bad = false) {
   const node = $("#toast");
   node.classList.toggle("bad", bad);
-  node.textContent = message;
+  put(node, linkedIds(message, node.id));
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { node.textContent = ""; }, 6500);
+  toast.timer = setTimeout(() => put(node, ""), 6500);
 }
 function csrfToken() {
   const match = document.cookie.match(/(?:^|;\s*)sgp_csrf=([^;]+)/);
@@ -185,8 +195,8 @@ function connection(online) { return online == null ? badge("Sin confirmar", "wa
 function onlineOf(player) { return state.data?.health.rcon.ok && player.steam64 ? player.online : null; }
 function empty(columns, message, error = false) { return `<tr><td class="empty${error ? " error-text" : ""}" colspan="${columns}">${esc(message)}</td></tr>`; }
 function facts(items) {
-  return '<dl class="facts">' + items.map(([label, value, mono, steam]) =>
-    `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${steam ? playerLink(steam, value, "fact:" + label + steam) : esc(value ?? "—")}</dd></div>`).join("") + "</dl>";
+  return '<dl class="facts">' + items.map(([label, value, mono, render = esc]) =>
+    `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${render(value ?? "—")}</dd></div>`).join("") + "</dl>";
 }
 function setCount(id, count) { $(id).textContent = count == null ? "—" : number.format(count); }
 function showDialog(dialog, opener) {
@@ -242,14 +252,14 @@ function renderPlayers() {
   const rows = players?.map((p) => {
     const key = esc(playerKey(p)), event = p.last_event;
     return `<tr data-player="${key}">
-      <td class="identity">${playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p))}<span class="secondary mono">${esc(p.steam64 || "Steam64 no disponible")}</span></td>
+      <td class="identity">${playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p))}<span class="secondary mono">${steamProfileLink(p.steam64 || "Steam64 no disponible", "player-steam:" + playerKey(p))}</span></td>
       <td>${connection(onlineOf(p))}</td><td>${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
       <td>${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
       <td>${esc(event ? eventNames[event.kind] || event.kind : "—")}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
       <td class="mono">${esc(position(event?.position))}</td></tr>`;
   }).join("");
   const direct = !rows && validSteam(needle) && canOpenCard(needle) ?
-    '<tr><td class="empty" colspan="6">' + playerLink(needle, "Abrir ficha de " + needle, "search:" + needle) + "</td></tr>" : "";
+    '<tr><td class="empty" colspan="6">' + playerLink(needle, "Abrir ficha", "search:" + needle) + " · " + steamProfileLink(needle, "search-steam:" + needle) + "</td></tr>" : "";
   put($("#players-body"), rows || direct || empty(6, state.error ? "No se pudo cargar el directorio." : !data ? "Cargando jugadores…" : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !!state.error));
 }
 const configLabels = {
@@ -262,7 +272,7 @@ function renderGroups() {
   const groups = state.data?.groups;
   setCount("#groups-count", groups?.length);
   const rows = groups?.map((g) => `<tr data-group="${esc(g.id)}">
-    <td><button class="row-link" data-focus="group:${esc(g.id)}">${esc(g.name || g.id)}</button><span class="secondary">${playerLink(g.leader_uid, g.leader_name || g.leader_uid || "Sin líder", "leader:" + g.id)}</span></td>
+    <td><button class="row-link" data-focus="group:${esc(g.id)}">${esc(g.name || g.id)}</button><span class="secondary">${g.leader_uid ? playerLink(g.leader_uid, g.leader_name, "leader:" + g.id) : esc(g.leader_name || "Sin líder")}</span></td>
     <td class="num">${esc(g.member_count)}</td><td class="num">${state.data.health.rcon.ok ? esc(g.members_online) : "—"}</td>
     <td class="num">${esc(g.tier)}</td><td class="num">${esc(g.deployed_count)} / ${esc(g.deploy_limit ?? "—")}</td>
     <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(position(g.flag_position))}</td></tr>`).join("");
@@ -316,7 +326,7 @@ function incidentEntity(item) {
   if (entity.kind === "player") {
     const player = state.data?.players.find((p) => p.steam64 === entity.steam64 || p.uid === entity.steam64);
     const steam = player?.steam64 || entity.steam64;
-    return { type: "Jugador", name: player?.name || steam, id: steam, key: canOpenCard(steam) ? steam : null };
+    return { type: "Jugador", name: player?.name, id: steam, key: canOpenCard(steam) ? steam : null };
   }
   if (entity.kind === "group") {
     const group = state.data?.groups.find((g) => g.id === entity.id);
@@ -341,7 +351,7 @@ function renderIncidentRows(incidents) {
     const entityName = groupLink ? `<button type="button" class="row-link" data-incident-group="${esc(entity.key)}" data-focus="incident-group:${esc(item.id)}" aria-haspopup="dialog">${esc(entity.name)}</button>` :
       playerLink(item.entity.kind === "player" ? entity.id : null, entity.name, "incident-player:" + item.id);
     return `<tr data-incident="${esc(item.id)}"><td>${incidentSeverity(item.severity)}</td>
-      <td><button class="row-link" aria-haspopup="dialog" data-focus="incident:${esc(item.id)}">${esc(incidentRules[item.rule] || item.rule)}</button>${item.rule === "panel_while_playing" ? "" : '<span class="secondary">' + esc(item.title) + "</span>"}</td>
+      <td><button class="row-link" aria-haspopup="dialog" data-focus="incident:${esc(item.id)}">${esc(incidentRules[item.rule] || item.rule)}</button>${item.rule === "panel_while_playing" ? "" : '<span class="secondary">' + linkedIds(item.title, "incident-title:" + item.id) + "</span>"}</td>
       <td>${entityName}<span class="secondary">${esc(entity.type)}</span></td>
       <td class="mono">${incidentTime(item, true, true)}</td><td class="mono">${incidentTime(item, false, true)}</td>
       <td class="num">${count == null ? "—" : number.format(count)}</td><td>${badge(incidentStates[item.state] || item.state)}</td></tr>`;
@@ -380,7 +390,7 @@ function incidentEvidence(item) {
         ["Fuentes", e.sources?.join(", ").toUpperCase() || unavailable], ["RCon", health[e.health?.rcon] || e.health?.rcon || unavailable],
         ["Registro ADM", health[e.health?.adm] || e.health?.adm || unavailable]]) +
         adminHistory("Sesiones implicadas", e.sessions, (s) => esc(s.session_id) + " · " + esc(s.ip || unavailable) + '<span class="secondary">Inicio · ' + esc(cardDate(s.created_at)) + "</span>") +
-        adminHistory("Actividad durante el solape", e.actions, (a) => esc(auditActions[a.action] || a.action) + " · " + esc(cardDate(a.at_iso)) + '<span class="secondary">' + linkedIds(a.target, "overlap:" + item.id) + "</span>") +
+        adminHistory("Actividad durante el solape", e.actions, (a) => esc(auditActions[a.action] || a.action) + " · " + esc(cardDate(a.at_iso)) + '<span class="secondary">' + linkedIds(a.target || "—", "overlap:" + item.id) + "</span>") +
         (e.actions_truncated ? '<p class="meta">Se muestran ' + esc(e.actions?.length) + " de " + esc(e.actions_total) + " acciones.</p>" : "");
     }
     case "panel_while_playing_recent":
@@ -395,7 +405,7 @@ function incidentEvidence(item) {
     }
     case "save_failed":
       fields = [["Fallos registrados", e.count], ["Primer fallo", incidentDate(e.first_iso)], ["Último fallo", incidentDate(e.last_iso)],
-        ["Último mensaje del mod", e.last_detail || e.detail]];
+        ["Último mensaje del mod", e.last_detail || e.detail, false, linkedIds]];
       break;
     case "build_blocked_daily":
     case "drop_blocked_daily":
@@ -425,20 +435,16 @@ const steamLoginFailures = {
   redirect: "Steam devolvió una redirección durante la verificación.",
   busy: "Todas las verificaciones de Steam estaban ocupadas.",
 };
-function linkedIds(value, focus) {
-  return String(value || "—").split(/(\b7656119\d{10}\b)/).map((part, index) =>
-    validSteam(part) ? playerLink(part, part, focus + ":" + index) : esc(part)).join("");
-}
 function renderAudit(entries) {
   put($("#audit-body"), entries.map((e) => {
     const result = auditResults[e.result] || [e.result, ""];
-    const actor = e.steam64 ? playerLink(e.steam64, e.steam64, "actor:" + e.id) : linkedIds(e.actor, "actor:" + e.id);
+    const actor = e.steam64 ? steamProfileLink(e.steam64, "actor:" + e.id) : linkedIds(e.actor || "—", "actor:" + e.id);
     const provenance = [e.ip, e.session_id].filter(Boolean).join(" · ");
     let detail = e.detail;
     if (e.action === "session_end") detail = endReasons[detail] || detail;
     if (e.action === "login_failed" && Object.hasOwn(steamLoginFailures, detail)) detail = detail + " · " + steamLoginFailures[detail];
     return `<tr><td class="mono">${timeTag(e.at_iso, true)}</td><td>${esc(auditActions[e.action] || e.action)}</td>
-      <td class="mono">${actor}<span class="secondary">${esc(provenance)}</span></td><td class="mono">${linkedIds(e.target, "target:" + e.id)}</td><td>${badge(...result)}</td><td>${linkedIds(detail, "audit-detail:" + e.id)}</td></tr>`;
+      <td class="mono">${actor}<span class="secondary">${esc(provenance)}</span></td><td class="mono">${linkedIds(e.target || "—", "target:" + e.id)}</td><td>${badge(...result)}</td><td>${linkedIds(detail || "—", "audit-detail:" + e.id)}</td></tr>`;
   }).join("") || empty(6, "Sin entradas de auditoría."));
 }
 function renderBans(data, error) {
@@ -449,10 +455,10 @@ function renderBans(data, error) {
   setCount("#guid-count", data?.guid_bans.length);
   setCount("#ip-count", data?.ip_bans.length);
   const remaining = (ban) => `<td class="nowrap">${ban.minutes_left === null ? badge("permanente", "warn") : esc(duration(ban.minutes_left))}</td>`;
-  const guidRows = data?.guid_bans.map((b) => `<tr><td>${playerLink(b.steam64, b.name || "Sin identificar", "ban:" + b.guid)}<span class="secondary mono">${esc(b.steam64 || "—")}</span></td>
-    <td class="mono">${esc(b.guid)}</td>${remaining(b)}<td>${esc(b.reason || "—")}</td>
+  const guidRows = data?.guid_bans.map((b) => `<tr><td>${playerLink(b.steam64, b.name || (b.steam64 ? "Sin nombre" : "Sin identificar"), "ban:" + b.guid)}<span class="secondary mono">${steamProfileLink(b.steam64 || "—", "ban-steam:" + b.guid)}</span></td>
+    <td class="mono">${esc(b.guid)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.guid)}</td>
     <td><button class="button small danger nowrap" data-unban="${esc(b.guid)}" data-focus="unban:${esc(b.guid)}">Quitar ban</button></td></tr>`).join("");
-  const ipRows = data?.ip_bans.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${esc(b.reason || "—")}</td></tr>`).join("");
+  const ipRows = data?.ip_bans.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.ip)}</td></tr>`).join("");
   put($("#guid-body"), guidRows || empty(5, error ? "Lista por GUID no disponible." : "Sin bans por GUID.", !!error));
   put($("#ip-body"), ipRows || empty(3, error ? "Lista por IP no disponible." : "Sin bans por IP.", !!error));
 }
@@ -472,13 +478,14 @@ function groupDetail(g) {
   const members = g.members.map((m) => {
     const leader = m.steam64 === g.leader_uid;
     return `<li><span class="member-name">${playerLink(m.steam64, m.name || "Sin nombre", "member:" + m.steam64)}</span> ${connection(onlineOf(m))}
-      <span class="secondary mono">${esc(m.steam64 || "Steam64 desconocido")}</span>
+      <span class="secondary mono">${steamProfileLink(m.steam64 || "Steam64 desconocido", "member-steam:" + m.steam64)}</span>
       <span class="secondary">${leader ? "Líder" : "Miembro"} · Alta: ${esc(whenJoined(m.join_uptime_ms))}</span>
       <div class="actions">${actionButton("ban", "Banear", m.steam64, rconGate(m.steam64))}
       ${actionButton("remove", "Sacar del grupo", m.steam64, gate || (!m.steam64 && "Steam64 desconocido"))}</div></li>`;
   }).join("");
   return `<h2 id="detail-title">${esc(g.name)}</h2><p class="secondary mono">${esc(g.id)}</p>` +
-    facts([["Líder", g.leader_name || g.leader_uid, false, g.leader_uid], ["Miembros", g.member_count], ["En línea", state.data.health.rcon.ok ? g.members_online : "Sin confirmar"],
+    facts([["Líder", g.leader_name || "", false, (name) => g.leader_uid ? playerLink(g.leader_uid, name, "group-leader:" + g.id) : esc(name || "Sin líder")],
+      ["Miembros", g.member_count], ["En línea", state.data.health.rcon.ok ? g.members_online : "Sin confirmar"],
       ["Nivel", g.tier], ["Desplegables", g.deployed_count + " / " + (g.deploy_limit ?? "—")], ["Parcelas", g.garden_plot_count],
       ["Vehículos protegidos", g.vehicles], ["Bandera (X, altura, Z)", position(g.flag_position), true]]) +
     `<h3>Miembros del grupo</h3><ul class="member-list">${members || '<li class="muted">Sin miembros.</li>'}</ul>
@@ -489,8 +496,9 @@ const unavailable = "No disponible";
 const validSteam = (steam) => /^7656119\d{10}$/.test(steam || "");
 const canOpenCard = (steam) => validSteam(steam) && (steam === state.me?.steam64 || has("players.view"));
 function playerLink(steam, label, focus) {
-  const name = esc(label || steam || unavailable);
-  return canOpenCard(steam) ? `<button type="button" class="row-link" data-card="${esc(steam)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${name}</button>` : name;
+  const name = esc(label || "Sin nombre");
+  const card = canOpenCard(steam) ? `<button type="button" class="row-link" data-card="${esc(steam)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${name}</button>` : name;
+  return !label && steam ? card + " · " + steamProfileLink(steam, focus + ":steam") : card;
 }
 function cardDate(value) {
   return value == null ? unavailable : incidentDate(typeof value === "number" ? new Date(value * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : value);
@@ -629,7 +637,7 @@ function renderDetail() {
   }
   const alive = card.alive == null ? badge("Vida · No disponible") : card.alive ? badge("Vivo", "good") : badge("Muerto", "bad");
   const online = card.online == null ? badge("Conexión · No disponible") : connection(card.online);
-  put($("#detail-overview"), `<div class="character-hero"><span class="character-emblem">${icon("user")}</span><div><h2 id="detail-title">${esc(card.name || unavailable)}</h2><p class="mono">${esc(card.steam64)}</p><div class="character-badges">${alive}${online}</div></div></div><p class="uid-line">UID de DayZ <span class="mono">${esc(card.uid || unavailable)}</span></p>`);
+  put($("#detail-overview"), `<div class="character-hero"><span class="character-emblem">${icon("user")}</span><div><h2 id="detail-title">${esc(card.name || "Sin nombre")}</h2><p class="mono">${steamProfileLink(card.steam64, "card-steam:" + card.steam64)}</p><div class="character-badges">${alive}${online}</div></div></div><p class="uid-line">UID de DayZ <span class="mono">${esc(card.uid || unavailable)}</span></p>`);
   put($("#player-summary"), characterSummary(card));
   drawCardMap(card);
   const manages = !card.self && (card.actions.includes("inventory.snapshot") && has("inventory.view") || card.actions.includes("inventory.edit") && has("inventory.edit"));
@@ -698,8 +706,9 @@ function renderIncidentDetail(item, problem = "") {
   put($("#incident-badges"), incidentSeverity(item.severity) + " " + badge(incidentStates[item.state] || item.state));
   $("#incident-title").textContent = incidentRules[item.rule] || item.rule;
   notice($("#incident-description"), item.rule === "panel_while_playing" ? "" : item.title);
-  const summary = [[entity.type, entity.name]];
-  if (entity.id && entity.name !== entity.id) summary.push([item.entity.kind === "player" ? "Steam64" : "ID de grupo", entity.id, true]);
+  const summary = [[entity.type, entity.name || "Sin nombre"]];
+  if (item.entity.kind === "player" && entity.id) summary.push(["Steam64", entity.id, true, steamProfileLink]);
+  else if (entity.id && entity.name !== entity.id) summary.push(["ID de grupo", entity.id, true]);
   summary.push(["Primera vez", incidentTime(item, true)], ["Última vez", incidentTime(item, false)]);
   put($("#incident-facts"), facts(summary));
   const profile = $("#incident-profile");
@@ -709,11 +718,11 @@ function renderIncidentDetail(item, problem = "") {
   const showProof = item.evidence != null && (!item.rule.startsWith("panel_while_playing") || has("audit.view"));
   $("#incident-proof").hidden = !showProof;
   put($("#incident-evidence"), showProof ? incidentEvidence(item) : "");
-  $("#incident-raw").textContent = showProof ? JSON.stringify(item.evidence, null, 2) : "";
+  put($("#incident-raw"), showProof ? linkedIds(JSON.stringify(item.evidence, null, 2), "incident-raw:" + item.id) : "");
   $("#incident-resolution").hidden = !closed;
   if (closed) put($("#incident-closure"), facts([
-    ["Quién la cerró", item.closed_by === "system" ? "Sistema (cierre automático)" : item.closed_by || "Sin identificar"],
-    ["Fecha de cierre", incidentDate(item.closed_iso)], ["Nota", item.note || "Sin nota registrada"],
+    ["Quién la cerró", item.closed_by === "system" ? "Sistema (cierre automático)" : item.closed_by || "Sin identificar", false, linkedIds],
+    ["Fecha de cierre", incidentDate(item.closed_iso)], ["Nota", item.note || "Sin nota registrada", false, linkedIds],
   ]));
   notice($("#incident-message"), problem || (closed ? "" : inbox.actionError));
   $("#incident-actions").hidden = closed || !has("incidents.manage");
@@ -1109,14 +1118,14 @@ function renderInventoryOrders(view) {
     const control = !mayUseInventory(view, true) ? "" : row.checking ? '<span class="meta">' + (row.awaitingLate ? "Plazo vencido · en conciliación" : "Comprobando resultado…") + "</span>" :
       `<button type="button" class="button small" aria-haspopup="dialog" data-inventory-cancel="${esc(row.id)}" data-focus="cancel-${esc(row.id)}"
         aria-label="${esc(label + ' · ' + inventoryActionNames[row.action] + ' ' + row.type)}"${disabled ? " disabled" : ""}>${label}</button>`;
-    const operator = row.actor ? `<span class="secondary">Enviada por ${esc(row.actor)}</span>` : "";
+    const operator = row.actor ? `<span class="secondary">Enviada por ${linkedIds(row.actor, "order-actor:" + row.id)}</span>` : "";
     return `<tr><td>${timeTag(row.created_iso)}</td><td>${esc(inventoryActionNames[row.action])}${operator}</td><td class="mono">${esc(row.type)}</td><td>${control}</td></tr>`;
   }).join("");
   put($("#inventory-pending-list"), body ? `<div class="table-wrap"><table aria-label="Órdenes pendientes del jugador">
     <thead><tr><th>Fecha y hora</th><th>Acción</th><th>Objeto</th><th><span class="sr-only">Gestión de la orden</span></th></tr></thead><tbody>${body}</tbody></table></div>` : "");
   const results = orders.results.map((row) =>
     `<li><strong>${esc(inventoryActionNames[row.action])} <span class="mono">${esc(row.type)}</span></strong>
-     <span class="order-outcome ${row.tone}">${esc(row.message + orderByline(row.actor))}</span></li>`).join("");
+     <span class="order-outcome ${row.tone}">${linkedIds(row.message + orderByline(row.actor), "order-result:" + row.id)}</span></li>`).join("");
   put($("#inventory-order-results"), results ? `<h4>Resultados recientes</h4><ul>${results}</ul>` : "");
   if (focused && document.activeElement === document.body) $("#inventory-orders-title").focus();
 }
@@ -1890,6 +1899,7 @@ const permissionNames = {
   "perms.grant": "Gestionar permisos",
 };
 const roleTemplates = {
+  User: [],
   Moderador: ["players.view", "map.view", "inventory.view", "incidents.view", "players.kick"],
   Admin: Object.keys(permissionNames).filter((perm) => perm !== "perms.grant"),
 };
@@ -1906,7 +1916,7 @@ function renderAccess(users) {
     const permissions = u.perms.length ? `<details class="permission-list"><summary>${u.perms.length} permisos</summary><ul>${u.perms.map((p) => "<li>" + esc(permissionNames[p] || p) + "</li>").join("")}</ul></details>` : '<span class="meta">Sin permisos</span>';
     const edit = editablePerms(u).length ? `<button class="button small" data-user-edit="${steam}" data-focus="edit:${steam}" aria-haspopup="dialog">Editar permisos</button>` : "";
     const disable = state.me.owner && !u.owner && u.steam64 !== state.me.steam64 ? `<button class="button small ${u.disabled ? "" : "danger"}" data-user-disable="${steam}" data-focus="disable:${steam}" aria-haspopup="dialog">${u.disabled ? "Rehabilitar" : "Deshabilitar"}</button>` : "";
-    return `<tr><td>${playerLink(u.steam64, u.name || "Sin nombre", "user:" + u.steam64)}<span class="secondary mono">${steam}</span></td>
+    return `<tr><td>${playerLink(u.steam64, u.name || "Sin nombre", "user:" + u.steam64)}<span class="secondary mono">${steamProfileLink(u.steam64, "user-steam:" + u.steam64)}</span></td>
       <td>${badge(u.disabled ? "Deshabilitada" : "Activa", u.disabled ? "bad" : "good")}${u.owner ? " " + badge("Dueño", "warn") : ""}</td>
       <td class="mono">${esc(cardDate(u.last_login))}</td><td>${permissions}</td><td><div class="actions">${edit}${disable}</div></td></tr>`;
   }).join("") || empty(5, "Todavía no hay cuentas registradas."));
@@ -1915,8 +1925,8 @@ function editPermissions(user, opener) {
   const allowed = editablePerms(user);
   if (!allowed.length) return;
   const templates = Object.entries(roleTemplates).filter(([, perms]) => perms.every((perm) => allowed.includes(perm)));
-  const shortcuts = templates.length ? '<fieldset class="template-tools"><legend>Añadir permisos de una plantilla</legend>' +
-    templates.map(([name]) => `<button class="button small" type="button" data-template="${name}">${name}</button>`).join(" ") + "</fieldset>" : "";
+  const shortcuts = '<fieldset class="template-tools"><legend>Plantillas</legend>' +
+    templates.map(([name]) => `<button class="button small" type="button" data-template="${name}">${name}</button>`).join(" ") + "</fieldset>";
   const checks = Object.entries(permissionNames).map(([perm, label]) => `<label class="permission-choice">
     <input type="checkbox" name="perm" value="${perm}"${user.perms.includes(perm) ? " checked" : ""}${allowed.includes(perm) ? "" : " disabled"}>
     <span>${label}<small class="mono">${perm}</small></span></label>`).join("");
@@ -1982,7 +1992,7 @@ function sessionList(key, rows) {
   const html = rows.map((s) => {
     const current = s.session_id === me.session.session_id;
     const open = s.ended_at == null, canClose = !own && me.owner && open;
-    const who = s.steam64 ? playerLink(s.steam64, s.steam64, "session:" + s.session_id) : s.kind === "emergency" ? "Emergencia" : "Acceso local";
+    const who = s.steam64 ? steamProfileLink(s.steam64, key + ":" + s.session_id) : s.kind === "emergency" ? "Emergencia" : "Acceso local";
     const status = open ? badge("Activa", "good") : badge(endReasons[s.end_reason] || s.end_reason || unavailable);
     const end = open ? "En curso" : cardDate(s.ended_at);
     const close = canClose ? `<button class="button small danger" aria-haspopup="dialog" data-close-session="${esc(s.session_id)}" data-focus="close-session:${esc(s.session_id)}">Cerrar sesión</button>` : "";
@@ -2084,7 +2094,7 @@ async function loadView(name, retryImage = false) {
         $("#incident-detail").close();
         $("#incident-proof").hidden = true;
         put($("#incident-evidence"), "");
-        $("#incident-raw").textContent = "";
+        put($("#incident-raw"), "");
       } else if (inbox.detail) renderIncidentDetail(inbox.detail, "Detalle sin actualizar. " + error.message);
     }
   } finally {
@@ -2227,7 +2237,7 @@ function setup() {
     loadView("incidents");
   });
   $("#incidents-body").addEventListener("click", (event) => {
-    if (event.target.closest("[data-card]")) return;
+    if (event.target.closest("[data-card], a[href]")) return;
     const group = event.target.closest("[data-incident-group]");
     if (group) { openDetail("group", group.dataset.incidentGroup, group); return; }
     const row = event.target.closest("tr[data-incident]");
@@ -2268,7 +2278,7 @@ function setup() {
   $("#search").addEventListener("input", (event) => { state.filter = event.target.value; renderPlayers(); });
   for (const [body, key] of [["#players-body", "player"], ["#groups-body", "group"]]) {
     $(body).addEventListener("click", (event) => {
-      if (event.target.closest("[data-card]")) return;
+      if (event.target.closest("[data-card], a[href]")) return;
       const row = event.target.closest("tr[data-" + key + "]");
       if (row?.querySelector("button")) openDetail(key, row.dataset[key], row.querySelector("button"));
     });
@@ -2293,7 +2303,7 @@ function setup() {
     $$("[data-close]", dialog).forEach((b) => b.addEventListener("click", () => dialog.close()));
     dialog.addEventListener("keydown", (event) => {
       if (event.key !== "Tab") return;
-      const controls = $$("button:enabled, input:enabled, textarea:enabled, select:enabled, summary", dialog).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
+      const controls = $$("a[href], button:enabled, input:enabled, textarea:enabled, select:enabled, summary", dialog).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
       const first = controls[0], last = controls.at(-1);
       const boundary = event.shiftKey ? first : last;
       if (boundary && document.activeElement === boundary) {
@@ -2329,7 +2339,8 @@ function setup() {
     if (!button || sending) return;
     const perms = roleTemplates[button.dataset.template];
     for (const input of $$('#action-fields input[name="perm"]:enabled')) {
-      if (perms.includes(input.value)) input.checked = true;
+      if (button.dataset.template === "User") input.checked = false;
+      else if (perms.includes(input.value)) input.checked = true;
     }
     $("#action-status").className = "notice";
     notice($("#action-status"), "Plantilla " + button.dataset.template + " seleccionada. Revisa los permisos y guarda los cambios.");
