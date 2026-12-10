@@ -29,12 +29,17 @@ label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
 input, button { width: 100%; font: inherit; border-radius: var(--small-radius); }
 input[type="password"] { color: var(--text); background: var(--inset); border: 1px solid #687982; padding: 10px 12px; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
-button {
+button, .steam-button {
   display: flex; align-items: center; justify-content: center; gap: var(--s2); background: var(--gold);
   color: #271d11; border: 1px solid transparent; padding: 10px 14px; margin-top: var(--s4); cursor: pointer; font-weight: 650;
 }
-button:hover { background: #ffcc85; }
-button svg, h2 svg { width: 17px; height: 17px; flex: none; }
+button:hover, .steam-button:hover { background: #ffcc85; }
+button svg, .steam-button svg, h2 svg { width: 17px; height: 17px; flex: none; }
+.steam-button { border-radius: var(--small-radius); text-decoration: none; }
+.privacy { margin: var(--s4) 0 0; color: var(--muted); font-size: 13px; }
+body:not([data-mode="steam"]) .steam-access, body:not([data-mode="password"]) .password-access,
+#sesion-caducada:not(:target) { display: none; }
+#sesion-caducada:target { margin-top: var(--s3); }
 .error { margin: 0 0 var(--s4); padding: 10px 12px; border: 1px solid #775154; background: #3a2729; color: var(--red); border-radius: var(--small-radius); }
 .fingerprint { background: var(--inset); border-top: 1px solid var(--line); padding: var(--s6) var(--s8); }
 .fingerprint h2 { display: flex; align-items: center; gap: var(--s2); margin: 0; font-size: 14px; font-weight: 600; }
