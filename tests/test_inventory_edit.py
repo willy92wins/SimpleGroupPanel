@@ -13,6 +13,7 @@ import os
 import sqlite3
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from starlette.testclient import TestClient
@@ -204,6 +205,7 @@ def test_remove_ok_returns_new_photo(tmp_path: Path, profile_copy: Path):
     body = response.json()
     assert body["ok"] is True and body["result"] == "ok" and body["status"] == "ok"
     assert body["source"] == "live"
+    assert body["applied"] is True and body["has_photo"] is True
     assert body["data"]["attachments"] == []  # el AKM y su contenido ya no están
     assert body["data"]["hands"]["type"] == "Mag_STANAG_30Rnd"
     assert isinstance(body["order_id"], str) and len(body["order_id"]) == 32
@@ -258,6 +260,7 @@ def test_remove_missing_net_is_not_found(tmp_path: Path, profile_copy: Path):
     body = response.json()
     assert body["ok"] is True and body["result"] == "not_found"
     assert body["data"] is None
+    assert body["applied"] is False and body["has_photo"] is False
     op = _ops(cfg)[0]
     assert op["result"] == "not_found" and op["finished"] is not None
     assert not op["has_after"]
@@ -293,6 +296,7 @@ def test_add_ok_top_level(tmp_path: Path, profile_copy: Path):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["ok"] is True and body["result"] == "ok"
+    assert body["applied"] is True and body["has_photo"] is True
     added = [item for item in body["data"]["attachments"] if item["type"] == "BandageDressing"]
     assert len(added) == 1
     assert added[0]["path"] == [{"slot": "Body"}]
@@ -372,6 +376,150 @@ def test_add_to_missing_parent_is_not_found(tmp_path: Path, profile_copy: Path):
 # -- cola de jugador desconectado (§1.5) ------------------------------------
 
 
+def _edit_with_outbox(
+    cfg: Config,
+    profile: Path,
+    *,
+    code: str = "ok",
+    detail: str = "",
+    data: Any = None,
+) -> tuple[int, dict, str]:
+    """Cierra una edición con el `outbox` del contrato escrito a mano.
+
+    El mod falso siempre manda foto en `ok`; el caso «aplicada sin foto»
+    (§1.1: `ok` sin `m_Data`, `m_Detail` terminado en «; snapshot too large»)
+    solo lo produce el mod real, así que aquí se construye su documento.
+    Devuelve `(http_status, cuerpo, order_id)`.
+    """
+    FakeMod(profile, players=_online())  # solo el latido: el canal queda vivo
+    order_id, _channel = inventory.start_edit(
+        cfg,
+        STEAM64,
+        "ip=127.0.0.1 session=test",
+        inventory.REMOVE_ACTION,
+        {"type": "AKM", "net": [21, 0]},
+        item_type="AKM",
+        net=[21, 0],
+    )
+    doc: dict[str, Any] = {"m_Version": 2, "m_Id": order_id, "m_Result": code, "m_Detail": detail}
+    if data is not None:
+        doc["m_Data"] = data
+    outbox = adminqueue.outbox_dir(profile) / f"{order_id}.json"
+    outbox.write_text(json.dumps(doc), encoding="utf-8")
+
+    row = orders.resolve_order(cfg, order_id)
+    assert row is not None and row["status"] == "ok"
+    status_code, body = inventory.complete_edit(cfg, order_id, row, doc)
+    return status_code, body, order_id
+
+
+# -- edición aplicada sin foto nueva (> 256 KB, §1.1) -----------------------
+
+
+def test_edit_ok_without_photo_is_ok_without_snapshot(tmp_path: Path, profile_copy: Path):
+    """`ok` sin `m_Data`: la edición se aplicó; no hay foto «de después»."""
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    status_code, body, order_id = _edit_with_outbox(
+        cfg,
+        profile_copy,
+        detail="objeto borrado con su contenido; snapshot too large",
+    )
+
+    assert status_code == 200
+    assert body["ok"] is True and body["result"] == "ok" and body["status"] == "ok"
+    assert body["order_id"] == order_id
+    # Los dos campos que lee la interfaz: se aplicó y no hay foto nueva.
+    assert body["applied"] is True and body["has_photo"] is False
+    assert body["data"] is None and body["source"] is None and body["taken_at"] is None
+    assert body["detail"] == "objeto borrado con su contenido; snapshot too large"
+
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None
+    assert op["result"] == "ok" and op["finished"] is not None
+    assert op["object_count"] is None and op["photo_after"] is None
+    assert op["item_type"] == "AKM"
+
+    row = audit.get_order(cfg.db_path, order_id)
+    assert row is not None and row["status"] == "ok" and row["result"] == "ok"
+    # Sin foto nueva no se inventa una «última foto» del jugador.
+    assert audit.latest_inventory_photo(cfg.db_path, STEAM64) is None
+
+
+def test_edit_ok_without_photo_and_without_detail_says_so(tmp_path: Path, profile_copy: Path):
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    status_code, body, _order_id = _edit_with_outbox(cfg, profile_copy, detail="")
+
+    assert status_code == 200
+    assert body["applied"] is True and body["has_photo"] is False
+    assert body["detail"] == inventory.APPLIED_WITHOUT_PHOTO_DETAIL
+    assert "aplicada" in body["detail"]
+
+
+def test_edit_ok_with_invalid_data_is_still_bad_data(tmp_path: Path, profile_copy: Path):
+    """`ok` CON `m_Data` inválido sigue siendo `bad_data` (502), no `ok`."""
+    broken = {
+        "player": {"steam64": "no-es-steam64", "name": "Dev", "type": "SurvivorM_Mirek",
+                   "pos": [0, 0, 0], "alive": True},
+        "taken_at_tick": 1,
+        "hands": None,
+        "attachments": [],
+    }
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    status_code, body, order_id = _edit_with_outbox(
+        cfg, profile_copy, detail="objeto borrado con su contenido", data=broken
+    )
+
+    assert status_code == 502
+    assert body["ok"] is False and body["result"] == "bad_data"
+    assert body["data"] is None and body["has_photo"] is False
+    assert "m_Data inválido" in body["detail"]
+
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None
+    assert op["result"] == "bad_data" and op["finished"] is not None
+    assert op["object_count"] is None and op["photo_after"] is None
+
+
+def test_queued_edit_applied_without_photo_closes_as_ok(tmp_path: Path, profile_copy: Path):
+    """Al reconectar, un `ok` sin foto cierra la pendiente como `ok`, no `bad_data`."""
+    mod = FakeMod(profile_copy, players=_offline())
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    with logged_client(cfg) as client:
+        mod.start()
+        try:
+            queued = api_post(
+                client, REMOVE_URL, {"net": [21, 0], "type": "AKM", "confirm": True}
+            ).json()
+        finally:
+            mod.stop()
+    assert queued["result"] == "queued"
+    assert queued["applied"] is False and queued["has_photo"] is False
+    order_id = queued["id"]
+
+    # El mod aplica la pendiente al reconectar, pero no puede mandar la foto.
+    pending = mod.pending_files(STEAM64)
+    assert len(pending) == 1
+    pending[0].unlink()
+    doc = {
+        "m_Version": 2,
+        "m_Id": order_id,
+        "m_Result": "ok",
+        "m_Detail": "objeto borrado con su contenido; snapshot too large",
+    }
+    (adminqueue.outbox_dir(profile_copy) / f"{order_id}.json").write_text(
+        json.dumps(doc), encoding="utf-8"
+    )
+
+    assert inventory.poll_queued_orders(cfg)
+
+    row = audit.get_order(cfg.db_path, order_id)
+    assert row is not None and row["status"] == "ok" and row["result"] == "ok"
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None
+    assert op["result"] == "ok" and op["finished"] is not None and op["photo_after"] is None
+    assert audit.latest_inventory_photo(cfg.db_path, STEAM64) is None
+
+
 def test_queued_is_not_final_and_does_not_expire(tmp_path: Path, profile_copy: Path):
     mod = FakeMod(profile_copy, players=_offline())
     cfg = make_config(tmp_path, profile_dir=profile_copy)
@@ -384,6 +532,7 @@ def test_queued_is_not_final_and_does_not_expire(tmp_path: Path, profile_copy: P
             assert response.status_code == 202, response.text
             body = response.json()
             assert body["ok"] is True and body["result"] == "queued" and body["pending"] is True
+            assert body["applied"] is False and body["has_photo"] is False
             order_id = body["id"]
             assert body["order_id"] == order_id
 
