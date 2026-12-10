@@ -617,11 +617,15 @@ def start_cancel(cfg: Config, steam64: str, pending_id: str, actor: str) -> str:
 
 
 def poll_queued_orders(cfg: Config) -> list[dict[str, Any]]:
-    """Resuelve las órdenes en cola y cierra su auditoría. Devuelve las cerradas.
+    """Resuelve las órdenes en cola, concilia las tardías y cierra su auditoría.
 
     Idempotente: si el mod aún no ha dejado resultado final la orden sigue
     `queued` y no se toca nada; si lo dejó, `resolve_order` la cierra y aquí se
     guarda la foto de después (o el código) en `inventory_ops`.
+
+    V2q: además recoge los resultados que llegaron después de que el panel
+    cancelara por plazo (`orders.reconcile_late`) y los trata como un resultado
+    normal (foto «de después» incluida).
     """
     closed: list[dict[str, Any]] = []
     for order_id in audit.queued_order_ids(cfg.db_path):
@@ -630,6 +634,48 @@ def poll_queued_orders(cfg: Config) -> list[dict[str, Any]]:
         if row is None or row.get("status") == orders.QUEUED:
             continue  # sigue esperando al jugador
         complete_edit(cfg, order_id, row, captured.get("doc"))
+        closed.append(row)
+    closed.extend(_complete_reconciled(cfg))
+    return closed
+
+
+def _reopen_inventory_op(cfg: Config, order_id: str) -> None:
+    """Reabre la fila que el cierre por plazo dejó terminada en `cancelled`.
+
+    `audit.finish_inventory_op` solo escribe filas con `finished IS NULL`, así
+    que una orden que se cerró por plazo y luego se aplicó no podría registrarse
+    con el resultado real. `audit.py` no entra en este carril: la reapertura se
+    hace aquí, acotada a la fila de esa orden y solo si sigue en `cancelled`.
+    """
+    conn = audit.connect(cfg.db_path)
+    try:
+        conn.execute(
+            "UPDATE inventory_ops SET result = 'pending', detail = '', finished = NULL "
+            "WHERE order_id = ? AND result = 'cancelled'",
+            (order_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _complete_reconciled(cfg: Config) -> list[dict[str, Any]]:
+    """Cierra en `inventory_ops` las órdenes que `orders.reconcile_late` concilió.
+
+    El estado y la auditoría de la orden ya los dejó `orders`; aquí se hace lo
+    mismo que con un resultado normal: validar `m_Data`, guardar la foto «de
+    después» y cerrar la fila de `inventory_ops`.
+    """
+    closed: list[dict[str, Any]] = []
+    for item in orders.reconcile_late(cfg):
+        order_id = item["order_id"]
+        row = item["row"]
+        if row.get("action") in (SNAPSHOT_ACTION,) + EDIT_ACTIONS:
+            _reopen_inventory_op(cfg, order_id)
+            if row["action"] == SNAPSHOT_ACTION:
+                complete(cfg, order_id, row, item["doc"])
+            else:
+                complete_edit(cfg, order_id, row, item["doc"])
         closed.append(row)
     return closed
 
