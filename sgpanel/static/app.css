@@ -142,6 +142,8 @@ td.mono, td .mono { font-size: 12px; }
 .identity { min-width: 135px; }
 .row-link { padding: 0; text-align: left; color: var(--text); font-weight: 650; overflow-wrap: anywhere; }
 .row-link:hover { color: var(--gold); text-decoration: underline; }
+.steam-profile { color: var(--muted); text-decoration: none; }
+.steam-profile:hover, .steam-profile:focus-visible { color: var(--blue); text-decoration: underline; }
 tr[data-player], tr[data-group] { cursor: pointer; }
 tr[data-player]:hover, tr[data-group]:hover, tbody tr:focus-within { background: #222d33; }
 .empty { padding-block: 36px; text-align: center; color: var(--muted); }
