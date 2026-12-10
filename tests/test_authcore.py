@@ -526,3 +526,21 @@ def test_password_mode_is_unchanged(tmp_path: Path):
         )
         assert logged_out.status_code == 303
         assert client.get("/api/state").status_code == 401
+
+
+def test_login_page_receives_the_auth_mode(tmp_path: Path, monkeypatch):
+    """La plantilla de login recibe {{MODE}} para elegir Steam o contraseña."""
+    from sgpanel import deps
+
+    seen: dict[str, str] = {}
+    real_render = deps.render
+
+    def spy(template, replacements):
+        seen.update(replacements)
+        return real_render(template, replacements)
+
+    monkeypatch.setattr("sgpanel.routes.auth_pages.render", spy)
+    cfg = steam_config(tmp_path)
+    with steam_client(cfg) as (_app, http):
+        assert http.get("/login").status_code == 200
+    assert seen["MODE"] == "steam"

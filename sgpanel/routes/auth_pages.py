@@ -38,6 +38,8 @@ def _login_response(
         {
             "FINGERPRINT": panel.fingerprint,
             "CSRF": token,
+            # V3: la plantilla elige entre «Entrar con Steam» y el formulario de contraseña.
+            "MODE": "steam" if auth_mode(request) == "steam" else "password",
             "ERROR": f'<p class="error">{error}</p>' if error else "",
         },
     )
