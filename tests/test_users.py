@@ -1,0 +1,418 @@
+"""Usuarios y concesiones (SPEC-V3 §4, §13): tabla `users`/`grants` y sus mutaciones.
+
+Lo que se comprueba aquí, además del comportamiento básico: las tres mutaciones
+(``grant``, ``revoke``, ``set_disabled``) son una sola transacción ``BEGIN
+IMMEDIATE`` con su entrada de auditoría, de forma que un escritor que lanza no
+deja nada escrito; y ``set_disabled`` cierra sesiones con la misma conexión.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from sgpanel import audit, users
+from sgpanel.auditmodel import Actor, AuditEntry, AuditWriter, memory_writer
+
+STEAM64 = "76561190000000001"
+OTHER64 = "76561190000000002"
+OWNER = Actor(steam64="76561190000000009", session_id="0123456789abcdef", ip="192.0.2.10")
+T0 = 1_700_000_000.0
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Path:
+    path = tmp_path / "panel.db"
+    users.init(path)
+    return path
+
+
+def failing_writer(exc: BaseException | None = None) -> AuditWriter:
+    """Escritor que siempre lanza: la transacción del llamador debe revertirse."""
+
+    def write(conn: sqlite3.Connection, entry: AuditEntry) -> None:
+        raise exc or RuntimeError("auditoría caída")
+
+    return write
+
+
+def spy_writer() -> tuple[AuditWriter, list[tuple[AuditEntry, bool, bool | None, set[str]]]]:
+    """Escritor que fotografía el estado *visible en su conexión* al escribir."""
+    seen: list[tuple[AuditEntry, bool, bool | None, set[str]]] = []
+
+    def write(conn: sqlite3.Connection, entry: AuditEntry) -> None:
+        row = conn.execute("SELECT disabled FROM users WHERE steam64 = ?", (entry.target,)).fetchone()
+        perms = {item["perm"] for item in conn.execute("SELECT perm FROM grants WHERE steam64 = ?", (entry.target,))}
+        seen.append((entry, conn.in_transaction, None if row is None else bool(row["disabled"]), perms))
+
+    return write, seen
+
+
+class FakeCloser:
+    """Falso de ``sessions.close_all_in_tx`` ligado a (steam64, now) por el llamador."""
+
+    def __init__(self, closed: int = 0, rename_user: bool = False) -> None:
+        self.closed = closed
+        self.rename_user = rename_user
+        self.calls: list[tuple[sqlite3.Connection, str, float]] = []
+
+    def __call__(self, conn: sqlite3.Connection, steam64: str, now: float) -> int:
+        self.calls.append((conn, steam64, now))
+        assert conn.in_transaction, "close_sessions debe recibir la transacción abierta"
+        if self.rename_user:
+            # Escritura dentro de la transacción del llamador: si hay rollback, no queda.
+            conn.execute("UPDATE users SET name = 'closed:' || name WHERE steam64 = ?", (steam64,))
+        return self.closed
+
+
+# -- catálogo -----------------------------------------------------------------
+
+
+def test_catalogo_de_permisos_es_el_de_la_spec() -> None:
+    assert users.PERMISSIONS == (
+        "players.view",
+        "map.view",
+        "inventory.view",
+        "inventory.edit",
+        "players.kick",
+        "players.ban",
+        "players.reset",
+        "groups.manage",
+        "incidents.view",
+        "incidents.manage",
+        "audit.view",
+        "users.view",
+        "perms.grant",
+    )
+    assert len(set(users.PERMISSIONS)) == len(users.PERMISSIONS)
+
+
+# -- altas y logins -----------------------------------------------------------
+
+
+def test_init_crea_tablas_de_la_spec(db: Path) -> None:
+    conn = audit.connect(db)
+    try:
+        tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        user_cols = {row["name"]: row for row in conn.execute("PRAGMA table_info(users)")}
+        grant_cols = {row["name"]: row for row in conn.execute("PRAGMA table_info(grants)")}
+        grant_pk = [row["name"] for row in conn.execute("PRAGMA table_info(grants)") if row["pk"]]
+    finally:
+        conn.close()
+    assert {"users", "grants"} <= tables
+    assert set(user_cols) == {"steam64", "name", "first_seen", "last_login", "disabled"}
+    assert user_cols["steam64"]["pk"] == 1
+    assert set(grant_cols) == {"steam64", "perm", "granted_by", "granted_at"}
+    assert grant_pk == ["steam64", "perm"]
+
+
+def test_alta_en_el_primer_login(db: Path) -> None:
+    users.record_login(db, STEAM64, "  Dev  ", T0)
+    user = users.get(db, STEAM64)
+    assert user == {
+        "steam64": STEAM64,
+        "name": "Dev",
+        "first_seen": T0,
+        "last_login": T0,
+        "disabled": False,
+    }
+    assert [item["steam64"] for item in users.list_users(db)] == [STEAM64]
+
+
+def test_segundo_login_actualiza_last_login_y_nombre(db: Path) -> None:
+    users.record_login(db, STEAM64, "Dev", T0)
+    conn = audit.connect(db)
+    try:  # deshabilitada a mano: record_login no debe resucitarla
+        conn.execute("UPDATE users SET disabled = 1 WHERE steam64 = ?", (STEAM64,))
+        conn.commit()
+    finally:
+        conn.close()
+    users.record_login(db, STEAM64, "Dev Renombrada", T0 + 3600)
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert user["first_seen"] == T0
+    assert user["last_login"] == T0 + 3600
+    assert user["name"] == "Dev Renombrada"
+    assert user["disabled"] is True
+    assert len(users.list_users(db)) == 1
+
+
+def test_login_sin_nombre_conserva_el_ultimo_conocido(db: Path) -> None:
+    users.record_login(db, STEAM64, "Dev", T0)
+    users.record_login(db, STEAM64, "", T0 + 10)
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert user["name"] == "Dev"
+    users.record_login(db, OTHER64, "", T0)
+    other = users.get(db, OTHER64)
+    assert other is not None
+    assert other["name"] == ""
+
+
+def test_get_desconocido_y_listado_ordenado(db: Path) -> None:
+    assert users.get(db, STEAM64) is None
+    users.record_login(db, "76561190000000003", "zeta", T0)
+    users.record_login(db, STEAM64, "alpha", T0)
+    users.record_login(db, OTHER64, "Bravo", T0)
+    # Orden sin distinguir mayúsculas: con el binario de SQLite saldría Bravo primero.
+    assert [item["name"] for item in users.list_users(db)] == ["alpha", "Bravo", "zeta"]
+
+
+# -- concesiones --------------------------------------------------------------
+
+
+def test_conceder_y_leer(db: Path) -> None:
+    write, entries = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    assert users.grants_of(db, STEAM64) == frozenset({"players.kick"})
+    assert users.grants_of(db, OTHER64) == frozenset()
+    assert len(entries) == 1
+    entry = entries[0]
+    assert (entry.action, entry.target, entry.actor, entry.result) == ("grant", STEAM64, OWNER, "ok")
+    assert entry.detail == "perm=players.kick"
+
+
+def test_conceder_es_idempotente_y_conserva_el_origen(db: Path) -> None:
+    write, entries = memory_writer()
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    conn = audit.connect(db)
+    try:
+        first = dict(
+            conn.execute("SELECT granted_by, granted_at FROM grants WHERE steam64 = ? AND perm = ?", (STEAM64, "players.kick")).fetchone()
+        )
+    finally:
+        conn.close()
+    other_actor = Actor(steam64=OTHER64, session_id="fedcba9876543210", ip="192.0.2.20")
+    users.grant(db, STEAM64, "players.kick", other_actor, T0 + 50, write)
+
+    assert users.grants_of(db, STEAM64) == frozenset({"players.kick"})
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute("SELECT granted_by, granted_at FROM grants WHERE steam64 = ?", (STEAM64,)).fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 1
+    assert dict(rows[0]) == first
+    assert len(entries) == 2
+    assert entries[1].detail == "perm=players.kick already=1"
+    assert entries[1].actor == other_actor
+
+
+def test_varios_permisos_son_concesiones_independientes(db: Path) -> None:
+    write, _ = memory_writer()
+    for perm in ("players.view", "map.view", "players.kick"):
+        users.grant(db, STEAM64, perm, OWNER, T0, write)
+    assert users.grants_of(db, STEAM64) == frozenset({"players.view", "map.view", "players.kick"})
+
+
+def test_permiso_desconocido_es_error_sin_efectos(tmp_path: Path) -> None:
+    write, entries = memory_writer()
+    # Ni siquiera hace falta la base: se valida antes de abrir conexión.
+    missing = tmp_path / "no-existe.db"
+    with pytest.raises(ValueError, match="permiso desconocido"):
+        users.grant(missing, STEAM64, "players.nuke", OWNER, T0, write)
+    assert not missing.exists()
+    assert entries == []
+
+    db = tmp_path / "panel.db"
+    users.init(db)
+    users.record_login(db, STEAM64, "Dev", T0)
+    with pytest.raises(ValueError, match="permiso desconocido"):
+        users.grant(db, STEAM64, "perms.GRANT", OWNER, T0, write)
+    assert users.grants_of(db, STEAM64) == frozenset()
+    assert entries == []
+
+
+def test_revocar(db: Path) -> None:
+    write, entries = memory_writer()
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    entries.clear()
+    assert users.revoke(db, STEAM64, "players.kick", OWNER, T0 + 5, write) is True
+    assert users.grants_of(db, STEAM64) == frozenset()
+    assert len(entries) == 1
+    entry = entries[0]
+    assert (entry.action, entry.target, entry.actor) == ("revoke", STEAM64, OWNER)
+    assert entry.detail == "perm=players.kick"
+
+
+def test_revocar_lo_que_no_habia_devuelve_false_y_no_audita(db: Path) -> None:
+    write, entries = memory_writer()
+    assert users.revoke(db, STEAM64, "players.kick", OWNER, T0, write) is False
+    assert entries == []
+
+
+def test_revocar_solo_el_permiso_pedido(db: Path) -> None:
+    write, _ = memory_writer()
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    users.grant(db, STEAM64, "players.view", OWNER, T0, write)
+    assert users.revoke(db, STEAM64, "players.kick", OWNER, T0 + 1, write) is True
+    assert users.grants_of(db, STEAM64) == frozenset({"players.view"})
+
+
+# -- deshabilitar -------------------------------------------------------------
+
+
+def test_deshabilitar_cierra_sesiones_en_la_misma_transaccion(db: Path) -> None:
+    write, entries = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    closer = FakeCloser(closed=2)
+    users.set_disabled(db, STEAM64, True, OWNER, T0 + 60, write, closer)
+
+    user = users.get(db, STEAM64)
+    assert user is not None and user["disabled"] is True
+    assert len(closer.calls) == 1
+    conn, steam64, now = closer.calls[0]
+    assert (steam64, now) == (STEAM64, T0 + 60)
+    assert isinstance(conn, sqlite3.Connection)
+    assert len(entries) == 1
+    entry = entries[0]
+    assert (entry.action, entry.target) == ("disable", STEAM64)
+    assert entry.detail == "disabled=1 sessions_closed=2"
+
+
+def test_habilitar_no_cierra_sesiones(db: Path) -> None:
+    write, entries = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    closer = FakeCloser(closed=1)
+    users.set_disabled(db, STEAM64, True, OWNER, T0, write, closer)
+    users.set_disabled(db, STEAM64, False, OWNER, T0 + 10, write, closer)
+
+    user = users.get(db, STEAM64)
+    assert user is not None and user["disabled"] is False
+    assert len(closer.calls) == 1  # solo la de deshabilitar
+    assert entries[-1].action == "enable"
+    assert entries[-1].detail == "disabled=0 sessions_closed=0"
+
+
+def test_deshabilitar_dos_veces_lo_deja_igual(db: Path) -> None:
+    write, entries = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    closer = FakeCloser()
+    users.set_disabled(db, STEAM64, True, OWNER, T0, write, closer)
+    users.set_disabled(db, STEAM64, True, OWNER, T0 + 1, write, closer)
+    user = users.get(db, STEAM64)
+    assert user is not None and user["disabled"] is True
+    assert entries[-1].detail.endswith("noop=1")
+
+
+def test_deshabilitar_usuario_desconocido_es_error_sin_efectos(db: Path) -> None:
+    write, entries = memory_writer()
+    closer = FakeCloser()
+    with pytest.raises(KeyError, match="usuario desconocido"):
+        users.set_disabled(db, STEAM64, True, OWNER, T0, write, closer)
+    assert closer.calls == []
+    assert entries == []
+    assert users.get(db, STEAM64) is None
+
+
+# -- transacción y auditoría --------------------------------------------------
+
+
+def test_grant_audita_dentro_de_la_transaccion(db: Path) -> None:
+    write, seen = spy_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    assert len(seen) == 1
+    entry, in_tx, disabled, perms = seen[0]
+    assert entry.action == "grant"
+    assert in_tx is True
+    assert disabled is False
+    assert perms == {"players.kick"}  # visible en la conexión del escritor
+
+
+def test_revoke_audita_dentro_de_la_transaccion(db: Path) -> None:
+    write, _ = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    spy, seen = spy_writer()
+    users.revoke(db, STEAM64, "players.kick", OWNER, T0 + 1, spy)
+    entry, in_tx, _disabled, perms = seen[0]
+    assert entry.action == "revoke"
+    assert in_tx is True
+    assert perms == set()
+
+
+def test_set_disabled_audita_dentro_de_la_transaccion(db: Path) -> None:
+    write, _ = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    spy, seen = spy_writer()
+    users.set_disabled(db, STEAM64, True, OWNER, T0, spy, FakeCloser(closed=0))
+    entry, in_tx, disabled, _perms = seen[0]
+    assert entry.action == "disable"
+    assert in_tx is True
+    assert disabled is True
+
+
+def test_escritor_que_lanza_deja_la_concesion_sin_hacer(db: Path) -> None:
+    write, _ = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    with pytest.raises(RuntimeError, match="auditoría caída"):
+        users.grant(db, STEAM64, "players.kick", OWNER, T0, failing_writer())
+    assert users.grants_of(db, STEAM64) == frozenset()
+    # La conexión se cerró: otra conexión puede escribir y la base sigue usable.
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    assert users.grants_of(db, STEAM64) == frozenset({"players.kick"})
+    assert len(users.list_users(db)) == 1
+
+
+def test_escritor_que_lanza_no_borra_la_concesion_al_revocar(db: Path) -> None:
+    write, _ = memory_writer()
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    with pytest.raises(RuntimeError):
+        users.revoke(db, STEAM64, "players.kick", OWNER, T0 + 1, failing_writer())
+    assert users.grants_of(db, STEAM64) == frozenset({"players.kick"})
+
+
+def test_escritor_que_lanza_no_deshabilita_ni_cierra_sesiones(db: Path) -> None:
+    write, _ = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    closer = FakeCloser(closed=3, rename_user=True)  # escribe dentro de la transacción
+    with pytest.raises(RuntimeError):
+        users.set_disabled(db, STEAM64, True, OWNER, T0 + 5, failing_writer(), closer)
+
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert user["disabled"] is False
+    assert user["name"] == "Dev"  # la escritura del falso closer se revirtió con todo
+    assert len(closer.calls) == 1
+
+
+# -- bases de datos existentes ------------------------------------------------
+
+
+def test_init_sobre_bd_v2_existente(tmp_path: Path) -> None:
+    db = tmp_path / "panel.db"
+    audit.init_db(db)  # BD tal como la deja la V2
+    audit.log(db, "kick", actor="Dev", target=OTHER64, detail="V2")
+    users.init(db)  # migración aditiva: crea solo users y grants
+
+    conn = audit.connect(db)
+    try:
+        tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        audit_rows = conn.execute("SELECT action, target, detail FROM audit").fetchall()
+    finally:
+        conn.close()
+    assert {"audit", "sessions", "users", "grants"} <= tables
+    assert [tuple(row) for row in audit_rows] == [("kick", OTHER64, "V2")]
+
+    write, entries = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    users.grant(db, STEAM64, "inventory.view", OWNER, T0, write)
+    user = users.get(db, STEAM64)
+    assert user is not None and user["name"] == "Dev"
+    assert users.grants_of(db, STEAM64) == frozenset({"inventory.view"})
+    assert [entry.action for entry in entries] == ["grant"]
+
+
+def test_init_es_idempotente_y_conserva_datos(db: Path) -> None:
+    write, _ = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+    users.grant(db, STEAM64, "map.view", OWNER, T0, write)
+    users.init(db)
+    users.init(db)
+    user = users.get(db, STEAM64)
+    assert user is not None and user["last_login"] == T0
+    assert users.grants_of(db, STEAM64) == frozenset({"map.view"})
