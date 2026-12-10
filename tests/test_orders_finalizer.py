@@ -29,7 +29,7 @@ from sgpanel.config import Config
 from sgpanel.sources import adminqueue
 
 from .conftest import STEAM64, make_config
-from .fakemod import FakeMod
+from .fakemod import FakeMod, sample_inventory
 
 REMOVE_ACTION = adminqueue.REMOVE_ACTION
 SNAPSHOT_ACTION = adminqueue.SNAPSHOT_ACTION
@@ -219,6 +219,158 @@ def test_outbox_stays_when_the_transaction_fails(tmp_path: Path, profile_copy: P
     op = audit.get_inventory_op(cfg.db_path, order_id)
     assert op is not None and op["result"] == "ok" and op["finished"] is not None
     assert audit.latest_inventory_photo(cfg.db_path, STEAM64) is not None
+    assert len(_audit_entries(cfg, REMOVE_ACTION)) == 1
+
+
+# -- 7 (ronda 2): confirmación tardía y fila de `inventory_ops` --------------
+#
+# Sol R2: una orden `unknown` que pasa a `ok` guardaba la foto pero dejaba su
+# fila de `inventory_ops` en `unknown`; y si el panel cayó entre las dos altas
+# (`admin_orders` e `inventory_ops`), los `UPDATE` afectaban cero filas y aun así
+# se borraba el `outbox`. Ahora los resultados provisionales se sustituyen, la
+# fila ausente se recupera en la MISMA transacción, y el fichero solo se consume
+# si estado, foto, `inventory_ops` y auditoría han escrito filas.
+
+#: Plazo del panel (`3 * m_PollSeconds + 10`) más la cortesía tras coger la orden.
+DEADLINE = adminqueue.result_wait_seconds(5) + orders.EXTRA_GRACE_SECONDS
+
+
+def _created(cfg: Config, order_id: str) -> float:
+    row = audit.get_order(cfg.db_path, order_id)
+    assert row is not None
+    return float(row["created"])
+
+
+def _write_outbox(
+    profile: Path, order_id: str, code: str, detail: str, data: Any = None
+) -> Path:
+    """`outbox/<id>.json` a mano (resultado que el mod deja al aplicarla)."""
+    path = _outbox(profile, order_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc: dict[str, Any] = {
+        "m_Version": 2,
+        "m_Id": order_id,
+        "m_Result": code,
+        "m_Detail": detail,
+    }
+    if data is not None:
+        doc["m_Data"] = data
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def _take_from_inbox(profile: Path, order_id: str) -> None:
+    """El mod se lleva la orden del `inbox` (aún no hay resultado en el `outbox`)."""
+    (adminqueue.inbox_dir(profile) / f"{order_id}.json").unlink()
+
+
+def test_late_ok_after_unknown_replaces_the_provisional_inventory_op(
+    tmp_path: Path, profile_copy: Path
+):
+    """`unknown` -> `ok`: la fila de `inventory_ops` se sustituye por el resultado real."""
+    FakeMod(profile_copy, players=_online())
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    order_id = _start_edit(cfg)
+
+    # El mod cogió la orden y no dejó resultado a tiempo: el panel se rinde.
+    _take_from_inbox(profile_copy, order_id)
+    row = orders.resolve_order(cfg, order_id, now=_created(cfg, order_id) + DEADLINE + 1)
+    assert row is not None and row["status"] == "unknown"
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None and op["result"] == "unknown" and op["finished"] is not None
+
+    # Pero el mod sí la había aplicado: su resultado real llega tarde.
+    applied = sample_inventory(STEAM64)
+    applied["attachments"] = []  # el AKM ya no está (edición aplicada)
+    _write_outbox(profile_copy, order_id, "ok", "objeto borrado con su contenido", applied)
+    row = orders.resolve_order(cfg, order_id)
+
+    assert row is not None and row["status"] == "ok" and row["result"] == "ok"
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None
+    assert op["result"] == "ok", "el resultado provisional `unknown` se sustituye"
+    assert op["finished"] is not None and op["object_count"] == 3
+    after = audit.unpack_photo(op["photo_after"])
+    assert after["attachments"] == []
+    latest = audit.latest_inventory_photo(cfg.db_path, STEAM64)
+    assert latest is not None and latest["data"]["attachments"] == []
+    assert not _outbox(profile_copy, order_id).exists()
+    # Dos transiciones auditadas (cierre provisional y resultado real), sin
+    # duplicar la segunda al volver a resolver la orden.
+    assert [entry["result"] for entry in _audit_entries(cfg, REMOVE_ACTION)] == ["ok", "unknown"]
+    again = orders.resolve_order(cfg, order_id)
+    assert again is not None and again["status"] == "ok"
+    assert len(_audit_entries(cfg, REMOVE_ACTION)) == 2
+
+
+def test_confirmed_result_recovers_a_missing_inventory_op_row(
+    tmp_path: Path, profile_copy: Path
+):
+    """El panel cayó entre las dos altas: la fila se recupera al confirmar el resultado."""
+    mod = FakeMod(profile_copy, players=_online())
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    order_id = _start_edit(cfg)
+
+    conn = audit.connect(cfg.db_path)
+    try:
+        conn.execute("DELETE FROM inventory_ops WHERE order_id = ?", (order_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert audit.get_inventory_op(cfg.db_path, order_id) is None
+
+    assert mod.poll_once() == [(order_id, "ok")]
+    row = orders.resolve_order(cfg, order_id)
+
+    assert row is not None and row["status"] == "ok"
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None, "la fila ausente se recupera en la misma transacción"
+    assert op["result"] == "ok" and op["finished"] is not None
+    assert op["object_count"] == 3
+    assert op["action"] == REMOVE_ACTION and op["steam64"] == STEAM64
+    assert op["actor"] == ACTOR_TEXT
+    after = audit.unpack_photo(op["photo_after"])
+    assert after["attachments"] == []
+    latest = audit.latest_inventory_photo(cfg.db_path, STEAM64)
+    assert latest is not None
+    assert not _outbox(profile_copy, order_id).exists()
+    entries = _audit_entries(cfg, REMOVE_ACTION)
+    assert len(entries) == 1 and entries[0]["result"] == "ok"
+
+
+def test_outbox_stays_when_a_piece_of_the_transaction_writes_nothing(
+    tmp_path: Path, profile_copy: Path, monkeypatch
+):
+    """Sin filas afectadas en una pieza, la transacción no se confirma ni se consume."""
+    mod = FakeMod(profile_copy, players=_online())
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    order_id = _start_edit(cfg)
+    assert mod.poll_once() == [(order_id, "ok")]
+    outbox = _outbox(profile_copy, order_id)
+    assert outbox.is_file()
+
+    real_finish_op = audit._finish_op
+
+    def nothing_written(*_args: Any, **_kwargs: Any) -> int:
+        return 0  # como un `UPDATE` que no casa con ninguna fila
+
+    monkeypatch.setattr(audit, "_finish_op", nothing_written)
+    row = orders.resolve_order(cfg, order_id)
+
+    assert row is not None and row["status"] == "pending", "no se confirmó el estado"
+    assert outbox.is_file(), "sin todas las piezas confirmadas el outbox no se consume"
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None and op["finished"] is None
+    assert audit.latest_inventory_photo(cfg.db_path, STEAM64) is None
+    assert _audit_entries(cfg, REMOVE_ACTION) == []
+
+    # El reintento, con la pieza arreglada, confirma y solo entonces consume.
+    monkeypatch.setattr(audit, "_finish_op", real_finish_op)
+    row = orders.resolve_order(cfg, order_id)
+    assert row is not None and row["status"] == "ok"
+    assert not outbox.exists()
+    op = audit.get_inventory_op(cfg.db_path, order_id)
+    assert op is not None and op["result"] == "ok" and op["finished"] is not None
     assert len(_audit_entries(cfg, REMOVE_ACTION)) == 1
 
 

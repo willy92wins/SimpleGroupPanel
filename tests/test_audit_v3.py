@@ -216,6 +216,57 @@ def test_migracion_es_atomica_si_un_alter_falla(tmp_path, monkeypatch):
     assert "steam64" not in _columns(db)
 
 
+# -- consultas ordinarias y contención de escritura (Sol R2, P2) -------------
+
+
+def test_query_responde_mientras_otra_conexion_escribe(tmp_path):
+    """Una lectura ordinaria no pide `BEGIN IMMEDIATE` ni espera al escritor.
+
+    Escenario de Sol R2: el sondeo de inventario tiene una transacción de
+    escritura en curso y `GET /api/audit` llega en ese momento. La migración va
+    una sola vez al inicializar la BD; `audit.query` no la reintenta.
+    """
+    db = tmp_path / "panel.db"
+    audit.init_db(db)
+    audit.log_v3(db, "login_ok", steam64=S1, at=T0)
+
+    writer = sqlite3.connect(str(db), timeout=0.05)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO kv (key, value) VALUES ('sondeo', 'en curso')")
+
+        rows = audit.query(db)  # sin `SQLITE_BUSY`, sin esperar el `timeout`
+
+        assert [row["action"] for row in rows] == ["login_ok"]
+        assert rows[0]["steam64"] == S1
+    finally:
+        writer.rollback()
+        writer.close()
+
+
+@pytest.mark.parametrize(
+    "read", ["query", "recent", "get_order", "get_inventory_op", "queued_order_ids"]
+)
+def test_lecturas_ordinarias_no_pasan_por_init_db(tmp_path, monkeypatch, read):
+    """Con el esquema al día, una lectura no llama a `init_db` (ni a `_migrate`)."""
+    db = tmp_path / "panel.db"
+    audit.init_db(db)
+    audit.log_v3(db, "login_ok", steam64=S1, at=T0)
+
+    called: list[object] = []
+    real = audit.init_db
+
+    def spy(path):
+        called.append(path)
+        return real(path)
+
+    monkeypatch.setattr(audit, "init_db", spy)
+    ids = {"get_order": ("0" * 32,), "get_inventory_op": ("0" * 32,)}
+    getattr(audit, read)(db, *ids.get(read, ()))
+
+    assert called == []
+
+
 # -- escritor transaccional --------------------------------------------------
 
 
