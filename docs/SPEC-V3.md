@@ -306,6 +306,10 @@ grupos, mapa, incidencias, auditoría, búsqueda).
 - **Equipo** para el propio jugador: solo la foto guardada (`admin/snapshots/<steam64>.json`, o la última de
   `inventory_photos`), **nunca** una orden al mod. `stale = true` si `alive` es false y la foto es anterior a
   la muerte conocida, o si tiene más de 7 días; la interfaz lo dice («última foto, del …»).
+- **Posiciones ajenas** (council, lane DeepSeek): la posición de desconexión de un tercero dice dónde dejó la base
+  o el vehículo. `last_disconnect.pos` de otro jugador solo con `map.view`; sin él, `pos` va a `null`. Lo mismo en
+  `/api/state` completo: hoy cada fila del directorio lleva `last_event.position` (`app.py:213-231`); con V3 se
+  omite sin `map.view`.
 - **Mapa propio**: la ficha lleva su marcador (`last_disconnect.pos`) y usa la imagen de `[map] image` si está
   configurada; sin ella, rejilla. Nunca otras posiciones.
 - `stats` sale del ADM persistido (§9). `coverage_since` = primer evento ADM guardado; la interfaz avisa de que
