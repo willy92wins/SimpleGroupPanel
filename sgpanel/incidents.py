@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -175,6 +176,80 @@ def incident_json(row: dict[str, Any]) -> dict[str, Any]:
         "last_event_at": last_event,
         "last_event_iso": iso(last_event),
     }
+
+
+#: Reglas cuya evidencia (IP, sesiones, acciones) es material de auditoría: solo
+#: viaja en la respuesta con `audit.view` (§7 y §10). Espeja
+#: `RULE_PANEL_WHILE_PLAYING`, declarada más abajo con la regla.
+EVIDENCE_RULES: tuple[str, ...] = ("panel_while_playing",)
+
+#: Etiqueta de un operador humano cuando no hay nombre visible que dar.
+GENERIC_OPERATOR = "operador"
+
+#: `closed_by` de un cierre humano es el actor de V2/V3
+#: (`routes/orders.actor_text`): `ip=… session=… [steam=…]`.
+_ACTOR_TEXT_RE = re.compile(r"(?:^|\s)(?:ip|session)=")
+_ACTOR_STEAM_RE = re.compile(r"(?:^|\s)steam=(7656119\d{10})(?=\s|$)")
+
+
+def _user_name(db: Path | None, steam64: str) -> str:
+    """Nombre visible del operador en `users`; `''` sin tabla (V2) o sin fila."""
+    if db is None or not steam64:
+        return ""
+    conn = audit.connect(db)
+    try:
+        row = conn.execute("SELECT name FROM users WHERE steam64 = ?", (steam64,)).fetchone()
+    except sqlite3.Error:
+        return ""
+    finally:
+        conn.close()
+    return str(row["name"] or "").strip() if row is not None else ""
+
+
+def operator_label(db: Path | None, closed_by: str) -> str:
+    """Etiqueta de operador para `closed_by`, sin IP ni ID de sesión.
+
+    El texto de un cierre humano es el actor de V2 (`ip=… session=… [steam=…]`).
+    Se reduce al nombre visible del operador; si no hay fila o no hay Steam64
+    (modo password, emergencia), a `operador`. `system` ya es una etiqueta y se
+    queda como está.
+    """
+    text = str(closed_by or "").strip()
+    if not text:
+        return ""
+    if text == CLOSED_BY_SYSTEM:
+        return text
+    match = _ACTOR_STEAM_RE.search(text)
+    if match:
+        return _user_name(db, match.group(1)) or GENERIC_OPERATOR
+    if _ACTOR_TEXT_RE.search(text):
+        return GENERIC_OPERATOR
+    return text  # nunca fue un actor de V2: ya era una etiqueta
+
+
+def project(
+    row: dict[str, Any],
+    principal: Any = None,
+    *,
+    db: Path | None = None,
+) -> dict[str, Any]:
+    """Proyección ÚNICA de una incidencia para una sesión (§7).
+
+    La usan la bandeja, la ficha y las respuestas de `seen`/`close`, para que el
+    filtrado no dependa del llamador (hallazgos 7 y 8 de la revisión de Sol):
+
+    - `evidence` de las reglas de `EVIDENCE_RULES` solo con `audit.view`; sin él
+      el bloque no aparece y el resto de la incidencia se sirve igual.
+    - `closed_by` sin `audit.view` se reduce a `operator_label`: nombre del
+      operador o `system`, nunca IP, ID de sesión ni Steam64.
+    """
+    item = incident_json(row)
+    can_audit = bool(principal is not None and principal.has("audit.view"))
+    if not can_audit:
+        if item.get("rule") in EVIDENCE_RULES:
+            item.pop("evidence", None)
+        item["closed_by"] = operator_label(db, str(item.get("closed_by") or ""))
+    return item
 
 
 def _payload(row: dict[str, Any]) -> dict[str, Any]:

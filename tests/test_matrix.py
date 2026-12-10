@@ -27,6 +27,7 @@ import contextlib
 import importlib
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
@@ -36,8 +37,9 @@ import pytest
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.testclient import TestClient
 
-from sgpanel import audit, deps, perms
+from sgpanel import audit, deps, inventory, perms, sessions, users
 from sgpanel.app import create_app
+from sgpanel.auditmodel import Actor, null_writer
 from sgpanel.config import Config
 from sgpanel.sources import adminqueue
 
@@ -91,8 +93,8 @@ CSRF = "matriz-csrf"
 
 
 @contextlib.contextmanager
-def client_for(cfg: Config, who: deps.Principal) -> Iterator[TestClient]:
-    app = create_app(cfg, queued_poll_interval=None, incidents_interval=0)
+def client_for(cfg: Config, who: deps.Principal, **app_kwargs: Any) -> Iterator[TestClient]:
+    app = create_app(cfg, queued_poll_interval=None, incidents_interval=0, **app_kwargs)
     app.add_middleware(PrincipalMiddleware, who=who)
     with TestClient(app, base_url="https://testserver") as client:
         # Cookie CSRF propia: sin ella un POST daría 403 de CSRF y taparía el de
@@ -565,3 +567,194 @@ def test_owner_and_password_mode_keep_the_full_state(tmp_path: Path, profile_cop
     password = deps.Principal("", "sess-pw", "password", True, frozenset({"players.view"}), "127.0.0.1")
     body = _state(cfg, password)
     assert "players" in body  # en password el principal es dueño: todo
+
+
+# -- hallazgo 5 de Sol: la foto en curso no sale tras revocar ---------------
+
+OWNER_STEAM64 = "76561190000000009"
+
+
+def _owner_actor() -> Actor:
+    return Actor(steam64=OWNER_STEAM64, session_id="sess-owner", ip="10.0.0.1")
+
+
+def open_steam_session(
+    cfg: Config, grants: tuple[str, ...], now: float
+) -> deps.Principal:
+    """Modo steam con sesión y concesiones reales: el `Principal` del inicio del POST."""
+    cfg.auth.mode = "steam"
+    users.init(cfg.db_path)
+    sessions.init(cfg.db_path)
+    users.record_login(cfg.db_path, STEAM64, "Matriz", now - 60.0)
+    for perm in grants:
+        users.grant(cfg.db_path, STEAM64, perm, _owner_actor(), now - 60.0, null_writer)
+    _token, info = sessions.open_session(
+        cfg.db_path, STEAM64, "steam", "10.1.2.3", "pytest", now - 30.0, null_writer
+    )
+    return deps.Principal(
+        steam64=STEAM64,
+        session_id=info.session_id,
+        kind="steam",
+        owner=False,
+        perms=frozenset(grants),
+        ip="10.1.2.3",
+        name="Matriz",
+    )
+
+
+def _fake_await(monkeypatch: pytest.MonkeyPatch, revoke) -> None:
+    """Sustituye la espera al mod: revoca lo que toque y devuelve un resultado válido."""
+
+    async def await_result(cfg: Config, order_id: str, *, interval: float = 0.2):
+        revoke(cfg)
+        row = audit.get_order(cfg.db_path, order_id)
+        doc = {
+            "m_Version": 2,
+            "m_Id": order_id,
+            "m_Result": "ok",
+            "m_Detail": "",
+            "m_Data": sample_inventory(STEAM64),
+        }
+        return row, doc
+
+    monkeypatch.setattr(inventory, "await_result", await_result)
+
+
+INVENTORY_CALLS: tuple[tuple[str, tuple[str, ...], str, dict[str, Any]], ...] = (
+    ("snapshot", ("inventory.view",), "snapshot", {}),
+    ("remove", ("inventory.edit", "inventory.view"), "remove", {"type": "AKM", "net": [21, 0], "confirm": True}),
+    ("add", ("inventory.edit", "inventory.view"), "add", {"type": "Rag", "confirm": True}),
+)
+
+
+def _revoke_grant(cfg: Config) -> None:
+    """El dueño retira `inventory.view` mientras la orden espera al mod."""
+    users.revoke(cfg.db_path, STEAM64, "inventory.view", _owner_actor(), time.time(), null_writer)
+
+
+def _close_session(cfg: Config) -> None:
+    """El dueño cierra la sesión del solicitante mientras la orden espera."""
+    conn = audit.connect(cfg.db_path)
+    try:
+        session_id = conn.execute(
+            "SELECT session_id FROM user_sessions WHERE ended_at IS NULL"
+        ).fetchone()["session_id"]
+    finally:
+        conn.close()
+    sessions.close(cfg.db_path, str(session_id), "revoked", time.time(), _owner_actor(), null_writer)
+
+
+@pytest.mark.parametrize(
+    "revocation", [("grant", _revoke_grant), ("session", _close_session)], ids=["grant", "session"]
+)
+@pytest.mark.parametrize("route", INVENTORY_CALLS, ids=[item[0] for item in INVENTORY_CALLS])
+def test_photo_is_withheld_when_the_permission_is_revoked_while_the_mod_waits(
+    route: tuple[str, tuple[str, ...], str, dict[str, Any]],
+    revocation: tuple[str, Callable[[Config], None]],
+    tmp_path: Path,
+    profile_copy: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _name, grants, path, payload = route
+    _kind, revoke = revocation
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    who = open_steam_session(cfg, grants, now)
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})  # status.json: canal vivo
+    _fake_await(monkeypatch, revoke)
+
+    with client_for(cfg, who, clock=lambda: now) as client:
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/{path}", payload)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True, body
+    assert "data" not in body and "source" not in body and "taken_at" not in body
+    # El resultado de la orden sí se persiste: solo se retira la foto de ESTA respuesta.
+    assert audit.latest_inventory_photo(cfg.db_path, STEAM64) is not None
+
+
+@pytest.mark.parametrize("route", INVENTORY_CALLS, ids=[item[0] for item in INVENTORY_CALLS])
+def test_photo_still_arrives_when_the_session_keeps_its_permission(
+    route: tuple[str, tuple[str, ...], str, dict[str, Any]],
+    tmp_path: Path,
+    profile_copy: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    name, grants, path, payload = route
+    now = time.time()
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    who = open_steam_session(cfg, grants, now)
+    FakeMod(profile_copy, players={STEAM64: {"state": "online"}})
+    _fake_await(monkeypatch, lambda _cfg: None)
+
+    with client_for(cfg, who, clock=lambda: now) as client:
+        response = call(client, "POST", f"/api/players/{STEAM64}/inventory/{path}", payload)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True and isinstance(body.get("data"), dict), body
+
+
+# -- hallazgo 8 de Sol (incidencias): `closed_by` ---------------------------
+
+def _open_incident(cfg: Config, value: str) -> int:
+    return audit.create_incident(
+        cfg.db_path,
+        rule="save_failed",
+        severity="critical",
+        entity_kind="player",
+        entity_key=f"player:{value}",
+        title="Fallo al guardar",
+        evidence={"count": 2},
+        at=1000.0,
+    )
+
+
+def _closed_incident(cfg: Config, closed_by: str, value: str = OTHER_STEAM64) -> int:
+    incident_id = _open_incident(cfg, value)
+    audit.close_incident(cfg.db_path, incident_id, by=closed_by, note="revisada", at=1001.0)
+    return incident_id
+
+
+def test_incidents_tray_redacts_closed_by_without_audit_view(tmp_path: Path, profile_copy: Path):
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    users.init(cfg.db_path)
+    users.record_login(cfg.db_path, OTHER_STEAM64, "Operadora", 1000.0)
+    raw = f"ip=10.9.9.9 session=aaaa0000aaaa0000 steam={OTHER_STEAM64}"
+    incident_id = _closed_incident(cfg, raw)
+
+    with client_for(cfg, principal("incidents.view")) as client:
+        listed = client.get("/api/incidents", params={"state": "closed"}).json()["incidents"]
+    item = next(entry for entry in listed if entry["id"] == incident_id)
+    assert item["closed_by"] == "Operadora"
+    blob = json.dumps(listed)
+    assert "10.9.9.9" not in blob and "session=" not in blob and f"steam={OTHER_STEAM64}" not in blob
+
+    with client_for(cfg, principal("incidents.view", "audit.view")) as client:
+        listed_raw = client.get("/api/incidents", params={"state": "closed"}).json()["incidents"]
+    assert next(entry for entry in listed_raw if entry["id"] == incident_id)["closed_by"] == raw
+
+
+def test_incident_close_response_redacts_closed_by_without_audit_view(
+    tmp_path: Path, profile_copy: Path
+):
+    cfg = make_config(tmp_path, profile_dir=profile_copy, rcon_port=1)
+    users.init(cfg.db_path)
+    users.record_login(cfg.db_path, STEAM64, "Matriz", 1000.0)
+
+    mine = _open_incident(cfg, STEAM64)
+    with client_for(cfg, principal("incidents.manage")) as client:
+        closed = call(client, "POST", f"/api/incidents/{mine}/close", {"note": "revisado"})
+
+    assert closed.status_code == 200, closed.text
+    item = closed.json()["incident"]
+    assert item["closed_by"] == "Matriz"
+    assert "session=" not in item["closed_by"] and "10.1.2.3" not in item["closed_by"]
+
+    other = _open_incident(cfg, OTHER_STEAM64)
+    with client_for(cfg, principal("incidents.manage", "audit.view")) as client:
+        raw = call(client, "POST", f"/api/incidents/{other}/close", {"note": "revisado"})
+
+    assert raw.status_code == 200, raw.text
+    assert "session=" in raw.json()["incident"]["closed_by"]

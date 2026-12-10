@@ -2,22 +2,30 @@
 
 Política por ruta (SPEC-V3 §7): `snapshot` y `pending` → `inventory.view`;
 `remove`, `add`, `cancel` y `classes` → `inventory.edit`. La foto solo viaja en la
-respuesta si el principal tiene `inventory.view` (recibo mínimo sin ella).
+respuesta si el principal tiene `inventory.view` **y**, al volver del mod, la
+sesión sigue abierta y conserva `inventory.view` en la base (hallazgo 5 de la
+revisión de Sol: el `Principal` de la petición puede haber quedado viejo
+mientras la orden esperaba). Sin foto, recibo mínimo.
 """
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from .. import audit, identity, inventory, orders, typesxml
+from ..config import Config
 from ..deps import Principal, form_or_json, get_config, order_error, require_csrf, require_perm
 from ..sources import adminqueue
 from .orders import actor_text
 
 router = APIRouter()
+
+#: Campos de una respuesta de edición que no son la foto.
+RECEIPT_KEYS = ("ok", "status", "result", "detail", "order_id", "id", "pending", "cancel_order_id")
 
 
 def _inventory_steam(steam64: str) -> str | None:
@@ -27,25 +35,66 @@ def _inventory_steam(steam64: str) -> str | None:
         return None
 
 
-def _receipt(body: dict[str, Any], principal: Principal) -> dict[str, Any]:
-    """Recibo de una edición: la foto (`data`) solo con `inventory.view` (§7)."""
-    if principal.has("inventory.view"):
+def _session_still_authorized(cfg: Config, principal: Principal) -> bool:
+    """Relee en BD la sesión y `inventory.view` antes de adjuntar la foto.
+
+    Hallazgo 5 de la revisión de Sol: entre el `Depends` y la respuesta, el
+    handler espera al mod; en ese intervalo el dueño puede retirar el permiso,
+    cerrar la sesión o deshabilitar la cuenta, y el `Principal` en memoria se
+    queda viejo. En modo `password` (V2) la sesión de `sessions` sigue siendo
+    válida y no hay concesiones que revisar; la de emergencia es de dueño.
+    """
+    if cfg.auth_mode != "steam" or principal.kind != "steam":
+        return True
+    conn = audit.connect(cfg.db_path)
+    try:
+        row = conn.execute(
+            "SELECT ended_at, steam64 FROM user_sessions WHERE session_id = ?",
+            (principal.session_id,),
+        ).fetchone()
+        if row is None or row["ended_at"] is not None:
+            return False  # cerrada o desconocida: no hay sesión que autorice
+        steam64 = str(row["steam64"] or "")
+        user = conn.execute(
+            "SELECT disabled FROM users WHERE steam64 = ?", (steam64,)
+        ).fetchone()
+        if user is not None and int(user["disabled"]):
+            return False
+        if steam64 in tuple(cfg.auth.owner_steam64):
+            return True  # los dueños tienen todos los permisos (§4)
+        grants = {
+            item["perm"]
+            for item in conn.execute("SELECT perm FROM grants WHERE steam64 = ?", (steam64,))
+        }
+    except sqlite3.Error:
+        return False  # sin poder comprobarlo, no se adjunta la foto
+    finally:
+        conn.close()
+    return "inventory.view" in grants
+
+
+def _photo_allowed(cfg: Config, principal: Principal) -> bool:
+    """¿Va la foto en esta respuesta? (§7, también en las respuestas de los POST)."""
+    if not principal.has("inventory.view"):
+        return False
+    return _session_still_authorized(cfg, principal)
+
+
+def _receipt(body: dict[str, Any], may_see_photo: bool) -> dict[str, Any]:
+    """Recibo de una edición: la foto (`data`) solo si sigue habiendo `inventory.view`."""
+    if may_see_photo:
         return body
-    receipt = {
-        key: body[key] for key in ("ok", "status", "result", "detail", "order_id") if key in body
-    }
-    for key in ("id", "pending", "cancel_order_id"):
-        if key in body:
-            receipt[key] = body[key]
-    return receipt
+    return {key: body[key] for key in RECEIPT_KEYS if key in body}
 
 
-def _edit_response(result: tuple[int, dict[str, Any]], principal: Principal) -> JSONResponse:
+def _edit_response(
+    cfg: Config, result: tuple[int, dict[str, Any]], principal: Principal
+) -> JSONResponse:
     status_code, body = result
     if not body.get("ok"):
         body.setdefault("error", body.get("detail") or "sin resultado del mod")
         return JSONResponse(body, status_code=status_code)
-    return JSONResponse(_receipt(body, principal), status_code=status_code)
+    return JSONResponse(_receipt(body, _photo_allowed(cfg, principal)), status_code=status_code)
 
 
 @router.post("/api/players/{steam64}/inventory/snapshot")
@@ -69,7 +118,9 @@ async def api_inventory_snapshot(
     status_code, body = inventory.complete(cfg, order_id, row, doc)
     if not body.get("ok"):
         body.setdefault("error", body.get("detail") or "sin resultado del mod")
-    return JSONResponse(body, status_code=status_code)
+        return JSONResponse(body, status_code=status_code)
+    # Hallazgo 5 de Sol: la foto solo si la sesión y `inventory.view` siguen en BD.
+    return JSONResponse(_receipt(body, _photo_allowed(cfg, principal)), status_code=status_code)
 
 
 @router.post("/api/players/{steam64}/inventory/remove")
@@ -114,7 +165,7 @@ async def api_inventory_remove(
     except inventory.InventoryError as exc:
         return order_error(exc.detail, exc.status_code)
     row, doc = await inventory.await_result(cfg, order_id)
-    return _edit_response(inventory.complete_edit(cfg, order_id, row, doc), principal)
+    return _edit_response(cfg, inventory.complete_edit(cfg, order_id, row, doc), principal)
 
 
 @router.post("/api/players/{steam64}/inventory/add")
@@ -167,7 +218,7 @@ async def api_inventory_add(
     except inventory.InventoryError as exc:
         return order_error(exc.detail, exc.status_code)
     row, doc = await inventory.await_result(cfg, order_id)
-    return _edit_response(inventory.complete_edit(cfg, order_id, row, doc), principal)
+    return _edit_response(cfg, inventory.complete_edit(cfg, order_id, row, doc), principal)
 
 
 @router.post("/api/players/{steam64}/inventory/pending/{order_id}/cancel")

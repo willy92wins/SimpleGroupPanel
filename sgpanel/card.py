@@ -16,8 +16,15 @@ Decisiones de este módulo (las que la spec deja abiertas):
   es la del último evento guardado. Sin eventos, o si el UID no aparece en esa
   generación, es `None` («no se sabe»), que no es lo mismo que `False`.
 - **Posiciones ajenas.** `last_disconnect.pos` de otro jugador solo con
-  `map.view`; sin él, `pos` va a `null` (§8, council). Lo mismo para la posición
-  que aporta la foto cuando el ADM no tiene desconexión.
+  `map.view`; sin él, `pos` va a `null` (§8, council). Lo mismo dentro de la
+  foto: `equipment.items` se sirve sin `player.pos` ni ninguna otra `pos` /
+  `position` (hallazgo 6 de la revisión de Sol: una foto de desconexión dice
+  dónde dejó el cuerpo un tercero). La posición que aporta la foto cuando el
+  ADM no tiene desconexión también se anula.
+- **Incidencias.** `admin.incidents` sale de `incidents.project`, la proyección
+  única de §7: sin `audit.view` no viaja la evidencia de `panel_while_playing`
+  ni el actor completo de `closed_by` (nombre o `system`) — los mismos campos
+  que filtra la bandeja.
 - **Equipo ajeno.** El bloque `equipment` de un tercero exige `inventory.view`
   (§7: «foto en vivo de un jugador»); el del propio jugador va siempre. Para
   otro jugador se lee la **foto guardada**, nunca una orden al mod.
@@ -254,8 +261,37 @@ def _position(doc: dict[str, Any]) -> list[float] | None:
     return None
 
 
-def _equipment(photo: dict[str, Any] | None, alive: bool | None, now: float) -> dict[str, Any] | None:
-    """Bloque `equipment` de §8, con `stale` por antigüedad y por muerte."""
+def _scrubbed(value: Any) -> Any:
+    """Copia de la foto sin ninguna posición (`pos`/`position`, a cualquier profundidad).
+
+    Hasta V3d el único campo con coordenadas del documento validado es
+    `player.pos`; el recorrido es defensivo porque la foto admite claves extra
+    que el mod puede añadir (un vehículo, por ejemplo).
+    """
+    if isinstance(value, dict):
+        return {
+            key: _scrubbed(inner)
+            for key, inner in value.items()
+            if key not in ("pos", "position")
+        }
+    if isinstance(value, list):
+        return [_scrubbed(item) for item in value]
+    return value
+
+
+def _equipment(
+    photo: dict[str, Any] | None,
+    alive: bool | None,
+    now: float,
+    *,
+    hide_position: bool = False,
+) -> dict[str, Any] | None:
+    """Bloque `equipment` de §8, con `stale` por antigüedad y por muerte.
+
+    `hide_position` (ficha ajena sin `map.view`, hallazgo 6 de Sol) sirve la
+    foto sin sus posiciones: el `player.pos` de una foto de desconexión dice
+    dónde dejó el cuerpo un tercero.
+    """
     if photo is None:
         return None
     taken_at = photo["taken_at"]
@@ -266,12 +302,13 @@ def _equipment(photo: dict[str, Any] | None, alive: bool | None, now: float) -> 
     if alive is False and photo_alive is True:
         # La foto es anterior a la muerte conocida: ya no representa el cuerpo.
         stale = True
+    items = _scrubbed(doc) if hide_position else doc
     return {
         "taken_at": _iso(taken_at),
         "source": photo["source"],
         "stale": bool(stale),
         "truncated": bool(photo["truncated"]),
-        "items": doc,
+        "items": items,
         "count": photo["count"] if photo["count"] is not None else 0,
     }
 
@@ -333,8 +370,15 @@ def _stats(db: Path, uid: str | None, now: float) -> dict[str, Any] | None:
         return None
 
 
-def _player_incidents(db: Path, steam64: str, uid: str | None) -> list[dict[str, Any]]:
-    """Incidencias del jugador, de la más reciente a la más antigua (§8)."""
+def _player_incidents(
+    db: Path, principal: Principal, steam64: str, uid: str | None
+) -> list[dict[str, Any]]:
+    """Incidencias del jugador, de la más reciente a la más antigua (§8).
+
+    La forma de cada una sale de `incidents.project` (proyección única, §7):
+    sin `audit.view` no viaja la evidencia de `panel_while_playing` ni el actor
+    completo de `closed_by`.
+    """
     targets = {value for value in (steam64, uid) if value}
     conn = audit.connect(db)
     try:
@@ -361,7 +405,7 @@ def _player_incidents(db: Path, steam64: str, uid: str | None) -> list[dict[str,
             item["evidence"] = json.loads(item.get("evidence") or "{}")
         except (TypeError, ValueError):
             item["evidence"] = {}
-        found.append(incidents.incident_json(item))
+        found.append(incidents.project(item, principal, db=db))
         if len(found) >= HISTORY_LIMIT:
             break
     return found
@@ -416,7 +460,7 @@ def _admin(
     """Bloque `admin` de §8: cada clave solo con su permiso; sin ninguno, no hay bloque."""
     block: dict[str, Any] = {}
     if principal.has("incidents.view"):
-        block["incidents"] = _player_incidents(db, steam64, uid)
+        block["incidents"] = _player_incidents(db, principal, steam64, uid)
         block["build_blocked_30d"] = _build_blocked(db, steam64, uid, now)
     if principal.has("audit.view"):
         try:
@@ -484,7 +528,10 @@ def build(
         "last_disconnect": last_disconnect,
     }
     if sees_equipment:
-        card["equipment"] = _equipment(photo, alive, now)
+        # Ficha ajena sin `map.view`: la foto se sirve sin sus posiciones (§7, §8).
+        card["equipment"] = _equipment(
+            photo, alive, now, hide_position=not is_self and not sees_map
+        )
     card["group"] = group
     card["stats"] = stats
 
