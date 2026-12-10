@@ -23,11 +23,13 @@ El reloj se inyecta (`now`) para que los tests no duerman.
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 from . import audit
+from .auditmodel import Actor, AuditEntry
 from .config import Config
 from .sources import adminqueue
 
@@ -51,6 +53,20 @@ RECONCILED_ACTION = "order_reconciled"
 # Clave de `kv` donde el panel recuerda el último `m_PollSeconds` visto: si el
 # mod se cae, el plazo se calcula con el sondeo que tenía, no con el de defecto.
 POLL_STATE_KEY = "admin_poll_seconds"
+
+# Claves del texto de auditoría de una orden (V2: `ip=... session=... steam=...`).
+ACTOR_FIELD = re.compile(r"(?:^|\s)(ip|session|steam|name)=(\S*)")
+
+
+def operator_label(actor_text: str) -> str:
+    """Etiqueta de operador de un `actor` de orden, sin datos de sesión.
+
+    El texto de la V2 es `ip=... session=... [steam=...]`. La API devuelve el
+    Steam64 (o el nombre si el texto lo trae) y, en modo password —sin Steam64—,
+    «panel»: nunca la IP ni el id de sesión (`BRIEF` 8).
+    """
+    fields = {key: value for key, value in ACTOR_FIELD.findall(str(actor_text or ""))}
+    return fields.get("name") or fields.get("steam") or "panel"
 
 
 def remember_poll_seconds(cfg: Config, poll_seconds: int | None) -> None:
@@ -190,6 +206,62 @@ def _mark_queued(
     return audit.get_order(cfg.db_path, row["id"]) or row
 
 
+def _persistence(
+    row: dict[str, Any], doc: dict[str, Any] | None, result: str, detail: str
+) -> dict[str, Any]:
+    """Lo que `inventory` quiere guardar con el resultado (import perezoso).
+
+    `inventory` importa `orders`; el import va dentro de la función para no
+    cerrar el ciclo. Para órdenes que no son de inventario devuelve `{}`.
+    """
+    from . import inventory
+
+    return inventory.result_persistence(row, doc, result, detail)
+
+
+def _commit_result(
+    cfg: Config,
+    row: dict[str, Any],
+    doc: dict[str, Any] | None,
+    stamp: float,
+    *,
+    status: str,
+    result: str,
+    detail: str,
+    expected: tuple[str, ...],
+    entry_action: str,
+    entry_detail: str,
+) -> dict[str, Any] | None:
+    """Finalizador único (SPEC-V3 §6): estado, foto, cierre y auditoría juntos.
+
+    Devuelve la fila nueva, o None si otro hilo/proceso cerró la orden antes (en
+    ese caso no se escribe nada: ni foto, ni cierre, ni auditoría).
+    """
+    entry = AuditEntry(
+        action=entry_action,
+        # El texto V2 (`ip=... session=...`) se conserva en la columna `actor`.
+        actor=Actor(steam64="", session_id="", ip="", label=str(row.get("actor") or "")),
+        target=_target(row),
+        result=result if status != "ok" else "ok",
+        detail=entry_detail,
+        at=stamp,
+    )
+    committed = audit.commit_order_result(
+        cfg.db_path,
+        row["id"],
+        status=status,
+        result=result,
+        detail=detail,
+        updated=stamp,
+        expected=expected,
+        entry=entry,
+        **_persistence(row, doc, result, detail),
+    )
+    if not committed:
+        return None
+    return audit.get_order(cfg.db_path, row["id"])
+
+
 def _close(
     cfg: Config,
     row: dict[str, Any],
@@ -199,27 +271,21 @@ def _close(
     stamp: float,
 ) -> dict[str, Any] | None:
     """Cierra la orden en `admin_orders` y la audita (una sola vez)."""
-    transitioned = audit.update_order(
-        cfg.db_path,
-        row["id"],
+    closed = _commit_result(
+        cfg,
+        row,
+        None,
+        stamp,
         status=status,
         result=result,
         detail=detail,
-        updated=stamp,
         expected=CLOSABLE,
+        entry_action=row["action"],
+        entry_detail=f"orden={row['id']} m_Result={result} m_Detail={detail}",
     )
-    if not transitioned:  # otro hilo/petición cerró antes: no duplicar auditoría
+    if closed is None:  # otro hilo/petición cerró antes: no duplicar auditoría
         return audit.get_order(cfg.db_path, row["id"])
-    audit.log(
-        cfg.db_path,
-        row["action"],
-        row["actor"],
-        target=_target(row),
-        result=result if status != "ok" else "ok",
-        detail=f"orden={row['id']} m_Result={result} m_Detail={detail}",
-        at=stamp,
-    )
-    return audit.get_order(cfg.db_path, row["id"])
+    return closed
 
 
 def _status_for(code: str) -> str:
@@ -234,14 +300,31 @@ def _close_from_doc(
     stamp: float,
     profile: str | Path | None,
 ) -> dict[str, Any] | None:
-    """Cierra la orden con el documento del `outbox` y lo consume si es final."""
+    """Cierra la orden con el documento del `outbox` y lo consume si es final.
+
+    El estado, la foto, el cierre de `inventory_ops` y la auditoría se confirman
+    en una transacción (`_commit_result`); el fichero solo se borra después.
+    """
     code = str(doc.get("m_Result") or "failed")
     detail = str(doc.get("m_Detail") or "")
     if code == QUEUED:
         # No final (§1.5): la orden espera al jugador. El outbox se queda.
         return _mark_queued(cfg, row, detail, stamp)
-    closed = _close(cfg, row, _status_for(code), code, detail, stamp)
-    if closed is not None and profile:
+    closed = _commit_result(
+        cfg,
+        row,
+        doc,
+        stamp,
+        status=_status_for(code),
+        result=code,
+        detail=detail,
+        expected=CLOSABLE,
+        entry_action=row["action"],
+        entry_detail=f"orden={row['id']} m_Result={code} m_Detail={detail}",
+    )
+    if closed is None:  # otro hilo/petición cerró antes
+        return audit.get_order(cfg.db_path, row["id"])
+    if profile:  # solo después de confirmar estado + foto + cierre + auditoría
         adminqueue.consume_result(profile, row["id"])
     return closed
 
@@ -310,33 +393,27 @@ def reconcile_late(cfg: Config, now: float | None = None) -> list[dict[str, Any]
         code = str(doc.get("m_Result") or "failed")
         detail = str(doc.get("m_Detail") or "")
         status = QUEUED if code == QUEUED else _status_for(code)
-        transitioned = audit.update_order(
-            cfg.db_path,
-            order_id,
+        previous_detail = str(row.get("detail") or "")
+        # Finalizador único: estado, foto, cierre de `inventory_ops` y auditoría
+        # en una transacción; el `outbox` se consume después (SPEC-V3 §6).
+        committed = _commit_result(
+            cfg,
+            row,
+            doc,
+            stamp,
             status=status,
             result=code,
             detail=detail,
-            updated=stamp,
             expected=("cancelled",),
-        )
-        if not transitioned:  # otro hilo/petición la movió: no duplicar
-            continue
-        if code != QUEUED:  # una cola sigue esperando al jugador (§1.5)
-            adminqueue.consume_result(profile, order_id)
-        previous_detail = str(row.get("detail") or "")
-        audit.log(
-            cfg.db_path,
-            RECONCILED_ACTION,
-            row["actor"],
-            target=_target(row),
-            result=code,
-            detail=(
+            entry_action=RECONCILED_ACTION,
+            entry_detail=(
                 f"orden={order_id} conciliada: {row['result']} (por plazo) -> {code}, "
                 f"m_Detail={detail or '-'}; antes: {previous_detail}"
             ),
-            at=stamp,
         )
-        current = audit.get_order(cfg.db_path, order_id)
-        if current is not None:
-            reconciled.append({"order_id": order_id, "row": current, "doc": doc})
+        if committed is None:  # otro hilo/petición la movió: no duplicar
+            continue
+        if code != QUEUED:  # una cola sigue esperando al jugador (§1.5)
+            adminqueue.consume_result(profile, order_id)
+        reconciled.append({"order_id": order_id, "row": committed, "doc": doc})
     return reconciled

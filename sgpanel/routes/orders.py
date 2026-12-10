@@ -13,6 +13,7 @@ y añade el Steam64 cuando lo hay (modo steam).
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -45,6 +46,19 @@ def actor_text(principal: Principal) -> str:
 
 def perm_for_action(action: str) -> str:
     return ACTION_PERMS.get(action, UNKNOWN_ACTION_PERM)
+
+
+def order_body(row: dict[str, Any], principal: Principal) -> dict[str, Any]:
+    """Fila de la orden para la API.
+
+    `actor` sale como etiqueta de operador (nombre/Steam64, «panel» en modo
+    password); el texto completo `ip=... session=...` solo con `audit.view`
+    (`BRIEF` 8).
+    """
+    body = dict(row)
+    actor = str(row.get("actor") or "")
+    body["actor"] = actor if principal.has("audit.view") else orders.operator_label(actor)
+    return body
 
 
 def enqueue_order(
@@ -101,4 +115,4 @@ async def api_order(
     row = orders.resolve_order(cfg, order_id)
     if row is None:
         return order_error("orden desconocida", 404)
-    return JSONResponse({"ok": True, **row})
+    return JSONResponse({"ok": True, **order_body(row, principal)})
