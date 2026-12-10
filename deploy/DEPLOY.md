@@ -1,0 +1,359 @@
+# Despliegue en el servidor: Caddy, dominio dinámico y cuenta de servicio
+
+Receta para el servidor Windows que ya tiene DayZ y el panel V2 instalado
+(`C:\SGPanel`, ver `deploy/LEEME.txt`). Al terminar, el panel se abre en
+`https://<tu-dominio>` con certificado de Let's Encrypt, solo se entra con Steam
+y el proceso corre con una cuenta local sin privilegios, no como SYSTEM.
+
+Lo que hay en esta carpeta:
+
+| Fichero | Para qué |
+|---|---|
+| `deploy/Caddyfile` | Vhost de Caddy: 80/443, certificado automático, `X-Forwarded-For` y cabeceras. |
+| `deploy/New-PanelServiceAccount.ps1` | Crea la cuenta de servicio, sus permisos y la tarea que arranca el panel. |
+| `deploy/DEPLOY.md` | Este documento. |
+
+Nada de esto se ejecuta solo: los pasos los lanzas tú. Los nombres
+(`panel.example.duckdns.org`, `C:\SGPanel`, `C:\DayZServer`, `76561190000000001`)
+son de ejemplo; cámbialos por los tuyos.
+
+Cómo queda:
+
+```
+internet --80/443--> Caddy --HTTP 127.0.0.1:8443--> panel --RCon 127.0.0.1:2306--> DayZ
+```
+
+El panel deja de escuchar fuera de loopback (`[server] bind = "127.0.0.1"`) y
+deja de emitir su certificado propio (`[server] tls = "proxy"`): el TLS lo pone
+Caddy y el panel sirve HTTP solo para Caddy. El cliente portable ya no hace
+falta para entrar (sigue sirviendo para generar la imagen del mapa).
+
+## 0. Antes de empezar
+
+- PowerShell **como administrador** en el servidor.
+- El panel V2 está instalado en `C:\SGPanel` (binario `sgpanel-server.exe`,
+  `panel.toml`, `data\`) y el servidor DayZ en `C:\DayZServer` con los perfiles en
+  `C:\DayZServer\profiles` y la misión en
+  `C:\DayZServer\mpmissions\dayzOffline.chernarusplus`.
+- Copia de seguridad de `panel.db` **antes** de tocar nada (§8). La conversión a
+  modo Steam añade tablas (`users`, `grants`, `user_sessions`, `openid_nonces`);
+  no borra nada, pero se vuelve atrás copiando.
+- El panel necesita **salida HTTPS** a `steamcommunity.com` (login OpenID). Si el
+  firewall del proveedor filtra la salida, hay que permitirla: el login no
+  funciona sin eso.
+- Tiempo del sistema sincronizado (Windows lo hace solo): el nonce de OpenID
+  caduca en 5 minutos y Let's Encrypt valida por hora.
+
+## 1. Dominio dinámico (DuckDNS) y su actualizador
+
+1. Crea la cuenta en DuckDNS y añade un subdominio, p. ej. `panel.example`
+   (el nombre completo será `panel.example.duckdns.org`). Anota el **token**.
+2. La IP pública del servidor debe ser alcanzable. Si el operador te cambia la IP,
+   el actualizador la vuelve a publicar; eso no arregla los puertos, solo el DNS.
+3. Programa el actualizador cada 5 minutos (sin IP fija en la URL: DuckDNS toma la
+   IP de origen). En PowerShell de administrador:
+
+```powershell
+New-Item -ItemType Directory -Force C:\Caddy | Out-Null
+schtasks.exe /Create /F /TN DuckDNS /SC MINUTE /MO 5 /RU SYSTEM /TR 'curl.exe -fsS "https://www.duckdns.org/update?domains=panel.example&token=TU_TOKEN&ip=" -o C:\Caddy\duckdns-last.txt'
+Start-ScheduledTask -TaskName DuckDNS
+Get-Content C:\Caddy\duckdns-last.txt    # debe decir OK
+```
+
+4. Comprueba desde fuera que el nombre resuelve a la IP del servidor:
+
+```powershell
+Resolve-DnsName panel.example.duckdns.org
+```
+
+Si no hay IP pública o el operador la bloquea, este despliegue no sirve: Let's Encrypt
+tiene que poder validar el dominio desde internet.
+
+## 2. Puertos 80 y 443
+
+Tres sitios donde abrirlos: firewall de Windows, router/NAT y, si aplica, el
+firewall del proveedor del servidor.
+
+```powershell
+New-NetFirewallRule -DisplayName "Caddy HTTP"  -Direction Inbound -Protocol TCP -LocalPort 80  -Action Allow
+New-NetFirewallRule -DisplayName "Caddy HTTPS" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow
+# La regla de la V2 abría 8443 al exterior; ya no hace falta.
+Get-NetFirewallRule -DisplayName "SimpleGroup Panel (SimpleGroupPanel)" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+```
+
+El 80 solo se usa para redirigir a 443 y para la validación de Let's Encrypt; no lo
+cierres. El 8443 no debe llegar desde fuera: si el router lo tenía redirigido,
+quita esa regla. Cuando Caddy esté instalado (paso 3), comprueba desde un equipo
+de fuera:
+
+```powershell
+curl.exe -sS -o NUL -w "%{http_code}`n" http://panel.example.duckdns.org/
+```
+
+## 3. Instalar Caddy como servicio
+
+Caddy se descarga de su web oficial; no hace falta .NET ni nada más.
+
+```powershell
+New-Item -ItemType Directory -Force C:\Caddy, C:\Caddy\logs | Out-Null
+curl.exe -L -o C:\Caddy\caddy.zip "https://caddyserver.com/api/download?os=windows&arch=amd64"
+Expand-Archive C:\Caddy\caddy.zip C:\Caddy -Force
+C:\Caddy\caddy.exe version
+Copy-Item C:\SGPanel\deploy\Caddyfile C:\Caddy\Caddyfile -Force   # o desde el repo
+notepad C:\Caddy\Caddyfile                                        # dominio y correo
+```
+
+`deploy/Caddyfile` trae tres cosas que no debes quitar:
+
+- el vhost con el nombre del dominio: Caddy pide el certificado a Let's Encrypt
+  por su cuenta en cuanto ese nombre es público y los puertos 80/443 llegan;
+- `reverse_proxy 127.0.0.1:8443`, que tiene que llevar **el mismo puerto** que
+  `[server] port` de `panel.toml`;
+- `header_up X-Forwarded-For {http.request.remote.host}`: sin esta cabecera el
+  panel cree que todo el mundo es `127.0.0.1` y el límite de peticiones por IP y
+  la auditoría por persona dejan de tener sentido.
+
+No añadas `tls internal` ni una `Content-Security-Policy`: lo primero vuelve al
+certificado propio; lo segundo sustituye la CSP que pone el panel
+(`sgpanel/app.py:423`) y deja la interfaz sin scripts.
+
+Valida el fichero (falla con mensaje claro si hay una errata) y regístralo como
+servicio:
+
+```powershell
+C:\Caddy\caddy.exe validate --config C:\Caddy\Caddyfile --adapter caddyfile
+sc.exe create caddy start= auto DisplayName= "Caddy" binPath= "C:\Caddy\caddy.exe run --config C:\Caddy\Caddyfile --adapter caddyfile"
+sc.exe failure caddy reset= 86400 actions= restart/5000/restart/5000/restart/5000
+net start caddy
+```
+
+Los certificados quedan en la carpeta de datos de Caddy. Al correr como SYSTEM
+esa carpeta es `C:\Windows\System32\config\systemprofile\AppData\Roaming\Caddy`;
+cópiala en tus copias de seguridad para no volver a pedir certificados (Let's
+Encrypt limita cuántos se emiten por dominio y semana). Tras editar el Caddyfile:
+
+```powershell
+C:\Caddy\caddy.exe reload --config C:\Caddy\Caddyfile --adapter caddyfile
+```
+
+El log de acceso está en `C:\Caddy\logs\access.log` (lo crea Caddy; la carpeta
+tiene que existir, la crea el primer comando de este paso).
+
+## 4. `panel.toml` en modo Steam
+
+Copia `panel.example.toml` a `C:\SGPanel\panel.toml` y deja así lo que manda V3
+(SPEC-V3 §2):
+
+```toml
+[server]
+bind = "127.0.0.1"                                  # loopback: solo Caddy le habla
+port = 8443                                         # el mismo del reverse_proxy
+data_dir = "C:/SGPanel/data"                        # barras normales: en TOML la \ hay que doblarla
+public_url = "https://panel.example.duckdns.org"    # sin barra final; base del return_to de OpenID
+trusted_proxies = ["127.0.0.1/32", "::1/128"]       # solo de estos peers se cree X-Forwarded-For
+tls = "proxy"                                       # Caddy termina TLS; el panel sirve HTTP en loopback
+
+[auth]
+mode = "steam"
+owner_steam64 = ["76561190000000001"]               # dueños irrevocables (pon los tuyos)
+idle_minutes = 30
+absolute_hours = 12
+emergency_link = false                              # §12; ver paso 7
+password_hash = ""                                  # no se usa con mode = "steam"
+
+[ratelimit]
+per_ip_per_minute = 120
+login_per_ip_per_minute = 10
+
+[conflict]
+scope = "privileged"
+include_owner = true
+grace_seconds = 60
+recent_logout_minutes = 0
+
+[audit]
+retention_days = 180
+```
+
+Las demás secciones (`[dayz]`, `[rcon]`, `[reset]`, `[map]`, `[incidents]`) se
+quedan como en la V2. Arranque fail-closed (`sgpanel/config.py:245` y
+`sgpanel/config.py:256`): con `mode = "steam"` el panel **no arranca** sin
+`public_url` https ni sin al menos un `owner_steam64` válido, y con
+`tls = "proxy"` exige que el bind efectivo sea loopback. Comprueba sin arrancar:
+
+```powershell
+C:\SGPanel\sgpanel-server.exe check-config --config C:\SGPanel\panel.toml
+```
+
+`public_url` tiene que ser exactamente la URL con la que se abre el panel
+(esquema, dominio y sin barra final): es la base de `openid.return_to` y de
+`openid.realm`, y el retorno de Steam se valida contra ella. Si entras por otro
+nombre, el login falla con 403.
+
+## 5. Cuenta de servicio sin privilegios
+
+En la V2 la tarea programada arrancaba el panel como SYSTEM
+(`deploy/install-windows.ps1:222`), con acceso total al servidor. En V3 el panel
+corre con una cuenta local normal, sin inicio de sesión interactivo y solo con
+permisos sobre lo que lee y escribe.
+
+El script hace tres cosas y nada más: crea la cuenta (por defecto
+`svc-sgpanel`, un usuario local normal), le da las ACL y registra la tarea. Usa
+SID (no nombres) para las ACL, así que funciona igual en Windows en cualquier
+idioma, y se puede repetir: reemplaza la tarea y los permisos.
+
+```powershell
+# 1) Plan, sin tocar nada (no hace falta ser administrador):
+powershell -ExecutionPolicy Bypass -File C:\SGPanel\deploy\New-PanelServiceAccount.ps1 -DryRun
+
+# 2) De verdad, en una PowerShell de administrador:
+powershell -ExecutionPolicy Bypass -File C:\SGPanel\deploy\New-PanelServiceAccount.ps1 `
+    -InstallDir C:\SGPanel `
+    -ProfileDir C:\DayZServer\profiles `
+    -PlayersDb  C:\DayZServer\mpmissions\dayzOffline.chernarusplus\storage_1\players.db
+```
+
+Qué puede tocar la cuenta (y nada más):
+
+| Ruta | Permiso | Para qué |
+|---|---|---|
+| `C:\SGPanel` | Lectura y ejecución | el `.exe`, los estáticos y `panel.toml` |
+| `C:\SGPanel\data` | Modificar | `panel.db`, `backups\`, `panel.log` |
+| `C:\DayZServer\profiles` | Lectura | `SimpleGroup/groups.json`, `vehicles.json`, `config.json`, `events\`, `.ADM` |
+| `C:\DayZServer\profiles\SimpleGroup\admin` | Modificar | `inbox/` de órdenes, `outbox/`, `status.json` |
+| carpeta de `players.db` y el propio `players.db` | Modificar | leer el personaje y el reset (`DELETE FROM Players`); SQLite crea ahí `-journal`/`-wal` |
+
+Lo que **no** tiene: no es administrador, no es SYSTEM, no puede iniciar sesión
+en el escritorio ni por escritorio remoto, y no tiene contraseña guardada (la
+tarea usa logon S4U, «no guardar contraseña»). Si el servidor DayZ corre con otra
+cuenta, dale también acceso a `SimpleGroup\admin` para que mod y panel compartan
+el canal de órdenes (normalmente ya lo tiene).
+
+Si el mod todavía no ha creado `SimpleGroup\admin`, el script avisa: repítelo
+cuando exista (o créala tú y vuelve a ejecutarlo).
+
+## 6. Arrancar el panel como servicio
+
+El paso 5 ya registró la tarea `SimpleGroupPanel` con esa cuenta: al iniciar
+Windows, reinicio automático cada minuto si se cae, ejecución sin límite de
+tiempo, y la salida a `C:\SGPanel\data\panel.log`. Si prefieres registrarla a
+mano (o usar `-NoTask`), lo que hace es:
+
+- acción: `cmd.exe /c ""C:\SGPanel\sgpanel-server.exe" --config "C:\SGPanel\panel.toml" >> "C:\SGPanel\data\panel.log" 2>&1"`,
+  carpeta de trabajo `C:\SGPanel`;
+- desencadenador: al iniciar el sistema;
+- principal: la cuenta de servicio, logon S4U, **sin** «ejecutar con privilegios
+  más altos» (RunLevel Limited);
+- configuración: `StartWhenAvailable`, 999 reinicios cada minuto, instancia
+  única.
+
+Comprobaciones:
+
+```powershell
+Get-ScheduledTask -TaskName SimpleGroupPanel | Select-Object TaskName, State
+curl.exe -sS -o NUL -w "%{http_code}`n" http://127.0.0.1:8443/login   # 200: el panel vivo
+curl.exe -sS -o NUL -w "%{http_code}`n" https://panel.example.duckdns.org/login  # 200: Caddy + panel
+```
+
+El primero dice si el panel está en pie; el segundo, si el dominio, el
+certificado y el proxy funcionan. Si el segundo da 502 y el primero 200, el
+puerto del `reverse_proxy` y el de `panel.toml` no coinciden. Si el primero falla,
+mira `C:\SGPanel\data\panel.log`.
+
+El servicio de Caddy también se puede comprobar con `Get-Service caddy`.
+
+## 7. Primer acceso y acceso de emergencia
+
+1. Abre `https://panel.example.duckdns.org/`. El botón «Entrar con Steam»
+   (`GET /auth/steam`) te lleva a Steam; al volver, el panel te crea el usuario.
+2. El Steam64 que esté en `owner_steam64` entra como dueño, con todos los
+   permisos y sin que nadie se los pueda quitar. El resto de cuentas solo ve su
+   propia ficha hasta que un dueño les conceda permisos (`/api/users`).
+3. En modo Steam **no hay formulario de contraseña**: detrás de Caddy todo llega
+   desde loopback y un formulario no protegería nada (SPEC-V3 §12). Si te quedas
+   fuera (Steam caído, dueño con la cuenta bloqueada), el acceso de emergencia se
+   pide desde la propia consola del servidor:
+
+```powershell
+# Con [auth] emergency_link = true y reiniciado el panel:
+& C:\SGPanel\sgpanel-server.exe emergency-link --config C:\SGPanel\panel.toml
+# imprime: https://panel.example.duckdns.org/auth/emergency?t=<token>
+```
+
+El enlace es de un solo uso y caduca a los 10 minutos. Al abrirlo se crea una
+sesión de dueño sin Steam64, auditada con `actor.label = "emergency"`; cada uso
+queda en la auditoría y el comando también. Si no lo quieres disponible, deja
+`emergency_link = false` (o vuelve a ponerlo en `false` y reinicia la tarea):
+entonces el comando no emite enlaces.
+
+## 8. Copia de seguridad de `panel.db`
+
+`panel.db` contiene usuarios, permisos, sesiones y auditoría; `panel.toml` los
+dueños. Una copia con el panel parado es consistente sin herramientas extra:
+
+```powershell
+Stop-ScheduledTask -TaskName SimpleGroupPanel
+$copia = "C:\SGPanel\data\backups\panel-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".db"
+Copy-Item C:\SGPanel\data\panel.db $copia
+Copy-Item C:\SGPanel\data\panel.db-wal "${copia}-wal" -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName SimpleGroupPanel
+```
+
+Hazla antes del primer arranque en modo Steam y después con la periodicidad que
+quieras (una tarea programada más, con la misma cuenta de servicio). Los backups
+de los reset de personaje ya los guarda el panel en `data\backups\`.
+
+## 9. Volver atrás
+
+**a) Volver al formulario de contraseña sin tocar Caddy** (lo más rápido si el
+login de Steam falla y quieres el panel operativo ya). Caddy sigue delante:
+
+```powershell
+C:\SGPanel\sgpanel-server.exe set-password          # imprime el hash argon2
+# panel.toml:
+#   [auth] mode = "password"  y  password_hash = "<hash>"
+#   [server] tls = "proxy", bind = "127.0.0.1", port = 8443  (se quedan como están)
+Stop-ScheduledTask -TaskName SimpleGroupPanel; Start-ScheduledTask -TaskName SimpleGroupPanel
+```
+
+La tabla `user_sessions` queda sin usar; la de la V2 (`sessions`) es la que se
+usa en modo password. `owner_steam64` no estorba.
+
+**b) Volver a la V2 entera** (sin Caddy, con el certificado propio y el cliente
+portable):
+
+```powershell
+sc.exe stop caddy
+sc.exe config caddy start= demand
+# panel.toml: [auth] mode = "password" (con password_hash),
+#             [server] bind = "0.0.0.0", tls = "self", port = 8443
+New-NetFirewallRule -DisplayName "SimpleGroup Panel (SimpleGroupPanel)" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow
+Stop-ScheduledTask -TaskName SimpleGroupPanel; Start-ScheduledTask -TaskName SimpleGroupPanel
+```
+
+Y en el router/proveedor, cierra 80/443 hacia el panel y abre 8443 si quieres
+volver a entrar por IP. La huella del certificado vuelve a estar en
+`data\cert-fingerprint.txt`.
+
+## 10. Problemas típicos
+
+| Síntoma | Causa y arreglo |
+|---|---|
+| Caddy no arranca: `listen tcp :80: bind: ...` | Otro proceso usa 80/443 (IIS, otro proxy). `netstat -ano \| findstr ":80 "`. |
+| Caddy no consigue el certificado | 80/443 no llegan (router, proveedor), DNS sin propagar o un CAA que prohíbe Let's Encrypt. Mira el log de Caddy. |
+| 502 en el dominio, 200 en `127.0.0.1:8443` | Puerto del `reverse_proxy` ≠ `[server] port`. |
+| El login vuelve con 403 | `public_url` no es exactamente la URL usada (https, dominio, sin barra final) o el reloj está mal. |
+| La página sale sin estilos ni scripts | Alguien añadió una `Content-Security-Policy` en Caddy: quítala, la pone el panel. |
+| Todas las IP de la auditoría son 127.0.0.1 | Falta `header_up X-Forwarded-For` o `trusted_proxies` no incluye `127.0.0.1/32`. |
+| 429 sin venir a cuento | `[ratelimit] per_ip_per_minute` bajo, o mucho tráfico desde una sola IP (NAT). Súbelo y reinicia. |
+| La tarea no arranca con `0x41303` o similar | La cuenta no tiene «Iniciar sesión como tarea por lotes»: `secpol.msc` → Asignación de derechos de usuario. |
+| El panel arranca pero no ve `groups.json`/`players.db` | Las ACL del paso 5 no cubren esas rutas: repite el script con `-ProfileDir` y `-PlayersDb`. |
+
+## 11. Qué cambia respecto a la V2
+
+- 8443 deja de estar expuesto; el panel escucha en loopback y Caddy ocupa 80/443.
+- El proceso deja de ser SYSTEM: cuenta local con permisos mínimos (paso 5).
+- El login es con Steam; la contraseña queda solo para el rollback (§9a).
+- La tarea programada de la V2 se reemplaza por la que crea el script. Volver a
+  ejecutar `install.cmd` de la V2 deshace parte de esto (vuelve a SYSTEM y a
+  8443): no lo ejecutes después.

@@ -1,0 +1,246 @@
+"""Receta de despliegue: Caddyfile, DEPLOY.md y script de cuenta de servicio.
+
+Comprueba lo que el despliegue no puede comprobarse solo (SPEC-V3 §1, §2, §11 y §12):
+que el Caddyfile apunta al loopback y al puerto de `panel.example.toml`, que las
+cabeceras no pisan la CSP del panel, que la documentación no lleva datos
+personales y que los `.ps1` no hacen nada al importarse.
+
+Sin red, sin relojes y sin tocar el sistema: el script de cuenta de servicio se
+prueba con `-DryRun` y por dot-sourcing, nunca creando una cuenta de verdad.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from sgpanel.config import load_config
+
+ROOT = Path(__file__).resolve().parents[1]
+DEPLOY = ROOT / "deploy"
+CADDYFILE = DEPLOY / "Caddyfile"
+DEPLOY_MD = DEPLOY / "DEPLOY.md"
+SERVICE_PS1 = DEPLOY / "New-PanelServiceAccount.ps1"
+EXAMPLE_TOML = ROOT / "panel.example.toml"
+
+#: Windows PowerShell 5.1 (obligatorio para el instalador del servidor) o PowerShell 7.
+POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+needs_powershell = pytest.mark.skipif(POWERSHELL is None, reason="hace falta PowerShell")
+
+#: Steam64 sintéticos permitidos en un repo público (SPEC-V3 §15).
+SYNTHETIC_STEAM64 = re.compile(r"^7656119000000000\d$")
+STEAM64_ANY = re.compile(r"\b\d{17}\b")
+PERSONAL_PATH = re.compile(r"[A-Za-z]:[\\/]Users[\\/]|/home/|/Users/")
+
+SITE = "panel.example.duckdns.org"
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _example_config() -> dict:
+    return tomllib.loads(_read(EXAMPLE_TOML))
+
+
+def _powershell(script: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
+    executable = POWERSHELL
+    assert executable is not None, "hace falta PowerShell"
+    return subprocess.run(
+        [executable, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+# -- Caddyfile ---------------------------------------------------------------
+
+
+def test_caddyfile_proxies_to_loopback_on_the_port_of_panel_example_toml():
+    """El upstream es loopback y el mismo puerto que sirve panel.example.toml."""
+    port = _example_config()["server"]["port"]
+    caddyfile = _read(CADDYFILE)
+
+    upstreams = re.findall(r"(?m)^\s*reverse_proxy\s+(\S+)", caddyfile)
+    assert upstreams == [f"127.0.0.1:{port}"], upstreams
+    # Y que no se cuele una escucha pública del panel por otro sitio.
+    assert "0.0.0.0" not in caddyfile
+    assert "[::]" not in caddyfile
+
+
+def test_caddyfile_serves_the_example_domain_with_lets_encrypt():
+    """Dominio de ejemplo como dirección del vhost y certificado automático."""
+    caddyfile = _read(CADDYFILE)
+
+    site_lines = [line.strip() for line in caddyfile.splitlines() if re.match(rf"^{re.escape(SITE)}\s*\{{", line)]
+    assert site_lines == [f"{SITE} {{"]
+    # Caddy pide el certificado a Let's Encrypt por defecto: nada de `tls internal`
+    # (certificado propio) ni de un ACME distinto.
+    assert not re.search(r"(?m)^\s*tls\s+internal\b", caddyfile)
+    assert "acme_ca" not in caddyfile
+    # El dominio también es el public_url documentado en el ejemplo.
+    assert SITE in _read(EXAMPLE_TOML)
+
+
+def test_caddyfile_sends_forwarded_for_and_never_overrides_the_panel_csp():
+    """X-Forwarded-For, cabeceras de seguridad y la CSP del panel intacta."""
+    caddyfile = _read(CADDYFILE)
+
+    assert "header_up X-Forwarded-For {http.request.remote.host}" in caddyfile
+    assert "Permissions-Policy" in caddyfile
+    # La CSP la pone el panel (sgpanel/app.py:423); Caddy no debe fijarla ni borrarla.
+    assert not re.search(r"(?mi)^\s*[-+?]?\s*Content-Security-Policy\b", caddyfile)
+    # Las cabeceras que el panel ya emite se ponen solo si faltan («?»), para no
+    # rebajar lo que decide el panel (p. ej. su HSTS de dos años).
+    for header in (
+        "Strict-Transport-Security",
+        "X-Content-Type-Options",
+        "X-Frame-Options",
+        "Referrer-Policy",
+    ):
+        assert re.search(rf"(?m)^\s*\?{header}\b", caddyfile), header
+    assert re.search(r"(?m)^\s*-Server\s*$", caddyfile)
+
+
+# -- DEPLOY.md ---------------------------------------------------------------
+
+
+def test_deploy_docs_have_no_personal_paths_nor_real_steam64():
+    """Repo público: ni rutas de una máquina concreta ni Steam64 de verdad."""
+    for path in (DEPLOY_MD, CADDYFILE, SERVICE_PS1):
+        text = _read(path)
+        assert not PERSONAL_PATH.search(text), f"{path.name}: ruta personal"
+        for found in STEAM64_ANY.findall(text):
+            assert SYNTHETIC_STEAM64.match(found), f"{path.name}: Steam64 no sintético {found}"
+
+
+def test_deploy_md_documents_the_whole_recipe():
+    """Los pasos que pide el encargo están, con sus datos clave."""
+    text = _read(DEPLOY_MD).lower()
+
+    for needed in (
+        "localport 80",
+        "localport 443",
+        "duckdns",
+        "actualizador",
+        "sc.exe create caddy",
+        "public_url",
+        "trusted_proxies",
+        'tls = "proxy"',
+        "svc-sgpanel",
+        "new-panelserviceaccount.ps1",
+        "s4u",
+        "system",
+        "emergency-link",
+        "panel.db",
+        'mode = "password"',
+        "x-forwarded-for",
+        "steamcommunity.com",
+        "let's encrypt",
+        "caddyfile",
+    ):
+        assert needed in text, needed
+
+
+def test_deploy_md_and_caddyfile_agree_on_the_upstream_port():
+    """Documentación y Caddyfile no pueden contradecir a panel.example.toml."""
+    port = str(_example_config()["server"]["port"])
+    documented = set(re.findall(r"reverse_proxy 127\.0\.0\.1:(\d+)", _read(DEPLOY_MD)))
+    in_caddyfile = set(re.findall(r"reverse_proxy 127\.0\.0\.1:(\d+)", _read(CADDYFILE)))
+
+    assert documented == {port}
+    assert in_caddyfile == {port}
+
+
+def test_example_config_carries_the_v3_keys_the_recipe_tells_you_to_set():
+    """Las claves que DEPLOY.md manda rellenar existen y se leen como se espera."""
+    cfg = load_config(EXAMPLE_TOML)
+
+    assert cfg.server.port == _example_config()["server"]["port"]
+    assert cfg.server.public_url == ""
+    assert cfg.server.trusted_proxies == ("127.0.0.1/32", "::1/128")
+    assert cfg.auth_mode == "password"  # el ejemplo es V2; la receta lo cambia a steam
+    assert cfg.auth.owner_steam64 == ()
+    assert cfg.auth.idle_minutes == 30
+    assert cfg.auth.absolute_hours == 12
+    assert cfg.auth.emergency_link is False
+
+
+# -- Scripts PowerShell ------------------------------------------------------
+
+
+def test_service_account_script_ends_with_the_dot_source_guard():
+    """Última línea ejecutable: la guarda que impide que se ejecute al importarse."""
+    lines = [line.strip() for line in _read(SERVICE_PS1).splitlines() if line.strip()]
+    assert lines[-1] == 'if ($MyInvocation.InvocationName -ne ".") { Invoke-Main }'
+
+
+@needs_powershell
+def test_service_account_script_defines_only_functions_and_a_guarded_main():
+    """El AST del script no tiene nada ejecutable en el nivel superior salvo la guarda."""
+    script = (
+        "$tokens = $null; $errors = $null; "
+        f"$ast = [System.Management.Automation.Language.Parser]::ParseFile('{SERVICE_PS1.as_posix()}', "
+        "[ref]$tokens, [ref]$errors); "
+        "if ($errors.Count -gt 0) { 'PARSE_ERROR'; exit 2 }; "
+        "foreach ($statement in $ast.EndBlock.Statements) { $statement.GetType().Name }"
+    )
+    result = _powershell(script)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    statements = result.stdout.split()
+    assert statements, "el parser no devolvió sentencias"
+    assert statements[:-1] and set(statements[:-1]) == {"FunctionDefinitionAst"}, statements
+    assert statements[-1] == "IfStatementAst", statements
+
+
+@needs_powershell
+def test_service_account_script_does_nothing_when_dot_sourced():
+    """Dot-sourcing define funciones y no ejecuta ningún paso del despliegue."""
+    result = _powershell(
+        f". '{SERVICE_PS1.as_posix()}'; Write-Output 'IMPORTED'; "
+        "Write-Output ('funciones=' + (Get-Command -CommandType Function | "
+        "Where-Object { $_.Name -in @('Invoke-Main', 'Grant-PathAcl', 'Register-PanelTask') } | "
+        "Measure-Object).Count)"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "IMPORTED" in result.stdout
+    assert "==>" not in result.stdout  # ninguna línea de Write-Step: no se ejecutó nada
+    assert "ERROR" not in result.stdout  # ni siquiera se llegó a pedir administrador
+    assert "funciones=3" in result.stdout
+
+
+@needs_powershell
+def test_service_account_script_dry_run_prints_the_plan_without_touching_anything(tmp_path: Path):
+    """`-DryRun` se puede ejecutar sin ser administrador y solo describe el plan."""
+    install = tmp_path / "panel"
+    install.mkdir()
+    profile = tmp_path / "profiles"
+    profile.mkdir()
+    players_db = tmp_path / "storage_1" / "players.db"
+    players_db.parent.mkdir()
+    players_db.write_bytes(b"")
+
+    result = _powershell(
+        f"& '{SERVICE_PS1.as_posix()}' -DryRun -InstallDir '{install.as_posix()}' "
+        f"-ProfileDir '{profile.as_posix()}' -PlayersDb '{players_db.as_posix()}'"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "DryRun" in result.stdout
+    assert "svc-sgpanel" in result.stdout
+    assert "SeBatchLogonRight" in result.stdout
+    assert "SimpleGroup\\admin" in result.stdout
+    # Nada se ha creado ni modificado.
+    assert list(install.iterdir()) == []
+    assert list(profile.iterdir()) == []
+    assert players_db.read_bytes() == b""
