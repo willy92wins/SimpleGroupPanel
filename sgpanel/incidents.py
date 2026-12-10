@@ -9,8 +9,12 @@ Cuatro reglas:
 - `save_failed` (crítica): eventos `save_failed`; todos los que lleguen
   mientras la incidencia siga abierta se agregan en ella (contador y última
   hora), no crean una por línea. Solo la cierra un admin.
-- `build_blocked_daily` (aviso): suma de `count` de `build_blocked` por jugador
-  y día UTC >= `[incidents] build_blocked_per_day`. Una incidencia por jugador
+- `build_blocked_daily` (aviso): suma de `count` de `build_blocked` con `kind` de
+  colocación (`build`, `deploy` o desconocido) por jugador y día UTC >=
+  `[incidents] build_blocked_per_day`.
+- `drop_blocked_daily` (aviso): lo mismo para `kind = "drop"` (soltar en sitio
+  prohibido, que pasa en partidas normales) con su propio umbral
+  `[incidents] drop_blocked_per_day`. Una incidencia por jugador
   y día. Solo la cierra un admin.
 - `flag_expiring` (aviso): grupo con `m_FlagExpiresAt > 0` que caduca en menos
   de `[incidents] flag_expiry_hours` y sin miembros conectados según RCon. Se
@@ -42,6 +46,9 @@ from .sources import groups as groups_source
 RULE_MOD_READ_ONLY = "mod_read_only"
 RULE_SAVE_FAILED = "save_failed"
 RULE_BUILD_BLOCKED = "build_blocked_daily"
+RULE_DROP_BLOCKED = "drop_blocked_daily"
+# `kind` de `build_blocked` que va a la regla de soltados; el resto, colocación.
+DROP_KIND = "drop"
 RULE_FLAG_EXPIRING = "flag_expiring"
 
 # Tipos de evento del mod (§3). Solo `build_blocked_daily` se llama distinto que
@@ -50,12 +57,19 @@ EVENT_READ_ONLY = "read_only"
 EVENT_SAVE_FAILED = "save_failed"
 EVENT_BUILD_BLOCKED = "build_blocked"
 
-RULE_ORDER = (RULE_MOD_READ_ONLY, RULE_SAVE_FAILED, RULE_BUILD_BLOCKED, RULE_FLAG_EXPIRING)
+RULE_ORDER = (
+    RULE_MOD_READ_ONLY,
+    RULE_SAVE_FAILED,
+    RULE_BUILD_BLOCKED,
+    RULE_DROP_BLOCKED,
+    RULE_FLAG_EXPIRING,
+)
 
 SEVERITY = {
     RULE_MOD_READ_ONLY: "critical",
     RULE_SAVE_FAILED: "critical",
     RULE_BUILD_BLOCKED: "warning",
+    RULE_DROP_BLOCKED: "warning",
     RULE_FLAG_EXPIRING: "warning",
 }
 
@@ -254,6 +268,7 @@ class Engine:
             closed += read_closed
             opened += self._rule_save_failed(now)[0]
             opened += self._rule_build_blocked(now)[0]
+            opened += self._rule_drop_blocked(now)[0]
             flag_opened, flag_closed = self._rule_flag_expiring(gstate, now)
             opened += flag_opened
             closed += flag_closed
@@ -478,10 +493,32 @@ class Engine:
         return (opened, 0)
 
     def _rule_build_blocked(self, now: float) -> tuple[int, int]:
+        """Colocaciones bloqueadas (`build`, `deploy`, `kind` desconocido) por jugador y día UTC."""
+        return self._blocked_daily(
+            now,
+            rule=RULE_BUILD_BLOCKED,
+            threshold=self.cfg.incidents.build_blocked_per_day,
+            drops=False,
+            label="Construcciones bloqueadas",
+        )
+
+    def _rule_drop_blocked(self, now: float) -> tuple[int, int]:
+        """Soltados bloqueados (`kind = "drop"`) por jugador y día UTC, con su propio umbral."""
+        return self._blocked_daily(
+            now,
+            rule=RULE_DROP_BLOCKED,
+            threshold=self.cfg.incidents.drop_blocked_per_day,
+            drops=True,
+            label="Objetos soltados bloqueados",
+        )
+
+    def _blocked_daily(
+        self, now: float, *, rule: str, threshold: int, drops: bool, label: str
+    ) -> tuple[int, int]:
         """Suma por jugador y día UTC; solo la cierra un admin."""
         if not self.cfg.db_path.exists():
             return (0, 0)
-        threshold = max(1, int(self.cfg.incidents.build_blocked_per_day))
+        threshold = max(1, int(threshold))
         today_start = utc_day_start(now)
         opened = 0
         for offset in (86400.0, 0.0):  # ayer y hoy (un evento justo tras medianoche)
@@ -495,6 +532,8 @@ class Engine:
                 uid = row.get("uid") or ""
                 if not uid:
                     continue
+                if (str(_payload(row).get("kind") or "") == DROP_KIND) != drops:
+                    continue
                 entry = totals.setdefault(
                     uid, {"total": 0, "first_at": row["at"], "last_at": row["at"]}
                 )
@@ -506,10 +545,7 @@ class Engine:
                 if int(entry["total"]) < threshold:
                     continue
                 key = entity_key("player", uid, suffix=day_iso)
-                title = (
-                    f"Construcciones bloqueadas de {uid} el {day_iso}: "
-                    f"{entry['total']} (umbral {threshold})"
-                )
+                title = f"{label} de {uid} el {day_iso}: {entry['total']} (umbral {threshold})"
                 evidence = {
                     "steam64": uid,
                     "date": day_iso,
@@ -522,7 +558,7 @@ class Engine:
                     "last_iso": iso(entry["last_at"]),
                 }
                 if self._open_or_touch(
-                    rule=RULE_BUILD_BLOCKED,
+                    rule=rule,
                     kind="player",
                     key=key,
                     title=title,

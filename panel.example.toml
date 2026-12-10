@@ -33,6 +33,7 @@ image = ""                    # PNG/JPG/WebP que cubra el mundo entero; vacío =
 [incidents]
 # Bandeja de incidencias (V2c). Requiere m_EventsEnabled=true en el mod para el
 # registro de eventos; la regla de bandera necesita además m_FlagExpiresAt.
-build_blocked_per_day = 20    # construcciones bloqueadas de un jugador y día UTC para avisar
+build_blocked_per_day = 20    # colocaciones bloqueadas (construir, desplegar) de un jugador y día UTC
+drop_blocked_per_day = 60     # objetos soltados en sitio prohibido de un jugador y día UTC
 flag_expiry_hours = 24        # aviso si la bandera caduca en menos de estas horas sin nadie online
 interval_seconds = 30         # cada cuánto se evalúan las reglas
