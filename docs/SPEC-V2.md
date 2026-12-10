@@ -30,7 +30,10 @@ Se amplía `docs/ADMIN-QUEUE.md` (mismo directorio, mismos plazos, misma activac
   El panel habilita cada botón según `m_Actions`.
 - Campo nuevo opcional en la orden: `m_Args` (objeto). Las órdenes v1 lo omiten.
 - Resultado v2: campo nuevo opcional `m_Data` (objeto). Tamaño máximo del `outbox/<id>.json`: 256 KB;
-  si el inventario no cabe, `m_Result = failed`, `m_Detail = "snapshot too large"`.
+  si la foto de `inventory_snapshot` no cabe, `m_Result = failed`, `m_Detail = "snapshot too large"`. En
+  `inventory_remove`/`inventory_add` la edición ya se aplicó: `m_Result = ok` **sin** `m_Data` y `m_Detail`
+  terminado en `"; snapshot too large"`; el panel lo registra como aplicado sin foto (`applied: true`,
+  `has_photo: false`).
 
 Identificación del jugador en las tres acciones: `m_PlayerUid` = Steam64 (`identity.GetPlainId()`),
 igual que en v1. `m_GroupId` va vacío.
