@@ -1,16 +1,29 @@
 # Copia este fichero a panel.toml y rellena los valores.
 # La contraseña se genera con: python -m sgpanel set-password
+#
+# V3: dos modos de acceso ([auth] mode).
+#   mode = "password"  -> como V2: formulario de contraseña, bind 0.0.0.0 y TLS propio.
+#   mode = "steam"     -> login con Steam (OpenID), bind 127.0.0.1 detrás de Caddy.
 
 [server]
-bind = "0.0.0.0"
+bind = "0.0.0.0"               # en mode = "steam" el defecto es 127.0.0.1 (loopback)
 port = 8443
 data_dir = "./data"            # panel.db, cert, key, backups/
+public_url = ""                # V3, obligatoria con mode = "steam": https://panel.example.duckdns.org
+trusted_proxies = ["127.0.0.1/32", "::1/128"]   # solo de estos peers se cree X-Forwarded-For
+tls = "self"                   # "proxy" (Caddy termina TLS; exige bind loopback) | "self" (V2)
 
 [auth]
-password_hash = ""             # argon2id; vacío => el servicio NO arranca
-max_failures = 5               # fallos por IP antes del bloqueo
+mode = "password"              # "password" (V2, compatibilidad) | "steam" (V3)
+password_hash = ""             # argon2id; obligatorio con mode = "password"; vacío => el servicio NO arranca
+max_failures = 5               # fallos por IP antes del bloqueo (mode = "password")
 lockout_minutes = 15
-session_hours = 12
+session_hours = 12             # mode = "password"
+owner_steam64 = []             # mode = "steam": uno o más; dueños irrevocables (7656119XXXXXXXXXX)
+idle_minutes = 30              # mode = "steam": cierre por inactividad
+absolute_hours = 12            # mode = "steam": tope absoluto de sesión
+emergency_link = false         # true: permite `python -m sgpanel emergency-link` (acceso de emergencia)
+emergency_password = ""        # contraseña de emergencia (no hay formulario en la web de V3)
 
 [dayz]
 profile_dir = ""               # carpeta -profiles= del servidor (contiene SimpleGroup/ y los .ADM)
@@ -36,3 +49,19 @@ image = ""                    # PNG/JPG/WebP que cubra el mundo entero; vacío =
 build_blocked_per_day = 20    # construcciones bloqueadas de un jugador y día UTC para avisar
 flag_expiry_hours = 24        # aviso si la bandera caduca en menos de estas horas sin nadie online
 interval_seconds = 30         # cada cuánto se evalúan las reglas
+
+[ratelimit]
+# V3: límite de peticiones por IP y por minuto (token bucket en memoria).
+per_ip_per_minute = 120
+login_per_ip_per_minute = 10  # /login y /auth/steam* tienen su propio límite
+
+[conflict]
+# V3: alerta «conectado al panel y jugando».
+scope = "privileged"          # "privileged" (cuentas con algún permiso, dueño incluido) | "all"
+include_owner = true
+grace_seconds = 60            # solape continuo necesario antes de abrir el aviso
+recent_logout_minutes = 0     # >0: aviso menor «salió del panel y entró al juego»
+
+[audit]
+# V3: retención de la auditoría de sesiones y acciones (purga diaria).
+retention_days = 180
