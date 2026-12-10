@@ -3,22 +3,48 @@
 El encolado lo comparten grupos e inventario (`enqueue_order`, con el mismo texto
 y códigos que tenía `app.create_app`), y `GET /api/orders/{id}` resuelve el
 resultado (`docs/ADMIN-QUEUE.md`, `sgpanel/orders.py`).
+
+V3 §6/§7: `GET /api/orders/{id}` lee primero la **acción** de la orden y exige su
+permiso (mapa cerrado acción → permiso) antes de resolverla/consumirla. El
+`actor_text` compartido mantiene el texto de auditoría de la V2 (`ip=... session=...`)
+y añade el Steam64 cuando lo hay (modo steam).
 """
 
 from __future__ import annotations
 
 import time
-from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from .. import audit, orders
-from ..deps import actor, get_config, order_error, require_session
+from ..deps import Principal, current_principal, get_config, order_error
 from ..sources import adminqueue
 from ..sources import groups as groups_source
 
-router = APIRouter(dependencies=[Depends(require_session)])
+router = APIRouter()
+
+#: Mapa cerrado acción de orden → permiso (SPEC-V3 §7). Fuera del mapa, la orden
+#: solo se puede leer con `audit.view` (las órdenes son material de auditoría).
+ACTION_PERMS: dict[str, str] = {
+    "remove_member": "groups.manage",
+    "dissolve_group": "groups.manage",
+    adminqueue.SNAPSHOT_ACTION: "inventory.view",
+    adminqueue.REMOVE_ACTION: "inventory.edit",
+    adminqueue.ADD_ACTION: "inventory.edit",
+    adminqueue.CANCEL_ACTION: "inventory.edit",
+}
+UNKNOWN_ACTION_PERM = "audit.view"
+
+
+def actor_text(principal: Principal) -> str:
+    """Texto de auditoría V2 (`ip=... session=...`), con el Steam64 si lo hay."""
+    text = f"ip={principal.ip} session={principal.session_id}"
+    return text + f" steam={principal.steam64}" if principal.steam64 else text
+
+
+def perm_for_action(action: str) -> str:
+    return ACTION_PERMS.get(action, UNKNOWN_ACTION_PERM)
 
 
 def enqueue_order(
@@ -26,14 +52,14 @@ def enqueue_order(
     group: groups_source.Group,
     player_uid: str,
     request: Request,
-    session: Any,
+    principal: Principal,
 ) -> JSONResponse:
     """Encuela (canal vivo), registra `pending` y audita. 202 o error."""
     cfg = get_config(request)
     channel = adminqueue.channel_status(cfg.dayz.profile_dir)
     if not channel["alive"]:
         return order_error(f"Canal de admin inactivo: {channel['reason']}", 503)
-    who = actor(request, session)
+    who = actor_text(principal)
     try:
         order_id = adminqueue.enqueue(cfg.dayz.profile_dir, action, group.id, player_uid, who)
     except adminqueue.AdminQueueError as exc:
@@ -56,10 +82,22 @@ def enqueue_order(
 
 
 @router.get("/api/orders/{order_id}")
-async def api_order(order_id: str, request: Request):
+async def api_order(
+    order_id: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+):
+    """Resuelve la orden **después** de comprobar el permiso de su acción."""
     cfg = get_config(request)
     if not adminqueue.valid_id(order_id):
         return order_error("id de orden inválido", 400)
+    # Metadatos primero: la acción decide el permiso (§7) y la orden no se toca.
+    pending = audit.get_order(cfg.db_path, order_id)
+    if pending is None:
+        return order_error("orden desconocida", 404)
+    perm = perm_for_action(str(pending.get("action") or ""))
+    if not principal.has(perm):
+        raise HTTPException(403, f"permiso requerido: {perm}")
     row = orders.resolve_order(cfg, order_id)
     if row is None:
         return order_error("orden desconocida", 404)
