@@ -94,6 +94,49 @@ CREATE TABLE IF NOT EXISTS inventory_photos (
     source  TEXT NOT NULL DEFAULT '',
     data    BLOB NOT NULL
 );
+
+-- Registro de eventos del mod (V2c, SPEC-V2 §3): una fila por línea del
+-- `.jsonl`. `pos` es el offset en bytes del inicio de la línea dentro del
+-- fichero (clave de idempotencia junto con `file`). `payload` guarda el objeto
+-- JSON completo tal como lo escribió el mod. `grp` es el `group` del evento
+-- (`group` es palabra reservada de SQL).
+CREATE TABLE IF NOT EXISTS events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    file    TEXT NOT NULL DEFAULT '',
+    pos     INTEGER NOT NULL DEFAULT 0,
+    at      REAL NOT NULL,
+    t       TEXT NOT NULL DEFAULT '',
+    type    TEXT NOT NULL DEFAULT '',
+    uid     TEXT NOT NULL DEFAULT '',
+    grp     TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_events_file_pos ON events(file, pos);
+CREATE INDEX IF NOT EXISTS idx_events_type_at ON events(type, at);
+
+-- Bandeja de incidencias (V2c, SPEC-V2 §4). `state`: open | seen | closed.
+-- El índice único parcial garantiza la deduplicación por (regla, entidad)
+-- mientras la incidencia siga abierta o vista.
+CREATE TABLE IF NOT EXISTS incidents (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule        TEXT NOT NULL,
+    severity    TEXT NOT NULL,
+    entity_kind TEXT NOT NULL DEFAULT '',
+    entity_key  TEXT NOT NULL DEFAULT '',
+    title       TEXT NOT NULL DEFAULT '',
+    evidence    TEXT NOT NULL DEFAULT '{}',
+    state       TEXT NOT NULL DEFAULT 'open',
+    opened_at   REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    closed_at   REAL,
+    closed_by   TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_state ON incidents(state, updated_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_incidents_active
+    ON incidents(rule, entity_key) WHERE state IN ('open', 'seen');
 """
 
 # Columnas que la V2b añade a `inventory_ops`. Las BD creadas por la V2a no las
@@ -497,3 +540,362 @@ def update_order(
         return cursor.rowcount == 1
     finally:
         conn.close()
+
+
+# -- eventos del mod (V2c, SPEC-V2 §3) --------------------------------------
+
+
+def add_event(
+    db_path: str | Path,
+    *,
+    file: str,
+    pos: int,
+    at: float,
+    t: str,
+    kind: str,
+    uid: str = "",
+    grp: str = "",
+    payload: str = "{}",
+) -> bool:
+    """Inserta una línea del `.jsonl`. False si ya estaba (mismo fichero+offset)."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO events (file, pos, at, t, type, uid, grp, payload) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (file, int(pos), float(at), t, kind, uid, grp, payload),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def delete_events_for_file(db_path: str | Path, file: str) -> int:
+    """Borra las filas de un fichero que se truncó o se reescribió."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute("DELETE FROM events WHERE file = ?", (file,))
+        conn.commit()
+        return cursor.rowcount
+    finally:
+        conn.close()
+
+
+def event_stats(db_path: str | Path) -> dict[str, Any]:
+    """{"count": filas, "last_at": epoch del último evento o None}."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute("SELECT COUNT(*) AS total, MAX(at) AS last_at FROM events").fetchone()
+    finally:
+        conn.close()
+    return {"count": int(row["total"] or 0), "last_at": row["last_at"]}
+
+
+def events_of_type(
+    db_path: str | Path,
+    kind: str,
+    *,
+    after_id: int = 0,
+    since: float | None = None,
+    until: float | None = None,
+    limit: int = 1000,
+) -> list[dict[str, Any]]:
+    """Eventos de un tipo, en orden cronológico (id creciente)."""
+    limit = max(1, min(int(limit), 10000))
+    init_db(db_path)
+    clauses = ["type = ?", "id > ?"]
+    params: list[Any] = [kind, int(after_id)]
+    if since is not None:
+        clauses.append("at >= ?")
+        params.append(float(since))
+    if until is not None:
+        clauses.append("at < ?")
+        params.append(float(until))
+    params.append(limit)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT id, file, pos, at, t, type, uid, grp, payload FROM events "
+            f"WHERE {' AND '.join(clauses)} ORDER BY id LIMIT ?",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
+# -- bandeja de incidencias (V2c, SPEC-V2 §4) --------------------------------
+
+INCIDENT_COLUMNS = (
+    "id, rule, severity, entity_kind, entity_key, title, evidence, state, "
+    "opened_at, updated_at, closed_at, closed_by, note"
+)
+
+
+def _loads_evidence(raw: Any) -> dict[str, Any]:
+    try:
+        doc = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _dumps_evidence(evidence: dict[str, Any] | None) -> str:
+    return json.dumps(evidence or {}, ensure_ascii=False, separators=(",", ":"))
+
+
+def _incident_row(row: Any) -> dict[str, Any]:
+    item = dict(row)
+    item["evidence"] = _loads_evidence(item.get("evidence"))
+    return item
+
+
+def find_incident(
+    db_path: str | Path, rule: str, entity_key: str
+) -> dict[str, Any] | None:
+    """La incidencia más reciente de (regla, entidad), en cualquier estado."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            f"SELECT {INCIDENT_COLUMNS} FROM incidents "
+            "WHERE rule = ? AND entity_key = ? ORDER BY id DESC LIMIT 1",
+            (rule, entity_key),
+        ).fetchone()
+    finally:
+        conn.close()
+    return _incident_row(row) if row else None
+
+
+def find_active_incident(db_path: str | Path, rule: str, entity_key: str) -> dict[str, Any] | None:
+    """Incidencia abierta o vista de (regla, entidad); None si no hay."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            f"SELECT {INCIDENT_COLUMNS} FROM incidents "
+            "WHERE rule = ? AND entity_key = ? AND state IN ('open', 'seen')",
+            (rule, entity_key),
+        ).fetchone()
+    finally:
+        conn.close()
+    return _incident_row(row) if row else None
+
+
+def active_incidents(db_path: str | Path, rule: str | None = None) -> list[dict[str, Any]]:
+    """Todas las incidencias abiertas o vistas (opcionalmente de una regla)."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        if rule is None:
+            rows = conn.execute(
+                f"SELECT {INCIDENT_COLUMNS} FROM incidents "
+                "WHERE state IN ('open', 'seen') ORDER BY id"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT {INCIDENT_COLUMNS} FROM incidents "
+                "WHERE state IN ('open', 'seen') AND rule = ? ORDER BY id",
+                (rule,),
+            ).fetchall()
+    finally:
+        conn.close()
+    return [_incident_row(row) for row in rows]
+
+
+def create_incident(
+    db_path: str | Path,
+    *,
+    rule: str,
+    severity: str,
+    entity_kind: str,
+    entity_key: str,
+    title: str,
+    evidence: dict[str, Any] | None = None,
+    at: float | None = None,
+) -> int:
+    """Abre una incidencia. Si ya hay una abierta/vista de la misma entidad, la devuelve."""
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        existing = conn.execute(
+            "SELECT id FROM incidents WHERE rule = ? AND entity_key = ? "
+            "AND state IN ('open', 'seen')",
+            (rule, entity_key),
+        ).fetchone()
+        if existing is not None:
+            return int(existing["id"])
+        try:
+            cursor = conn.execute(
+                "INSERT INTO incidents "
+                "(rule, severity, entity_kind, entity_key, title, evidence, state, opened_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+                (
+                    rule,
+                    severity,
+                    entity_kind,
+                    entity_key,
+                    title,
+                    _dumps_evidence(evidence),
+                    stamp,
+                    stamp,
+                ),
+            )
+            conn.commit()
+            return int(cursor.lastrowid or 0)
+        except sqlite3.IntegrityError:
+            # Otra sesión abrió la misma (regla, entidad) entre el SELECT y el INSERT.
+            row = conn.execute(
+                "SELECT id FROM incidents WHERE rule = ? AND entity_key = ? "
+                "AND state IN ('open', 'seen')",
+                (rule, entity_key),
+            ).fetchone()
+            return int(row["id"]) if row else 0
+    finally:
+        conn.close()
+
+
+def touch_incident(
+    db_path: str | Path,
+    incident_id: int,
+    *,
+    title: str | None = None,
+    evidence: dict[str, Any] | None = None,
+    at: float | None = None,
+) -> None:
+    """Actualiza título y/o evidencia de una incidencia que sigue abierta o vista."""
+    stamp = time.time() if at is None else float(at)
+    sets = ["updated_at = ?"]
+    params: list[Any] = [stamp]
+    if title is not None:
+        sets.append("title = ?")
+        params.append(title)
+    if evidence is not None:
+        sets.append("evidence = ?")
+        params.append(_dumps_evidence(evidence))
+    params.append(int(incident_id))
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        conn.execute(
+            f"UPDATE incidents SET {', '.join(sets)} "
+            "WHERE id = ? AND state IN ('open', 'seen')",
+            params,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_incident(db_path: str | Path, incident_id: int) -> dict[str, Any] | None:
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        row = conn.execute(
+            f"SELECT {INCIDENT_COLUMNS} FROM incidents WHERE id = ?", (int(incident_id),)
+        ).fetchone()
+    finally:
+        conn.close()
+    return _incident_row(row) if row else None
+
+
+def mark_incident_seen(db_path: str | Path, incident_id: int, at: float | None = None) -> bool:
+    """open -> seen. False si no existe o ya no está abierta."""
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute(
+            "UPDATE incidents SET state = 'seen', updated_at = ? WHERE id = ? AND state = 'open'",
+            (stamp, int(incident_id)),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def close_incident(
+    db_path: str | Path,
+    incident_id: int,
+    *,
+    by: str,
+    note: str = "",
+    at: float | None = None,
+) -> bool:
+    """open|seen -> closed. False si no existe o ya estaba cerrada."""
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute(
+            "UPDATE incidents SET state = 'closed', closed_at = ?, closed_by = ?, note = ?, "
+            "updated_at = ? WHERE id = ? AND state IN ('open', 'seen')",
+            (stamp, by, note, stamp, int(incident_id)),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
+def list_incidents(
+    db_path: str | Path,
+    *,
+    state: str | None = None,
+    severity: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Incidencias, de la más reciente a la más antigua (por actualización).
+
+    `state`: `open` = abiertas o vistas (la bandeja), `seen` = solo vistas,
+    `closed` = cerradas, `all`/None = todas.
+    """
+    limit = max(1, min(int(limit), 1000))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if state in (None, "", "all"):
+        pass
+    elif state == "open":
+        clauses.append("state IN ('open', 'seen')")
+    elif state in ("seen", "closed"):
+        clauses.append("state = ?")
+        params.append(state)
+    else:
+        raise ValueError(f"estado de incidencia inválido: {state!r}")
+    if severity:
+        clauses.append("severity = ?")
+        params.append(severity)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(limit)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            f"SELECT {INCIDENT_COLUMNS} FROM incidents {where}"
+            "ORDER BY updated_at DESC, id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    return [_incident_row(row) for row in rows]
+
+
+def incident_counts(db_path: str | Path) -> dict[str, int]:
+    """Contadores para la cabecera: abiertas (open+seen) por severidad."""
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT severity, COUNT(*) AS total FROM incidents "
+            "WHERE state IN ('open', 'seen') GROUP BY severity"
+        ).fetchall()
+    finally:
+        conn.close()
+    counts = {row["severity"]: int(row["total"]) for row in rows}
+    return {"open_critical": counts.get("critical", 0), "open_warning": counts.get("warning", 0)}

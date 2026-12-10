@@ -64,6 +64,16 @@ class ResetConfig:
 
 
 @dataclass
+class IncidentsConfig:
+    """Umbrales de las reglas de la bandeja de incidencias (SPEC-V2 §4)."""
+
+    build_blocked_per_day: int = 20
+    flag_expiry_hours: float = 24.0
+    # Sondeo del motor de reglas (lifespan). Configurable para tests.
+    interval_seconds: float = 30.0
+
+
+@dataclass
 class MapConfig:
     # §2 V1.6: tamaño del mundo en metros (Chernarus = 15360).
     world_size: int = 15360
@@ -80,6 +90,7 @@ class Config:
     rcon: RconConfig = field(default_factory=RconConfig)
     reset: ResetConfig = field(default_factory=ResetConfig)
     map: MapConfig = field(default_factory=MapConfig)
+    incidents: IncidentsConfig = field(default_factory=IncidentsConfig)
 
     # -- rutas derivadas -------------------------------------------------
     @property
@@ -161,6 +172,19 @@ class Config:
         if self.map.image is not None and not Path(self.map.image).is_file():
             problems.append(f"map.image no existe o no es un fichero: {self.map.image}")
 
+        if self.incidents.build_blocked_per_day < 1:
+            problems.append(
+                f"incidents.build_blocked_per_day debe ser >= 1: {self.incidents.build_blocked_per_day}"
+            )
+        if not self.incidents.flag_expiry_hours > 0:
+            problems.append(
+                f"incidents.flag_expiry_hours debe ser > 0: {self.incidents.flag_expiry_hours}"
+            )
+        if not self.incidents.interval_seconds > 0:
+            problems.append(
+                f"incidents.interval_seconds debe ser > 0: {self.incidents.interval_seconds}"
+            )
+
         if problems:
             raise ConfigError("\n".join(problems))
 
@@ -186,6 +210,14 @@ def _as_int(value: Any, where: str, default: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ConfigError(f"{where} debe ser un entero")
     return value
+
+
+def _as_float(value: Any, where: str, default: float) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where} debe ser un número")
+    return float(value)
 
 
 def _resolve(value: Any, where: str, base: Path, default: str | None = None) -> Path | None:
@@ -220,6 +252,7 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     rcon = _section(doc, "rcon")
     reset = _section(doc, "reset")
     map_section = _section(doc, "map")
+    incidents = _section(doc, "incidents")
 
     cfg = Config(path=cfg_path)
     cfg.server = ServerConfig(
@@ -249,6 +282,17 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     cfg.map = MapConfig(
         world_size=_as_int(map_section.get("world_size"), "map.world_size", 15360),
         image=_resolve(map_section.get("image"), "map.image", base),
+    )
+    cfg.incidents = IncidentsConfig(
+        build_blocked_per_day=_as_int(
+            incidents.get("build_blocked_per_day"), "incidents.build_blocked_per_day", 20
+        ),
+        flag_expiry_hours=_as_float(
+            incidents.get("flag_expiry_hours"), "incidents.flag_expiry_hours", 24.0
+        ),
+        interval_seconds=_as_float(
+            incidents.get("interval_seconds"), "incidents.interval_seconds", 30.0
+        ),
     )
 
     # El env gana sobre el fichero (SPEC §2).

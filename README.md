@@ -83,6 +83,16 @@ Respuestas (formato al del snapshot: `{ok, status, result, data, source, taken_a
 - **Auditoría**: cada edición queda en `inventory_ops` con `type`, `net`/`path`, el resultado y las fotos de antes (la última foto válida que tuviera el panel de ese jugador) y de después, comprimidas con zlib. La tabla se migra sola si viene de la V2a (`ALTER TABLE`). Tras `not_found` o `type_mismatch` no se reintenta nada.
 - El panel no escribe `players.db` ni `groups.json` para inventario: la fuente de verdad es el mod.
 
+## V2c — incidencias (registro de eventos del mod)
+
+Requiere `m_EventsEnabled = true` en la config del mod (por defecto está apagado): el mod escribe `SimpleGroup/events/events-<AAAAMMDD>.jsonl`, una línea JSON por evento. Sin esa carpeta, la bandeja queda vacía y `GET /api/incidents` lo dice (`ingest.status = "missing"`), sin error.
+
+- Ingesta: el panel sigue todos los `events-*.jsonl` con offset por fichero en `panel.db` (tolerante a líneas a medio escribir y a truncados) y guarda cada línea válida en la tabla `events`. Los ficheros de más de 30 días (por la fecha del nombre) se borran con sus offsets; las filas quedan como historial.
+- Reglas (`sgpanel/incidents.py`): `mod_read_only` y `save_failed` (críticas), `build_blocked_daily` (aviso, umbral `[incidents] build_blocked_per_day`) y `flag_expiring` (aviso, `[incidents] flag_expiry_hours`). Las de estado se cierran solas con `closed_by = "system"`; las de evento solo las cierra un admin con nota.
+- La regla de bandera necesita `m_FlagExpiresAt` (segundos Unix UTC) por grupo en `groups.json`, campo nuevo del mod. Si ningún grupo lo trae, la regla queda «no disponible» y la API explica por qué.
+- `GET /api/incidents?state=open|seen|closed|all&severity=critical|warning&limit=` (sesión) devuelve `{incidents, count, counts, rules, ingest, evaluated_at, evaluated_iso}`. `POST /api/incidents/{id}/seen` y `POST /api/incidents/{id}/close {"note": "..."}` (sesión y CSRF; la nota es obligatoria, ≤ 500 caracteres) escriben en la incidencia y en la auditoría. `GET /api/state` añade `incidents: {open_critical, open_warning}` para el contador de la cabecera.
+- Las reglas se evalúan al arrancar y cada `[incidents] interval_seconds` (30 s por defecto) en una tarea de fondo.
+
 ## Mapa
 
 El repositorio **no** incluye ninguna imagen del juego (las texturas son de Bohemia Interactive). El mapa puede llegar por dos vías:

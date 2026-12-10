@@ -1,0 +1,7 @@
+{"v":1,"t":"2026-12-10T09:00:00Z","type":"read_only"}
+{"v":1,"t":"2026-12-10T09:05:00Z","type":"save_failed","detail":"SaveGroups fallo: disco lleno"}
+{"v":1,"t":"2026-12-10T09:06:00Z","type":"save_failed","detail":"SaveGroups fallo: disco lleno"}
+{"v":1,"t":"2026-12-10T10:00:00Z","type":"build_blocked","uid":"76561190000000001","group":"grp_167104_167104_96732_000001","count":12,"kind":"deploy"}
+{"v":1,"t":"2026-12-10T10:05:00Z","type":"build_blocked","uid":"76561190000000001","group":"grp_167104_167104_96732_000001","count":10,"kind":"deploy"}
+{"v":1,"t":"2026-12-10T10:05:30Z","type":"build_blocked","uid":"76561190000000002","group":"grp_167104_167104_96732_000001","count":3,"kind":"deploy"}
+{"v":1,"t":"2026-12-10T10:10:00Z","type":"member_removed","uid":"76561190000000003","group":"grp_167104_167104_96732_000001","by":"admin","reason":"kicked"}

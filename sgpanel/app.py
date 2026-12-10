@@ -16,12 +16,13 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 
-from . import actions, audit, identity, inventory, orders, tls, typesxml
+from . import actions, audit, identity, inventory, incidents, orders, tls, typesxml
 from .auth import AuthService, csrf_matches, new_csrf_token
 from .config import Config
 from .rcon import RconClient, RconError
 from .sources import adminqueue
 from .sources import adm as adm_source
+from .sources import events as events_source
 from .sources import groups as groups_source
 from .sources import mapdata, modconfig, playersdb, vehicles
 
@@ -90,6 +91,14 @@ class Panel:
         self.tailer = adm_source.AdmTailer(cfg.dayz.profile_dir, cfg.dayz.adm_glob, cfg.db_path)
         self._rcon_lock = threading.Lock()
         self._rcon_cache: tuple[float, list[Any], str] | None = None
+        # V2c: ingesta del registro de eventos y motor de reglas (§3 y §4).
+        self.events = events_source.EventsTailer(cfg.dayz.profile_dir, cfg.db_path)
+        self.incidents = incidents.Engine(
+            cfg,
+            events=self.events,
+            rcon=self.rcon_snapshot,
+            groups_reader=lambda: groups_source.read_groups(cfg.dayz.profile_dir),
+        )
         self.fingerprint = self._fingerprint()
 
     def _fingerprint(self) -> str:
@@ -124,6 +133,10 @@ class Panel:
                 error = str(exc)
             self._rcon_cache = (now, players, error)
             return players, error
+
+    def evaluate_incidents(self, now: float | None = None) -> dict[str, Any]:
+        """Un ciclo de ingesta + reglas (lo llama el lifespan y los tests)."""
+        return self.incidents.evaluate(now)
 
     # -- estado -----------------------------------------------------------
     def build_state(self) -> dict[str, Any]:
@@ -269,6 +282,7 @@ class Panel:
                     "garden_plot_count": group.garden_plot_count,
                     "vehicles": vstate.counts.get(group.id, 0),
                     "flag_position": group.flag_position,
+                    "flag_expires_at": group.flag_expires_at,
                 }
             )
 
@@ -301,6 +315,7 @@ class Panel:
             "groups": groups_json,
             "config": modcfg,
             "admin_channel": adminqueue.channel_status(cfg.dayz.profile_dir),
+            "incidents": audit.incident_counts(cfg.db_path),
             "counts": {
                 "players": len(players_json),
                 "groups": len(groups_json),
@@ -374,22 +389,37 @@ def create_app(
     cfg: Config,
     *,
     queued_poll_interval: float | None = inventory.POLL_QUEUED_INTERVAL_SECONDS,
+    incidents_interval: float | None = None,
 ) -> FastAPI:
     panel = Panel(cfg)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
-        """Sondeo en segundo plano de las órdenes en cola (§1.5); se para al cerrar.
+        """Sondeo en segundo plano de las órdenes en cola (§1.5) y de las
+        incidencias (§4); se para al cerrar.
 
         `queued_poll_interval` es inyectable para tests; None o <= 0 lo desactiva.
+        `incidents_interval` es el intervalo del motor de reglas; None usa
+        `[incidents] interval_seconds` y <= 0 desactiva el sondeo (y la
+        evaluación del arranque, que así queda en manos del test).
         """
-        task: asyncio.Task[None] | None = None
+        queued_task: asyncio.Task[None] | None = None
         if queued_poll_interval is not None and queued_poll_interval > 0:
-            task = asyncio.create_task(inventory.queued_poller(cfg, queued_poll_interval))
+            queued_task = asyncio.create_task(inventory.queued_poller(cfg, queued_poll_interval))
+        interval = cfg.incidents.interval_seconds if incidents_interval is None else incidents_interval
+        incidents_task: asyncio.Task[None] | None = None
+        if interval is not None and interval > 0:
+            try:
+                await asyncio.to_thread(panel.evaluate_incidents)
+            except Exception:  # noqa: BLE001 - una BD rota no impide servir el panel
+                pass
+            incidents_task = asyncio.create_task(incidents.evaluate_poller(panel.incidents, interval))
         try:
             yield
         finally:
-            if task is not None:
+            for task in (queued_task, incidents_task):
+                if task is None:
+                    continue
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
@@ -895,6 +925,48 @@ def create_app(
     @app.get("/api/inventory/classes", dependencies=protected)
     async def api_inventory_classes(q: str = ""):
         return JSONResponse(typesxml.list_classes(cfg, q))
+
+    # -- incidencias (V2c, docs/SPEC-V2.md §3 y §4) ------------------------
+    @app.get("/api/incidents", dependencies=protected)
+    async def api_incidents(state: str = "open", severity: str | None = None, limit: int = 200):
+        state = (state or "open").strip().lower()
+        if state not in incidents.STATE_VALUES:
+            return order_error(
+                f"state inválido: {state!r} (usa {', '.join(incidents.STATE_VALUES)})", 400
+            )
+        if severity is not None:
+            severity = severity.strip().lower() or None
+        if severity is not None and severity not in incidents.SEVERITY_VALUES:
+            return order_error(
+                f"severity inválida: {severity!r} (usa "
+                f"{', '.join(incidents.SEVERITY_VALUES)})",
+                400,
+            )
+        body = panel.incidents.snapshot(state=state, severity=severity, limit=limit)
+        return JSONResponse(body)
+
+    @app.post("/api/incidents/{incident_id}/seen", dependencies=protected)
+    async def api_incident_seen(incident_id: int, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            incident = incidents.mark_seen(cfg, incident_id, actor)
+        except incidents.IncidentsError as exc:
+            return order_error(exc.detail, exc.status_code)
+        return JSONResponse({"ok": True, "incident": incident})
+
+    @app.post("/api/incidents/{incident_id}/close", dependencies=protected)
+    async def api_incident_close(incident_id: int, request: Request):
+        session = await require_session(request)
+        require_csrf(request)
+        body = await _form_or_json(request)
+        actor = f"ip={_client_ip(request)} session={session.session_id}"
+        try:
+            incident = incidents.close(cfg, incident_id, body, actor)
+        except incidents.IncidentsError as exc:
+            return order_error(exc.detail, exc.status_code)
+        return JSONResponse({"ok": True, "incident": incident})
 
     def _static_response(name: str, media_type: str) -> Response:
         path = STATIC_DIR / name

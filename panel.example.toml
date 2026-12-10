@@ -29,3 +29,10 @@ mode = "delete"               # delete (defecto, verificado) | alive0 (verificad
 [map]
 world_size = 15360            # tamaño del mundo en metros (Chernarus = 15360)
 image = ""                    # PNG/JPG/WebP que cubra el mundo entero; vacío = solo rejilla
+
+[incidents]
+# Bandeja de incidencias (V2c). Requiere m_EventsEnabled=true en el mod para el
+# registro de eventos; la regla de bandera necesita además m_FlagExpiresAt.
+build_blocked_per_day = 20    # construcciones bloqueadas de un jugador y día UTC para avisar
+flag_expiry_hours = 24        # aviso si la bandera caduca en menos de estas horas sin nadie online
+interval_seconds = 30         # cada cuánto se evalúan las reglas
