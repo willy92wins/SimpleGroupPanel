@@ -78,8 +78,9 @@ def test_admin_template_is_everything_but_perms_grant():
 
 def _casos() -> list[pytest.param]:
     casos = []
-    for perm, is_owner, has_grant, holds, same, target_owner in itertools.product(
+    for perm, is_owner, has_grant, holds, same, target_owner, vetoed in itertools.product(
         (KICK, GRANT, UNKNOWN),
+        (False, True),
         (False, True),
         (False, True),
         (False, True),
@@ -94,17 +95,18 @@ def _casos() -> list[pytest.param]:
                 holds,
                 same,
                 target_owner,
+                vetoed,
                 id=(
                     f"{perm}|dueño={int(is_owner)}|grant={int(has_grant)}|tiene={int(holds)}"
-                    f"|mismo={int(same)}|objetivo-dueño={int(target_owner)}"
+                    f"|mismo={int(same)}|objetivo-dueño={int(target_owner)}|veto={int(vetoed)}"
                 ),
             )
         )
     return casos
 
 
-@pytest.mark.parametrize("perm,is_owner,has_grant,holds,same,target_owner", _casos())
-def test_truth_table(perm, is_owner, has_grant, holds, same, target_owner):
+@pytest.mark.parametrize("perm,is_owner,has_grant,holds,same,target_owner,vetoed", _casos())
+def test_truth_table(perm, is_owner, has_grant, holds, same, target_owner, vetoed):
     actor_perms = frozenset(p for p, yes in ((KICK, holds), (GRANT, has_grant)) if yes)
     actor = STEAM_A
     target = STEAM_A if same else STEAM_B
@@ -116,10 +118,13 @@ def test_truth_table(perm, is_owner, has_grant, holds, same, target_owner):
         and not target_owner
         and (is_owner or GRANT in actor_perms)
         and (perm != GRANT or is_owner)
+        and (is_owner or not vetoed)
         and (is_owner or perm in actor_perms)
     )
 
-    ok, reason = perms.can_grant(actor_perms, is_owner, perm, target_owner, actor, target)
+    ok, reason = perms.can_grant(
+        actor_perms, is_owner, perm, target_owner, actor, target, vetoed=vetoed
+    )
 
     assert ok is expected
     if ok:
@@ -196,6 +201,24 @@ def test_unknown_permission_is_denied_even_for_the_owner():
     assert UNKNOWN in reason
 
 
+# -- veto del dueño (hallazgo 3 de Sol) -------------------------------------
+
+
+def test_a_veto_only_an_owner_lifts_it():
+    # B tiene `perms.grant` y el permiso, pero el dueño lo revocó a ese objetivo: no vuelve.
+    actor = frozenset({KICK, GRANT})
+    assert perms.can_grant(actor, False, KICK, False, STEAM_A, STEAM_B, vetoed=True) == (
+        False,
+        perms.REASON_VETO,
+    )
+    # El dueño sí, y sin veto la misma concesión sigue permitida.
+    assert perms.can_grant(frozenset(), True, KICK, False, STEAM_A, STEAM_B, vetoed=True) == (
+        True,
+        perms.REASON_OK,
+    )
+    assert perms.can_grant(actor, False, KICK, False, STEAM_A, STEAM_B) == (True, perms.REASON_OK)
+
+
 def test_denials_have_distinct_reasons():
     motivos = [
         perms.can_grant(frozenset(), False, UNKNOWN, False, STEAM_A, STEAM_B)[1],
@@ -204,6 +227,7 @@ def test_denials_have_distinct_reasons():
         perms.can_grant(frozenset(), False, KICK, False, STEAM_A, STEAM_B)[1],
         perms.can_grant(frozenset({GRANT}), False, GRANT, False, STEAM_A, STEAM_B)[1],
         perms.can_grant(frozenset({GRANT}), False, KICK, False, STEAM_A, STEAM_B)[1],
+        perms.can_grant(frozenset({GRANT, KICK}), False, KICK, False, STEAM_A, STEAM_B, vetoed=True)[1],
     ]
     assert len(set(motivos)) == len(motivos)
 

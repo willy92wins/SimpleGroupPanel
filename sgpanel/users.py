@@ -10,6 +10,17 @@ Contrato transaccional (§6, ``sgpanel/auditmodel.py``): ``grant``, ``revoke`` y
 el cambio, llaman a ``write(conn, AuditEntry(...))`` con esa misma conexión y
 confirman una sola vez. Si el escritor lanza, el ``rollback`` deja la base como
 estaba: no hay cambio sin su entrada de auditoría ni entrada sin su cambio.
+
+Vetos (§4): cuando un dueño revoca un permiso, queda un veto
+``grant_vetoes(steam64, perm, by, at)``; solo un dueño lo levanta al volver a
+conceder ese permiso a esa cuenta. La regla que decide (``perms.can_grant``) no
+vive aquí, pero sí el dato: ``has_veto`` y el ``by_owner`` de ``grant``/``revoke``.
+
+La misma regla se re-evalúa **dentro** de la transacción que escribe: el
+llamador que lo necesite pasa ``authorize``, y esta función la ejecuta con su
+conexión abierta, antes de tocar nada (hallazgo 4: entre que la ruta obtiene el
+``Principal`` y escribe puede haber cambiado la sesión, el ``disabled`` o los
+permisos del concedente).
 """
 
 from __future__ import annotations
@@ -48,7 +59,32 @@ CREATE TABLE IF NOT EXISTS grants (
     granted_at REAL NOT NULL,
     PRIMARY KEY (steam64, perm)
 );
+
+CREATE TABLE IF NOT EXISTS grant_vetoes (
+    steam64    TEXT NOT NULL,
+    perm       TEXT NOT NULL,
+    by         TEXT NOT NULL,
+    at         REAL NOT NULL,
+    PRIMARY KEY (steam64, perm)
+);
 """
+
+
+class Denied(PermissionError):
+    """La regla de §4, re-evaluada dentro de la transacción, dijo no.
+
+    ``reason`` es el motivo corto de ``perms.can_grant``: la ruta lo devuelve
+    tal cual en su 403.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+#: Re-evaluación de §4 con la conexión de la transacción abierta:
+#: ``authorize(conn, perm) -> (ok, motivo)``. Se llama antes de escribir nada.
+Authorizer = Callable[[sqlite3.Connection, str], tuple[bool, str]]
 
 # Añade o actualiza la ficha en un solo statement (dos logins simultáneos del
 # mismo Steam64 no pueden chocar en el PRIMARY KEY). ``first_seen`` y
@@ -68,7 +104,7 @@ def _begin(conn: sqlite3.Connection) -> None:
 
 
 def init(db: Path) -> None:
-    """Crea ``users`` y ``grants`` si faltan. Idempotente sobre BD nueva o de V2."""
+    """Crea ``users``, ``grants`` y ``grant_vetoes`` si faltan. Idempotente sobre BD nueva, de V2 o de V3 sin vetos."""
     Path(db).parent.mkdir(parents=True, exist_ok=True)
     conn = audit.connect(db)
     try:
@@ -141,17 +177,61 @@ def grants_of(db: Path, steam64: str) -> frozenset[str]:
     return frozenset(row["perm"] for row in rows)
 
 
-def grant(db: Path, steam64: str, perm: str, actor: Actor, now: float, write: AuditWriter) -> None:
+def has_veto(db: Path, steam64: str, perm: str) -> bool:
+    """¿El dueño revocó antes ``perm`` a esa cuenta (§4)? Se lee en cada petición."""
+    conn = audit.connect(db)
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM grant_vetoes WHERE steam64 = ? AND perm = ?", (steam64, perm)
+        ).fetchone()
+    finally:
+        conn.close()
+    return row is not None
+
+
+def has_veto_in_tx(conn: sqlite3.Connection, steam64: str, perm: str) -> bool:
+    """Igual que ``has_veto``, con la conexión de la transacción del llamador (sin commit)."""
+    row = conn.execute(
+        "SELECT 1 FROM grant_vetoes WHERE steam64 = ? AND perm = ?", (steam64, perm)
+    ).fetchone()
+    return row is not None
+
+
+def _check(authorize: Authorizer | None, conn: sqlite3.Connection, perm: str) -> None:
+    """Aplica la re-evaluación de §4 con la transacción abierta; si dice no, ``Denied``."""
+    if authorize is None:
+        return
+    ok, reason = authorize(conn, perm)
+    if not ok:
+        raise Denied(reason)
+
+
+def grant(
+    db: Path,
+    steam64: str,
+    perm: str,
+    actor: Actor,
+    now: float,
+    write: AuditWriter,
+    *,
+    by_owner: bool = False,
+    authorize: Authorizer | None = None,
+) -> None:
     """Concede ``perm`` de forma idempotente, auditado en la misma transacción.
 
     Un segundo ``grant`` del mismo permiso no cambia nada: se conserva
     ``granted_by``/``granted_at`` del primero y la entrada de auditoría lo dice.
+
+    ``by_owner`` dice que concede un dueño: ese es quien levanta el veto que
+    hubiera de una revocación anterior (§4). ``authorize`` es la regla de §4
+    re-evaluada dentro de la transacción; ver ``Authorizer``.
     """
     if perm not in PERMISSIONS:
         raise ValueError(f"permiso desconocido: {perm!r}")
     conn = audit.connect(db)
     try:
         _begin(conn)
+        _check(authorize, conn, perm)
         existing = conn.execute(
             "SELECT 1 FROM grants WHERE steam64 = ? AND perm = ?", (steam64, perm)
         ).fetchone()
@@ -160,6 +240,8 @@ def grant(db: Path, steam64: str, perm: str, actor: Actor, now: float, write: Au
             "ON CONFLICT(steam64, perm) DO NOTHING",
             (steam64, perm, actor.steam64, now),
         )
+        if by_owner:
+            conn.execute("DELETE FROM grant_vetoes WHERE steam64 = ? AND perm = ?", (steam64, perm))
         detail = f"perm={perm}" + ("" if existing is None else " already=1")
         write(conn, AuditEntry(ACTION_GRANT, actor, target=steam64, detail=detail))
         conn.commit()
@@ -170,14 +252,36 @@ def grant(db: Path, steam64: str, perm: str, actor: Actor, now: float, write: Au
         conn.close()
 
 
-def revoke(db: Path, steam64: str, perm: str, actor: Actor, now: float, write: AuditWriter) -> bool:
-    """Retira ``perm``. ``True`` solo si había algo que retirar (y se auditó)."""
+def revoke(
+    db: Path,
+    steam64: str,
+    perm: str,
+    actor: Actor,
+    now: float,
+    write: AuditWriter,
+    *,
+    by_owner: bool = False,
+    authorize: Authorizer | None = None,
+) -> bool:
+    """Retira ``perm``. ``True`` solo si había algo que retirar (y se auditó).
+
+    ``by_owner`` dice que revoca un dueño: entonces queda un veto
+    ``grant_vetoes(steam64, perm, by, at)`` y solo un dueño podrá volver a
+    concederlo (§4). La revocación de un delegado no deja veto.
+    """
     conn = audit.connect(db)
     try:
         _begin(conn)
+        _check(authorize, conn, perm)
         cursor = conn.execute("DELETE FROM grants WHERE steam64 = ? AND perm = ?", (steam64, perm))
         removed = cursor.rowcount > 0
         if removed:
+            if by_owner:
+                conn.execute(
+                    "INSERT INTO grant_vetoes (steam64, perm, by, at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(steam64, perm) DO UPDATE SET by = excluded.by, at = excluded.at",
+                    (steam64, perm, actor.steam64, now),
+                )
             write(conn, AuditEntry(ACTION_REVOKE, actor, target=steam64, detail=f"perm={perm}"))
         conn.commit()
         return removed

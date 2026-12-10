@@ -16,9 +16,10 @@ from starlette.testclient import TestClient
 
 from sgpanel import audit, perms, sessions, users
 from sgpanel.app import create_app
-from sgpanel.auditmodel import Actor
+from sgpanel.auditmodel import Actor, null_writer
 from sgpanel.config import Config
 from sgpanel.deps import Principal
+from sgpanel.routes import access
 
 from .conftest import PASSWORD, csrf_of, make_config
 
@@ -277,6 +278,8 @@ def test_users_lo_ve_tambien_el_dueno(tmp_path):
 def test_conceder_aplica_la_regla_de_la_spec(tmp_path):
     env = env_for(tmp_path, principal(MOD, ("perms.grant", "players.view"), session_id="s-mod"))
     warm(env)
+    # El principal inyectado es una foto; la regla se re-evalúa con la base (§4, hallazgo 4).
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
 
     granted = env.post(f"/api/users/{USER}/grants", {"perm": "players.view"})
     assert granted.status_code == 200, granted.text
@@ -360,6 +363,7 @@ def test_el_dueno_concede_y_revoca_y_lo_audita(tmp_path):
 def test_revocar_sigue_la_misma_regla_que_conceder(tmp_path):
     env = env_for(tmp_path, principal(MOD, ("perms.grant", "players.view")))
     warm(env)
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
     assert env.post(f"/api/users/{USER}/grants", {"perm": "players.view"}).status_code == 200
 
     # No se revoca a un dueño, ni a uno mismo, ni lo que no se tiene.
@@ -368,6 +372,177 @@ def test_revocar_sigue_la_misma_regla_que_conceder(tmp_path):
     response = env.delete(f"/api/users/{USER}/grants/players.kick")
     assert response.status_code == 403
     assert response.json()["detail"] == "no puedes conceder un permiso que no tienes"
+    assert users.grants_of(env.db, USER) == frozenset({"players.view"})
+
+
+# -- hallazgo 3 de Sol: el veto del dueño ------------------------------------
+
+
+def vetoes(db) -> list[dict]:
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute("SELECT steam64, perm, by, at FROM grant_vetoes ORDER BY steam64, perm").fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
+def test_hallazgo_3_un_delegado_no_puede_devolver_un_permiso_revocado_por_el_dueno(tmp_path):
+    """Sol 3: A y B con `perms.grant`; el dueño revoca `audit.view` a A y B intenta devolvérselo."""
+    env = env_for(tmp_path, principal(OWNER, (), owner=True))
+    warm(env)
+    seed = Actor(OWNER, "s-owner", IP)
+    for steam in (MOD, USER):
+        users.grant(env.db, steam, "perms.grant", seed, T0, audit.writer)
+    users.grant(env.db, MOD, "audit.view", seed, T0, audit.writer)
+    a = principal(MOD, ("perms.grant", "audit.view"), session_id="s-a")
+    b = principal(USER, ("perms.grant", "audit.view"), session_id="s-b")
+
+    env.be(a)  # A da `audit.view` a B
+    given = env.post(f"/api/users/{USER}/grants", {"perm": "audit.view"})
+    assert given.status_code == 200, given.text
+    assert users.grants_of(env.db, USER) == frozenset({"perms.grant", "audit.view"})
+
+    env.be(principal(OWNER, (), owner=True))  # el dueño revoca `audit.view` a A
+    revoked = env.delete(f"/api/users/{MOD}/grants/audit.view")
+    assert revoked.status_code == 200, revoked.text
+    assert users.grants_of(env.db, MOD) == frozenset({"perms.grant"})
+
+    env.be(b)  # B intenta devolvérselo
+    back = env.post(f"/api/users/{MOD}/grants", {"perm": "audit.view"})
+    assert back.status_code == 403
+    assert "vet" in back.json()["detail"]
+    assert users.grants_of(env.db, MOD) == frozenset({"perms.grant"})
+
+    # El veto quedó registrado a nombre del dueño que revocó.
+    rows = vetoes(env.db)
+    assert [(row["steam64"], row["perm"], row["by"]) for row in rows] == [(MOD, "audit.view", OWNER)]
+    assert rows[0]["at"] == pytest.approx(time.time(), abs=60)
+
+    # Un dueño sí puede, y al hacerlo levanta el veto.
+    env.be(principal(OWNER, (), owner=True))
+    again = env.post(f"/api/users/{MOD}/grants", {"perm": "audit.view"})
+    assert again.status_code == 200, again.text
+    assert users.grants_of(env.db, MOD) == frozenset({"perms.grant", "audit.view"})
+    assert vetoes(env.db) == []
+
+
+def test_hallazgo_3_un_delegado_al_revocar_no_deja_veto(tmp_path):
+    env = env_for(tmp_path, principal(OWNER, (), owner=True))
+    warm(env)
+    seed = Actor(OWNER, "s-owner", IP)
+    for steam in (MOD, USER):
+        users.grant(env.db, steam, "perms.grant", seed, T0, audit.writer)
+        users.grant(env.db, steam, "map.view", seed, T0, audit.writer)
+
+    env.be(principal(MOD, ("perms.grant", "map.view"), session_id="s-mod"))
+    revoked = env.delete(f"/api/users/{USER}/grants/map.view")
+    assert revoked.status_code == 200, revoked.text
+
+    assert users.grants_of(env.db, USER) == frozenset({"perms.grant"})
+    assert vetoes(env.db) == []
+
+
+# -- hallazgo 4 de Sol: la decisión se toma con la transacción abierta -------
+
+
+def _race_body_read(monkeypatch, action) -> None:
+    """Lo que pasa entre que el handler obtiene el principal y escribe la concesión.
+
+    `form_or_json` es la lectura del cuerpo: el punto exacto que señala Sol (el
+    POST ya tiene su `Principal` y todavía no ha decidido con la base).
+    """
+    real = access.form_or_json
+
+    async def racing(request):
+        action()
+        return await real(request)
+
+    monkeypatch.setattr(access, "form_or_json", racing)
+
+
+def _seed_delegate(env: Env, steam: str, *perms_: str) -> None:
+    """Concede en la base sin auditar: el test cuenta solo las filas de la ruta."""
+    seed = Actor(OWNER, "s-owner", IP)
+    for perm in perms_:
+        users.grant(env.db, steam, perm, seed, T0, null_writer)
+
+
+def test_hallazgo_4_revocar_al_concedente_durante_la_lectura_cancela_la_concesion(tmp_path, monkeypatch):
+    env = env_for(tmp_path, principal(MOD, ("perms.grant", "players.view"), session_id="s-mod"))
+    warm(env)
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
+
+    _race_body_read(
+        monkeypatch,
+        lambda: users.revoke(env.db, MOD, "perms.grant", Actor(OWNER, "s-owner", IP), T0, audit.writer),
+    )
+
+    response = env.post(f"/api/users/{USER}/grants", {"perm": "players.view"})
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "permiso requerido: perms.grant"
+    assert users.grants_of(env.db, USER) == frozenset()
+    assert audit_rows(env.db, "grant") == []
+
+
+def test_hallazgo_4_deshabilitar_al_concedente_durante_la_lectura_cancela_la_concesion(tmp_path, monkeypatch):
+    env = env_for(tmp_path, principal(MOD, ("perms.grant", "players.view"), session_id="s-mod"))
+    warm(env)
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
+
+    def disable() -> None:
+        users.set_disabled(
+            env.db, MOD, True, Actor(OWNER, "s-owner", IP), T0, audit.writer,
+            lambda conn, steam, at: 0,
+        )
+
+    _race_body_read(monkeypatch, disable)
+
+    response = env.post(f"/api/users/{USER}/grants", {"perm": "players.view"})
+
+    assert response.status_code == 403
+    assert users.grants_of(env.db, USER) == frozenset()
+
+
+def test_hallazgo_4_cerrar_la_sesion_del_concedente_durante_la_lectura_cancela_la_concesion(tmp_path, monkeypatch):
+    env = env_for(tmp_path, principal(MOD, ("perms.grant", "players.view")))
+    warm(env)
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
+    session_id = open_for(env, MOD)
+    env.be(principal(MOD, ("perms.grant", "players.view"), session_id=session_id))
+
+    _race_body_read(
+        monkeypatch,
+        lambda: sessions.close(
+            env.db, session_id, "revoked", T0 + 1, Actor(OWNER, "s-owner", IP), audit.writer
+        ),
+    )
+
+    response = env.post(f"/api/users/{USER}/grants", {"perm": "players.view"})
+
+    assert response.status_code == 403
+    assert users.grants_of(env.db, USER) == frozenset()
+
+
+def test_hallazgo_4_revocar_al_concedente_durante_la_lectura_cancela_la_revocacion(tmp_path, monkeypatch):
+    env = env_for(tmp_path, principal(MOD, ("perms.grant", "players.view"), session_id="s-mod"))
+    warm(env)
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
+    _seed_delegate(env, USER, "players.view")
+
+    real_revoke = users.revoke
+
+    def racing(*args, **kwargs):
+        # El dueño revoca al concedente justo antes de la transacción de la revocación.
+        real_revoke(env.db, MOD, "players.view", Actor(OWNER, "s-owner", IP), T0, audit.writer)
+        return real_revoke(*args, **kwargs)
+
+    monkeypatch.setattr(access.users, "revoke", racing)
+
+    response = env.delete(f"/api/users/{USER}/grants/players.view")
+
+    assert response.status_code == 403
     assert users.grants_of(env.db, USER) == frozenset({"players.view"})
 
 
