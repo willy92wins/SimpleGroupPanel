@@ -11,6 +11,10 @@ Nada de red ni de reloj implícitos:
   de `steam_openid.http_post` / `steam_openid.consume_nonce_db`;
 - el reloj sale de `app.state.now` (callable) o de `time.time()`.
 
+El nombre de Steam (`sgpanel/names.py`, BRIEF H1) se pide tras un login correcto
+con `app.state.steam_get` (el GET inyectable) y `app.state.name_spawn` (ejecutar
+el trabajo en línea, solo tests): en segundo plano y sin poder fallar el login.
+
 Así los tests recorren el flujo entero sin tocar la red y sin esperas.
 
 La verificación en sí (pasos 1-9 de §3.2) vive en `sgpanel/steam_openid.py`; el
@@ -28,7 +32,7 @@ from typing import Callable
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from .. import audit, emergency, netguard, sessions, steam_openid, users
+from .. import audit, emergency, names, netguard, sessions, steam_openid, users
 from ..auth import new_csrf_token
 from ..deps import CSRF_COOKIE, SESSION_COOKIE, auth_mode, get_config
 from ..steam_openid import OpenIdError
@@ -351,6 +355,22 @@ def _open_web_session(request: Request, steam64: str, kind: str) -> HTMLResponse
     return response
 
 
+def _refresh_name(request: Request, steam64: str, now: float) -> None:
+    """Pide el nombre de Steam en segundo plano tras un login correcto (BRIEF H1 §3).
+
+    No retrasa la respuesta ni puede hacerla fallar: el lote corre en un hilo y
+    ``fetch_steam_name`` / ``SteamNameRefresher`` no propagan errores. Si Steam no
+    contesta, la cuenta se queda sin nombre de Steam y el panel muestra el de DayZ
+    (o nada).
+    """
+    try:
+        names.refresher_for(request.app.state, get_config(request).db_path).refresh(
+            [steam64], now
+        )
+    except Exception:  # noqa: BLE001 - el nombre es un extra: el login ya está hecho
+        pass
+
+
 def _require_steam(request: Request) -> None:
     """En modo `password` las rutas de Steam no existen (§2)."""
     if auth_mode(request) != "steam":
@@ -438,6 +458,9 @@ async def steam_return(request: Request) -> Response:
             at=now,
         )
         return _drop_state_cookie(_error_response())
+    # BRIEF H1 §3: el nombre de Steam se pide **después** de abrir la sesión (un
+    # login correcto) y en segundo plano; no cambia esta respuesta.
+    _refresh_name(request, steam64, now)
     return _drop_state_cookie(response)
 
 

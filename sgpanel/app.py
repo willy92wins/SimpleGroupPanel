@@ -11,9 +11,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import sqlite3
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -26,6 +27,7 @@ from . import (
     identitymap,
     incidents,
     inventory,
+    names,
     netguard,
     routes,
     sessions,
@@ -65,6 +67,11 @@ PURGE_STATE_KEY = "audit_purge_day"
 #: Rutas con su propio límite de peticiones (§11): `POST /login`, `/auth/steam*`, `/auth/emergency`.
 LOGIN_PATHS: tuple[str, ...] = ("/login", "/auth/emergency")
 LOGIN_PREFIXES: tuple[str, ...] = ("/auth/steam",)
+
+#: Vida de la caché de nombres DayZ (`Panel.dayz_names`). Son `groups.json` y el
+#: ADM ya leídos: el panel los sondea igual; esto solo evita releerlos en cada
+#: petición que necesita el nombre de una persona (BRIEF H1 §1).
+DAYZ_NAMES_TTL = 5.0
 
 
 def _is_login_path(path: str) -> bool:
@@ -292,6 +299,8 @@ class Panel:
             groups_reader=lambda: groups_source.read_groups(cfg.dayz.profile_dir),
             conflict_source=self.conflict_inputs if self.v3_tailer is not None else None,
         )
+        # Caché de `dayz_names()` (steam64 -> nombre DayZ): (instante monotónico, mapa).
+        self._dayz_cache: tuple[float, dict[str, str]] | None = None
         self.fingerprint = self._fingerprint()
 
     def conflict_inputs(self, now: float) -> incidents.ConflictInputs:
@@ -391,6 +400,73 @@ class Panel:
                 audit.set_state(cfg.db_path, PURGE_STATE_KEY, day)
         return {"closed": closed, "purged": purged}
 
+    # -- nombres de las personas (BRIEF H1) --------------------------------
+    def steam_names(self) -> dict[str, str]:
+        """`steam64 -> nombre de Steam` que guardó el login (`users.name`).
+
+        En modo `password` la tabla `users` no existe: se devuelve vacío en vez
+        de romper el estado (que también sirve ahí).
+        """
+        try:
+            records = users.list_users(self.cfg.db_path)
+        except sqlite3.OperationalError:
+            return {}
+        return {str(record["steam64"]): str(record["name"] or "") for record in records}
+
+    @staticmethod
+    def dayz_by_steam(
+        gstate: groups_source.GroupsState,
+        adm_state: adm_source.AdmState,
+        steam64s: Iterable[str],
+    ) -> dict[str, str]:
+        """`steam64 -> nombre DayZ` con lo **ya leído**: grupo primero, si no el último ADM.
+
+        Puro a propósito: no toca ficheros ni BD, para que `build_state` (que ya
+        tiene grupos, ADM y miembros) y `dayz_names()` (que los lee) compartan la
+        misma regla sin duplicar lecturas. El uid del ADM se cruza con el Steam64
+        por `identity.steam64_to_uid`, igual que `build_state`.
+        """
+        names_by_steam: dict[str, str] = {}
+        for group in gstate.groups:
+            for member in group.members:
+                if member.uid and member.name:
+                    names_by_steam.setdefault(member.uid, member.name)
+        by_uid: dict[str, str] = {}
+        for steam in steam64s:
+            try:
+                by_uid.setdefault(identity.steam64_to_uid(steam), str(steam))
+            except identity.IdentityError:
+                continue
+        for uid, event in adm_state.latest.items():
+            steam = by_uid.get(uid)
+            if steam and not names_by_steam.get(steam) and event.name:
+                names_by_steam[steam] = event.name
+        return names_by_steam
+
+    def dayz_names(self) -> dict[str, str]:
+        """`steam64 -> nombre DayZ`: el de `groups.json` y, si no hay, el del ADM.
+
+        Es lo que consumen las rutas (`names.dayz_names_of`) para poner el
+        nombre de DayZ por delante del de Steam. Lee las mismas fuentes que
+        `build_state` (`groups_source.read_groups` y `self.tailer.poll`) y guarda
+        el resultado `DAYZ_NAMES_TTL` segundos: un sondeo del frontend no
+        relée `groups.json` una vez por jugador. Los Steam64 candidatos son los
+        de los grupos y los de las cuentas del panel (una cuenta sin grupo
+        también tiene nombre en el ADM).
+        """
+        cached = self._dayz_cache
+        if cached is not None and time.monotonic() - cached[0] < DAYZ_NAMES_TTL:
+            return dict(cached[1])
+        gstate = groups_source.read_groups(self.cfg.dayz.profile_dir)
+        adm_state = self.tailer.poll()
+        candidates = {
+            member.uid for group in gstate.groups for member in group.members if member.uid
+        }
+        candidates.update(self.steam_names())
+        computed = self.dayz_by_steam(gstate, adm_state, candidates)
+        self._dayz_cache = (time.monotonic(), dict(computed))
+        return computed
+
     # -- estado -----------------------------------------------------------
     def build_state(self) -> dict[str, Any]:
         cfg = self.cfg
@@ -482,6 +558,14 @@ class Panel:
                 entry["name"] = event.name
             entry["adm_name"] = event.name
 
+        # BRIEF H1: `name` = nombre DayZ (grupo, si no ADM), si no el de Steam
+        # (`users.name`); `dayz_name` y `steam_name` van siempre. Se reutiliza lo
+        # que `build_state` ya leyó: grupos, ADM y miembros.
+        steam_by_steam = self.steam_names()
+        candidates = set(membership)
+        candidates.update(steam_by_steam)
+        dayz_by_steam = self.dayz_by_steam(gstate, adm_state, candidates)
+
         players_json: list[dict[str, Any]] = []
         for entry in entries.values():
             steam = entry["steam64"]
@@ -493,6 +577,13 @@ class Panel:
                     "last_event": self._event_json(event),
                     "dead": entry["alive"] == 0 if entry["alive"] is not None else None,
                 }
+            )
+            # El nombre que ya traía la fila (ADM de un jugador sin Steam64
+            # conocido) cuenta como DayZ: `resolve` solo decide la prioridad.
+            entry.update(
+                names.resolve(
+                    dayz_by_steam.get(steam) or entry["name"], steam_by_steam.get(steam)
+                )
             )
             players_json.append(entry)
         players_json.sort(key=lambda item: (not item["online"], (item["name"] or item["uid"] or "").lower()))

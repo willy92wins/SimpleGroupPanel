@@ -21,6 +21,11 @@ llamador que lo necesite pasa ``authorize``, y esta función la ejecuta con su
 conexión abierta, antes de tocar nada (hallazgo 4: entre que la ruta obtiene el
 ``Principal`` y escribe puede haber cambiado la sesión, el ``disabled`` o los
 permisos del concedente).
+
+``users.name`` es **el nombre de Steam** (lo que el login sabe de la cuenta) y
+``steam_name_attempts`` guarda cuándo se preguntó a Steam por última vez, para no
+repetir el intento antes de 24 h (BRIEF H1). El nombre de DayZ no se guarda
+aquí: sale de ``groups.json`` y del ADM (``Panel.dayz_names``).
 """
 
 from __future__ import annotations
@@ -66,6 +71,15 @@ CREATE TABLE IF NOT EXISTS grant_vetoes (
     by         TEXT NOT NULL,
     at         REAL NOT NULL,
     PRIMARY KEY (steam64, perm)
+);
+
+-- Último intento de nombre de Steam por cuenta (BRIEF H1 §3). Tabla aparte para
+-- no tocar la forma de `users` (§4 la fija): `users.name` sigue siendo el
+-- nombre de Steam y esta guarda cuándo se preguntó, para no repetirlo antes de
+-- 24 h. Se crea con el mismo `init()` (idempotente sobre BD existente).
+CREATE TABLE IF NOT EXISTS steam_name_attempts (
+    steam64      TEXT PRIMARY KEY,
+    attempted_at REAL NOT NULL
 );
 """
 
@@ -165,6 +179,39 @@ def list_users(db: Path) -> list[dict]:
         }
         for row in rows
     ]
+
+
+def record_name_attempt(db: Path, steam64: str, name: str, now: float) -> None:
+    """Anota el intento de nombre de Steam y guarda el nombre **solo si llegó uno**.
+
+    ``name`` vacío (``fetch_steam_name`` devolvió ``None``) no borra el último
+    nombre conocido ni la ficha: solo mueve la hora del intento, que es lo que
+    espacia los reintentos a 24 h (BRIEF H1 §3). Sin fila en ``users`` no hay
+    nada que renombrar, pero el intento se registra igual.
+    """
+    conn = audit.connect(db)
+    try:
+        conn.execute(
+            "INSERT INTO steam_name_attempts (steam64, attempted_at) VALUES (?, ?) "
+            "ON CONFLICT(steam64) DO UPDATE SET attempted_at = excluded.attempted_at",
+            (steam64, float(now)),
+        )
+        cleaned = (name or "").strip()
+        if cleaned:
+            conn.execute("UPDATE users SET name = ? WHERE steam64 = ?", (cleaned, steam64))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def name_attempts(db: Path) -> dict[str, float]:
+    """``steam64 -> hora del último intento`` de nombre de Steam (vacío si nunca)."""
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute("SELECT steam64, attempted_at FROM steam_name_attempts").fetchall()
+    finally:
+        conn.close()
+    return {row["steam64"]: float(row["attempted_at"]) for row in rows}
 
 
 def grants_of(db: Path, steam64: str) -> frozenset[str]:

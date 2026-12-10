@@ -160,6 +160,69 @@ def test_get_desconocido_y_listado_ordenado(db: Path) -> None:
     assert [item["name"] for item in users.list_users(db)] == ["alpha", "Bravo", "zeta"]
 
 
+# -- nombre de Steam e intentos (BRIEF H1) -----------------------------------
+
+
+def test_init_crea_la_tabla_de_intentos_de_nombre(db: Path) -> None:
+    conn = audit.connect(db)
+    try:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(steam_name_attempts)")}
+        pk = [row["name"] for row in conn.execute("PRAGMA table_info(steam_name_attempts)") if row["pk"]]
+    finally:
+        conn.close()
+    assert cols == {"steam64", "attempted_at"}
+    assert pk == ["steam64"]
+
+
+def test_record_name_attempt_guarda_el_nombre_y_la_hora(db: Path) -> None:
+    users.record_login(db, STEAM64, "", T0)
+
+    users.record_name_attempt(db, STEAM64, "SteamDev", T0 + 30)
+
+    assert users.get(db, STEAM64)["name"] == "SteamDev"
+    assert users.name_attempts(db) == {STEAM64: T0 + 30}
+
+
+def test_record_name_attempt_sin_nombre_solo_mueve_la_hora(db: Path) -> None:
+    users.record_login(db, STEAM64, "SteamDev", T0)
+    users.record_name_attempt(db, STEAM64, "", T0 + 60)
+
+    assert users.get(db, STEAM64)["name"] == "SteamDev"
+    assert users.name_attempts(db) == {STEAM64: T0 + 60}
+
+    # Un segundo intento pisa la hora (upsert), no acumula filas.
+    users.record_name_attempt(db, STEAM64, "", T0 + 120)
+    assert users.name_attempts(db) == {STEAM64: T0 + 120}
+
+
+def test_record_name_attempt_sin_ficha_en_users_no_falla(db: Path) -> None:
+    users.record_name_attempt(db, OTHER64, "Fantasma", T0)
+
+    assert users.get(db, OTHER64) is None
+    assert users.name_attempts(db) == {OTHER64: T0}
+
+
+def test_init_anade_la_tabla_de_intentos_a_una_bd_existente(tmp_path: Path) -> None:
+    """BD creada por una versión anterior (sin `steam_name_attempts`): `init` la añade."""
+    db = tmp_path / "panel.db"
+    conn = audit.connect(db)
+    try:
+        conn.execute(
+            "CREATE TABLE users (steam64 TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', "
+            "first_seen REAL NOT NULL, last_login REAL NOT NULL, disabled INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute("INSERT INTO users VALUES (?, 'Dev', ?, ?, 0)", (STEAM64, T0, T0))
+        conn.commit()
+    finally:
+        conn.close()
+
+    users.init(db)
+
+    assert users.name_attempts(db) == {}
+    users.record_name_attempt(db, STEAM64, "SteamDev", T0 + 5)
+    assert users.get(db, STEAM64)["name"] == "SteamDev"
+
+
 # -- concesiones --------------------------------------------------------------
 
 

@@ -165,10 +165,23 @@ def test_me_sin_permisos_devuelve_el_json_exacto_de_la_spec(tmp_path):
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {"steam64", "name", "owner", "perms", "session"}
+    # BRIEF H1: además de §7, `dayz_name` y `steam_name`; `name` ya no es el de
+    # Steam sino el de DayZ cuando lo hay.
+    assert set(body) == {
+        "steam64",
+        "name",
+        "dayz_name",
+        "steam_name",
+        "owner",
+        "perms",
+        "session",
+    }
     assert set(body["session"]) == {"session_id", "created_at", "idle_minutes", "absolute_hours"}
     assert body["steam64"] == USER
-    assert body["name"] == "Uno"
+    # El fixture `tests/fixtures/groups.json` tiene a `76561190000000001` como «Dev».
+    assert body["name"] == "Dev"
+    assert body["dayz_name"] == "Dev"
+    assert body["steam_name"] == "Uno"
     assert body["owner"] is False
     assert body["perms"] == []
     assert body["session"]["session_id"] == info.session_id
@@ -186,10 +199,26 @@ def test_me_del_dueno_lleva_el_catalogo_entero(tmp_path):
     assert body["perms"] == sorted(perms.PERMISSIONS)
 
 
-def test_me_nombre_sale_de_users_si_el_principal_no_lo_trae(tmp_path):
+def test_me_nombre_de_steam_sale_de_usuarios_si_no_hay_dayz(tmp_path):
+    """Sin nombre de DayZ (el fixture no tiene a `NOBODY`), gana el de Steam."""
+    env = env_for(tmp_path, principal(NOBODY, ()))
+
+    body = env.client.get("/api/me").json()
+
+    assert body["dayz_name"] == ""
+    assert body["steam_name"] == "Nadie"
+    assert body["name"] == "Nadie"
+
+
+def test_me_el_nombre_de_dayz_manda_sobre_el_de_steam(tmp_path):
+    """El fixture del ADM llama «TestPlayerB» a `76561190000000003`."""
     env = env_for(tmp_path, principal(MOD, ()))
 
-    assert env.client.get("/api/me").json()["name"] == "Mod"
+    body = env.client.get("/api/me").json()
+
+    assert body["dayz_name"] == "TestPlayerB"
+    assert body["steam_name"] == "Mod"
+    assert body["name"] == "TestPlayerB"
 
 
 def test_me_sin_sesion_es_401(tmp_path):
@@ -270,6 +299,132 @@ def test_users_lo_ve_tambien_el_dueno(tmp_path):
     env = env_for(tmp_path, principal(OWNER, (), owner=True))
 
     assert env.client.get("/api/users").status_code == 200
+
+
+# -- BRIEF H1: nombre visible (DayZ, si no Steam) ----------------------------
+
+
+PROFILE_XML = (
+    "<profile><steamID64>{steam64}</steamID64>"
+    "<steamID><![CDATA[{name}]]></steamID></profile>"
+)
+
+
+class FakeSteamGet:
+    """Doble del GET del perfil público: apunta cuántas veces se le llamó."""
+
+    def __init__(self, name: str = "SteamGhost", error: BaseException | None = None) -> None:
+        self.name = name
+        self.error = error
+        self.calls: list[str] = []
+
+    def __call__(self, url: str, timeout: float = 5.0) -> str:
+        self.calls.append(url)
+        if self.error is not None:
+            raise self.error
+        steam64 = url.split("/profiles/", 1)[1].split("/", 1)[0]
+        return PROFILE_XML.format(steam64=steam64, name=self.name)
+
+
+def name_env(tmp_path, get: FakeSteamGet, clock) -> Env:
+    """App con el GET de Steam y el lanzamiento del refresco en línea (determinista)."""
+    env = env_for(tmp_path, principal(OWNER, (), owner=True), clock=clock)
+    env.client.app.state.steam_get = get
+    env.client.app.state.name_spawn = lambda job: job()
+    return env
+
+
+def test_users_devuelve_name_dayz_name_y_steam_name(tmp_path):
+    env = env_for(tmp_path, principal(OWNER, (), owner=True))
+
+    body = env.client.get("/api/users").json()
+
+    by_steam = {row["steam64"]: row for row in body["users"]}
+    # `76561190000000001` es «Dev» en `groups.json` y «Uno» en `users.name`.
+    assert by_steam[USER]["name"] == "Dev"
+    assert by_steam[USER]["dayz_name"] == "Dev"
+    assert by_steam[USER]["steam_name"] == "Uno"
+    # Nadie (no está en los fixtures): solo nombre de Steam.
+    assert by_steam[NOBODY]["name"] == "Nadie"
+    assert by_steam[NOBODY]["dayz_name"] == ""
+    assert by_steam[NOBODY]["steam_name"] == "Nadie"
+
+
+def test_users_pide_el_nombre_de_steam_que_falta_y_la_siguiente_lectura_lo_trae(tmp_path):
+    clock = {"now": T0}
+    get = FakeSteamGet("Fantasma")
+    env = name_env(tmp_path, get, lambda: clock["now"])
+    users.record_login(env.db, GHOST, "", T0)  # sin nombre de Steam
+
+    body = env.client.get("/api/users").json()
+
+    by_steam = {row["steam64"]: row for row in body["users"]}
+    # Esta respuesta se armó antes del intento (en producción va en un hilo): la
+    # ficha aún no tiene nombre. Lo que importa es que el intento se hizo y quedó.
+    assert by_steam[GHOST]["name"] == ""
+    assert get.calls == [f"https://steamcommunity.com/profiles/{GHOST}/?xml=1"]
+    assert users.name_attempts(env.db) == {GHOST: T0}
+    assert users.get(env.db, GHOST)["name"] == "Fantasma"
+
+    # La siguiente lectura ya lo trae.
+    clock["now"] = T0 + 60
+    by_steam = {row["steam64"]: row for row in env.client.get("/api/users").json()["users"]}
+    assert by_steam[GHOST]["name"] == "Fantasma"
+    assert by_steam[GHOST]["steam_name"] == "Fantasma"
+    assert by_steam[GHOST]["dayz_name"] == ""
+    assert len(get.calls) == 1
+
+
+def test_users_no_repite_el_intento_antes_de_24_horas(tmp_path):
+    """Sin nombre (Steam falló), el intento se espacia: 1 ahora, 0 dentro de 24 h, 1 después."""
+    clock = {"now": T0}
+    get = FakeSteamGet(error=OSError("sin red"))
+    env = name_env(tmp_path, get, lambda: clock["now"])
+    users.record_login(env.db, GHOST, "", T0)
+
+    assert env.client.get("/api/users").status_code == 200
+    assert len(get.calls) == 1
+    assert users.get(env.db, GHOST)["name"] == ""
+    assert users.name_attempts(env.db) == {GHOST: T0}
+
+    # Dentro de las 24 h no se vuelve a preguntar.
+    clock["now"] = T0 + 24 * 3600
+    assert env.client.get("/api/users").status_code == 200
+    assert len(get.calls) == 1
+
+    # Pasadas las 24 h, sí.
+    clock["now"] = T0 + 24 * 3600 + 1
+    assert env.client.get("/api/users").status_code == 200
+    assert len(get.calls) == 2
+    assert users.name_attempts(env.db) == {GHOST: T0 + 24 * 3600 + 1}
+
+
+# -- BRIEF H1 en /api/state --------------------------------------------------
+
+
+def test_state_players_llevan_los_tres_nombres(tmp_path):
+    env = env_for(tmp_path, principal(OWNER, ("players.view",), owner=True))
+
+    body = env.client.get("/api/state").json()
+
+    assert body["players"], "el fixture tiene que traer jugadores"
+    assert all({"name", "dayz_name", "steam_name"} <= set(row) for row in body["players"])
+    rows = {row["steam64"]: row for row in body["players"] if row.get("steam64")}
+    # `76561190000000001`: «Dev» en groups.json y «Uno» en users.name.
+    assert rows[USER]["name"] == "Dev"
+    assert rows[USER]["dayz_name"] == "Dev"
+    assert rows[USER]["steam_name"] == "Uno"
+
+
+def test_state_sin_players_view_trae_los_tres_nombres_del_principal(tmp_path):
+    # El principal de verdad trae `name` de `users.name`; aquí se inyecta a mano.
+    env = env_for(tmp_path, principal(USER, (), name="Uno"))
+
+    body = env.client.get("/api/state").json()
+
+    assert body["me"]["name"] == "Dev"
+    assert body["me"]["dayz_name"] == "Dev"
+    assert body["me"]["steam_name"] == "Uno"
 
 
 # -- regla de §4 de punta a punta -------------------------------------------
@@ -746,6 +901,7 @@ def test_sessions_con_audit_view_ve_historial_y_activas(tmp_path):
     active = env.client.get("/api/sessions", params={"active": 1}).json()
     assert active["active"] is True
     assert [row["session_id"] for row in active["sessions"]] == [open_id]
+    # BRIEF H1 §4: los tres campos de nombre, siempre.
     assert set(active["sessions"][0]) == {
         "session_id",
         "steam64",
@@ -753,7 +909,12 @@ def test_sessions_con_audit_view_ve_historial_y_activas(tmp_path):
         "ip",
         "created_at",
         "last_activity",
+        "name",
+        "dayz_name",
+        "steam_name",
     }
+    assert active["sessions"][0]["steam_name"] == "Uno"  # `users.name` de USER
+    assert active["sessions"][0]["dayz_name"] == "Dev"  # groups.json del fixture
 
     filtered = env.client.get("/api/sessions", params={"steam64": MOD}).json()
     assert [row["session_id"] for row in filtered["sessions"]] == [closed_id]

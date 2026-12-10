@@ -135,11 +135,25 @@ def query(params: dict[str, str]) -> str:
     return urllib.parse.urlencode(list(params.items()))
 
 
-def make_client(cfg: Config, *, post: FakePost | None = None) -> TestClient:
-    """Cliente con reloj y red inyectados; sin `with` (no arranca el lifespan)."""
+def make_client(
+    cfg: Config,
+    *,
+    post: FakePost | None = None,
+    get: object = None,
+    inline_names: bool = False,
+) -> TestClient:
+    """Cliente con reloj y red inyectados; sin `with` (no arranca el lifespan).
+
+    `get` es el GET del perfil de Steam (BRIEF H1) y `inline_names` ejecuta el
+    refresco del nombre en el hilo del test, para no depender del hilo real.
+    """
     app = create_app(cfg)
     app.state.now = lambda: NOW
     app.state.steam_post = post if post is not None else FakePost()
+    if get is not None:
+        app.state.steam_get = get
+    if inline_names:
+        app.state.name_spawn = lambda job: job()
     return TestClient(
         app,
         base_url="https://testserver",
@@ -318,6 +332,106 @@ def test_second_login_from_same_account_is_a_new_session(tmp_path: Path) -> None
     assert request_return(second, idle_params(nonce=f"{NONCE_TIME}BBBB")).status_code == 200
     assert len(session_rows(cfg)) == 2
     assert users.get(cfg.db_path, STEAM64)["last_login"] == NOW
+
+
+# -- nombre de Steam tras el login (BRIEF H1 §3) ----------------------------
+
+
+class FakeNameGet:
+    """Doble del GET del perfil público XML (`<steamID>` con CDATA)."""
+
+    def __init__(
+        self, name: str = "DevEnSteam", error: BaseException | None = None, *, block: bool = False
+    ) -> None:
+        self.name = name
+        self.error = error
+        self.block = block
+        self.calls: list[str] = []
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, url: str, timeout: float = 5.0) -> str:
+        self.calls.append(url)
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        if self.block:
+            self.release.wait(timeout=5.0)  # solo el test que mira el no-bloqueo
+        steam64 = url.split("/profiles/", 1)[1].split("/", 1)[0]
+        return (
+            f"<profile><steamID64>{steam64}</steamID64>"
+            f"<steamID><![CDATA[{self.name}]]></steamID></profile>"
+        )
+
+
+def test_login_guarda_el_nombre_de_steam_que_devuelve_el_perfil(tmp_path: Path) -> None:
+    cfg = steam_config(tmp_path)
+    get = FakeNameGet("DevEnSteam")
+    client = make_client(cfg, get=get, inline_names=True)
+
+    response = request_return(client, idle_params())
+
+    assert response.status_code == 200, response.text
+    # La página de éxito es la de siempre: el nombre no cambia la respuesta.
+    assert '<meta http-equiv="refresh" content="0;url=/"' in response.text
+    assert get.calls == [f"https://steamcommunity.com/profiles/{STEAM64}/?xml=1"]
+    assert users.get(cfg.db_path, STEAM64)["name"] == "DevEnSteam"
+
+
+def test_login_sigue_igual_si_steam_no_da_el_nombre(tmp_path: Path) -> None:
+    """El GET del nombre lanza: el login responde lo mismo y no queda nombre."""
+    cfg = steam_config(tmp_path)
+    get = FakeNameGet(error=OSError("sin red"))
+    client = make_client(cfg, get=get, inline_names=True)
+
+    response = request_return(client, idle_params())
+
+    assert response.status_code == 200, response.text
+    assert "sgp_session" in client.cookies
+    assert len(get.calls) == 1
+    user = users.get(cfg.db_path, STEAM64)
+    assert user is not None and user["name"] == ""
+    # El intento queda anotado: no se repite en cada login/lectura de 24 h.
+    assert users.name_attempts(cfg.db_path) == {STEAM64: NOW}
+    assert len(session_rows(cfg)) == 1
+
+
+def test_login_no_espera_al_nombre_de_steam(tmp_path: Path) -> None:
+    """Hallazgo del BRIEF H1 §3: el GET del nombre va en su hilo, no en el login.
+
+    El hilo real está en el GET simulado hasta que el test lo libera; la vuelta
+    desde Steam tiene que completarse igual, sin esperarlo.
+    """
+    cfg = steam_config(tmp_path)
+    get = FakeNameGet("DevEnSteam", block=True)
+    app = create_app(cfg)
+    app.state.now = lambda: NOW
+    app.state.steam_post = FakePost()
+    app.state.steam_get = get
+    client = TestClient(
+        app, base_url="https://testserver", client=(CLIENT_IP, 12345), follow_redirects=False
+    )
+    finished = threading.Event()
+    result: dict[str, object] = {}
+
+    def run_login() -> None:
+        try:
+            result["response"] = request_return(client, idle_params())
+        finally:
+            finished.set()
+
+    worker = threading.Thread(target=run_login, daemon=True)
+    worker.start()
+    try:
+        assert get.started.wait(5.0), "el login no llegó a pedir el nombre"
+        assert finished.wait(2.0), "el login esperó a que Steam diera el nombre"
+        assert result["response"].status_code == 200
+    finally:
+        get.release.set()
+        worker.join(timeout=5.0)
+        app.state.name_refresher.wait(5.0)
+
+    assert users.get(cfg.db_path, STEAM64)["name"] == "DevEnSteam"
 
 
 # -- fallos (puerta 4) -----------------------------------------------------

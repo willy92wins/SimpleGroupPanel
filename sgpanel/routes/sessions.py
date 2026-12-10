@@ -8,7 +8,9 @@
   (`sessions.close` → `audit.writer`).
 
 Son rutas «de otros»: en modo `password` no existen (404 «solo en modo steam»).
-El `token_hash` de las filas no sale por la API.
+El `token_hash` de las filas no sale por la API. Cada fila lleva además
+`name`/`dayz_name`/`steam_name` (BRIEF H1 §4): el nombre de DayZ y, si no hay,
+el de Steam.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from dataclasses import asdict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from .. import audit, sessions
+from .. import audit, names, sessions
 from ..deps import (
     Principal,
     auth_mode,
@@ -33,6 +35,27 @@ from .me import public_sessions
 router = APIRouter()
 
 STEAM_ONLY = "solo en modo steam"
+
+
+def with_names(request: Request, rows: list[dict]) -> list[dict]:
+    """Añade `name`/`dayz_name`/`steam_name` a cada fila con `steam64` (BRIEF H1 §4).
+
+    Los nombres DayZ se leen una vez (`Panel.dayz_names`, con su caché) y los de
+    Steam, de `users.name`. Una fila sin Steam64 (sesión de emergencia) queda con
+    los tres vacíos.
+    """
+    dayz_by_steam = names.dayz_names_of(request.app.state)
+    steam_by_steam = names.steam_names_of(get_config(request).db_path)
+    out = []
+    for row in rows:
+        steam64 = str(row.get("steam64") or "")
+        out.append(
+            {
+                **row,
+                **names.resolve(dayz_by_steam.get(steam64), steam_by_steam.get(steam64)),
+            }
+        )
+    return out
 
 
 def require_steam_mode(request: Request) -> None:
@@ -59,9 +82,10 @@ async def api_sessions(
             for info in sessions.active(db_path, time.time())
             if steam64 is None or info.steam64 == steam64
         ]
-        return JSONResponse({"sessions": rows, "active": True})
+        return JSONResponse({"sessions": with_names(request, rows), "active": True})
     rows = sessions.history(db_path, steam64, limit, before)
-    return JSONResponse({"sessions": public_sessions(rows), "active": False})
+    rows = with_names(request, public_sessions(rows))
+    return JSONResponse({"sessions": rows, "active": False})
 
 
 @router.post("/api/sessions/{session_id}/close")

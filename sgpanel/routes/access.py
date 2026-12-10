@@ -32,7 +32,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .. import audit, identity, perms, sessions, users
+from .. import audit, identity, names, perms, sessions, users
 from ..deps import (
     Principal,
     auth_mode,
@@ -151,19 +151,31 @@ def _bool_body(value: Any) -> bool:
 
 @router.get("/api/users")
 async def api_users(request: Request, principal: Principal = Depends(require_perm("users.view"))):
-    """Todos los usuarios con sus permisos efectivos, `owner`, `disabled` y último login."""
+    """Todos los usuarios con sus permisos efectivos, `owner`, `disabled` y último login.
+
+    `name` es el de DayZ y, si no hay, el de Steam; además van `dayz_name` y
+    `steam_name` (BRIEF H1 §4). Antes de responder se piden en segundo plano los
+    nombres de Steam que faltan y tocan (> 24 h desde el último intento), como
+    mucho un lote a la vez y sin bloquear esta respuesta (§3).
+    """
     require_steam_mode(request)
     db_path = get_config(request).db_path
     users.init(db_path)
     owners = owner_ids(request)
+    records = users.list_users(db_path)
+    dayz_by_steam = names.dayz_names_of(request.app.state)
+    now = request_now(request)
+    pending = names.due_records(records, users.name_attempts(db_path), now)
+    if pending:
+        names.refresher_for(request.app.state, db_path).refresh(pending, now)
     out: list[dict[str, Any]] = []
-    for row in users.list_users(db_path):
+    for row in records:
         is_owner = row["steam64"] in owners
         granted = users.grants_of(db_path, row["steam64"])
         out.append(
             {
                 "steam64": row["steam64"],
-                "name": row["name"],
+                **names.resolve(dayz_by_steam.get(row["steam64"]), row["name"]),
                 "owner": is_owner,
                 "disabled": bool(row["disabled"]),
                 "last_login": row["last_login"],

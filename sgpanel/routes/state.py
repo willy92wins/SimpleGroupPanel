@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from .. import names
 from ..deps import Principal, current_principal, get_config, get_panel
 from ..sources import groups as groups_source
 
@@ -25,11 +26,16 @@ def me_payload(principal: Principal, request: Request) -> dict[str, Any]:
 
     `created_at` de la sesión lo sirve `/api/me` (carril x03, `routes/me.py`);
     aquí no hay más fuente que el principal, así que no se inventa.
+
+    `name` es el de DayZ y, si no hay, el de Steam (`principal.name` viene de
+    `users.name`); además van `dayz_name` y `steam_name` (BRIEF H1 §4).
     """
     auth = get_config(request).auth
     return {
         "steam64": principal.steam64,
-        "name": principal.name,
+        **names.resolve(
+            names.dayz_names_of(request.app.state).get(principal.steam64), principal.name
+        ),
         "owner": principal.owner,
         "perms": sorted(principal.perms),
         "session": {
