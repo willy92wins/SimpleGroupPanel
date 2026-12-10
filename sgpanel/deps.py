@@ -12,6 +12,7 @@ No importa `sgpanel/app.py` (crearía un ciclo): el estado se lee de
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -22,7 +23,7 @@ from typing import Callable
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import actions, perms
+from . import actions, audit, perms, sessions, users
 from .auditmodel import Actor
 from .auth import csrf_matches
 from .config import Config
@@ -52,11 +53,41 @@ def get_config(request: Request) -> Config:
 # -- sesión, CSRF, IP y actor --------------------------------------------
 
 
+def now(request: Request) -> float:
+    """Reloj del proceso en segundos unix (SPEC-V3 §13: el tiempo se inyecta).
+
+    `create_app(clock=...)` deja el reloj en `app.state.clock`; los tests lo fijan para
+    provocar vencimientos sin dormir. Sin reloj inyectado, `time.time()`.
+    """
+    clock = getattr(getattr(request.app, "state", None), "clock", None)
+    if callable(clock):
+        return float(clock())
+    return time.time()
+
+
 def client_ip(request: Request) -> str:
+    """IP del cliente: la del middleware de red (§11) si ya la resolvió; si no, el peer."""
+    resolved = getattr(request.state, "client_ip", None)
+    if isinstance(resolved, str) and resolved:
+        return resolved
     return request.client.host if request.client else "desconocida"
 
 
 async def require_session(request: Request) -> Any:
+    """Sesión válida. En modo `steam` es el `Principal` de `_steam_principal` (§5).
+
+    Las rutas de la V2 siguen dependiendo de esto; en modo `password` no cambia nada. En modo
+    `steam` resuelve la cookie de la tabla `user_sessions` y devuelve el principal (tiene
+    `session_id` y `steam64`, que es lo que usaba el código de la V2).
+    """
+    if auth_mode(request) == "steam":
+        principal = await _steam_principal(request)
+        if principal is None:
+            if request.url.path.startswith("/api/"):
+                raise HTTPException(401, "sesión requerida")
+            raise AuthRequired()
+        request.state.principal = principal
+        return principal
     token = request.cookies.get(SESSION_COOKIE)
     session = get_panel(request).auth.validate_session(token)
     if session is None:
@@ -74,8 +105,16 @@ def require_csrf(request: Request, supplied: str | None = None) -> None:
 
 
 def actor(request: Request, session: Any) -> str:
-    """Actor de auditoría V2: `ip=... session=...` (mismo texto que antes)."""
-    return f"ip={client_ip(request)} session={session.session_id}"
+    """Actor de auditoría V2: `ip=... session=...` (mismo texto que antes).
+
+    En modo `steam` se añade `steam64=<...>` al final (§6: auditoría por persona); el prefijo de
+    la V2 no cambia para que las consultas y los tests existentes sigan valiendo.
+    """
+    text = f"ip={client_ip(request)} session={session.session_id}"
+    principal = getattr(request.state, "principal", None)
+    if isinstance(principal, Principal) and principal.kind == "steam":
+        text += f" steam64={principal.steam64}"
+    return text
 
 
 # -- autorización V3 (SPEC-V3 §7) [contrato fijo de la oleada 2] ---------
@@ -113,8 +152,60 @@ def auth_mode(request: Request) -> str:
 
 
 async def _steam_principal(request: Request) -> Principal | None:
-    """Modo steam: valida la cookie contra `user_sessions` (carril x01). None = sin sesión."""
-    raise HTTPException(503, "modo steam todavía no cableado")
+    """Modo steam: valida la cookie contra `user_sessions` (SPEC-V3 §1 del encargo, §5).
+
+    `sessions.validate` re-lee y escribe en una transacción `BEGIN IMMEDIATE`: la actividad
+    humana (`activity=True`) solo se marca en métodos no GET y en `POST /api/session/touch`;
+    los GET de sondeo solo mueven `last_seen`. Una sesión vencida se cierra ahí mismo (evento
+    `session_end` con la hora del vencimiento) y devuelve `None`.
+
+    `kind == "emergency"` (§12) es el dueño sin Steam64. El resto exige ficha en `users` y no
+    estar deshabilitado: revocar permisos no cierra sesiones, deshabilitar sí (se comprueba en
+    cada petición porque los permisos también se leen de la base en cada petición, §4).
+    """
+    cfg = get_config(request)
+    auth = cfg.auth
+    activity = request.method.upper() != "GET" or request.url.path == "/api/session/touch"
+    session = sessions.validate(
+        cfg.db_path,
+        request.cookies.get(SESSION_COOKIE),
+        now(request),
+        float(auth.idle_minutes) * 60.0,
+        float(auth.absolute_hours) * 3600.0,
+        activity,
+        audit.writer,
+    )
+    if session is None:
+        return None
+
+    # §11: token bucket también por Steam64 autenticado (el de la IP lo aplica el middleware).
+    limiter = getattr(request.app.state, "ratelimit_steam64", None)
+    if limiter is not None and session.kind != "emergency" and not limiter.allow(session.steam64, now(request)):
+        raise HTTPException(429, "demasiadas peticiones")
+
+    if session.kind == "emergency":
+        return Principal(
+            steam64="",
+            session_id=session.session_id,
+            kind="emergency",
+            owner=True,
+            perms=frozenset(perms.PERMISSIONS),
+            ip=client_ip(request),
+        )
+
+    user = users.get(cfg.db_path, session.steam64)
+    if user is None or user["disabled"]:
+        return None
+    owner = session.steam64 in tuple(cfg.auth.owner_steam64)
+    return Principal(
+        steam64=session.steam64,
+        session_id=session.session_id,
+        kind="steam",
+        owner=owner,
+        perms=perms.effective(users.grants_of(cfg.db_path, session.steam64), owner),
+        ip=client_ip(request),
+        name=str(user["name"] or ""),
+    )
 
 
 async def current_principal(request: Request) -> Principal:

@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import audit
+from .. import audit, sessions
 from ..auth import csrf_matches, new_csrf_token
 from ..deps import (
     CSRF_COOKIE,
     SESSION_COOKIE,
     actor,
+    auth_mode,
     client_ip,
+    current_principal,
     form_or_json,
     get_config,
     get_panel,
+    now,
     render,
     require_csrf,
     require_session,
@@ -54,6 +57,9 @@ def _login_response(
 @router.get("/login")
 async def login_page(request: Request):
     panel = get_panel(request)
+    if auth_mode(request) == "steam":
+        # En modo steam no hay formulario de contraseña (§12); la página sigue sirviéndose.
+        return _login_response(request)
     if panel.auth.validate_session(request.cookies.get(SESSION_COOKIE)):
         return RedirectResponse("/", status_code=303)
     return _login_response(request)
@@ -61,6 +67,9 @@ async def login_page(request: Request):
 
 @router.post("/login")
 async def login_submit(request: Request):
+    if auth_mode(request) == "steam":
+        # §2/§12: con Steam no existe el login por contraseña desde la web.
+        raise HTTPException(404, "no encontrado")
     panel = get_panel(request)
     cfg = get_config(request)
     form = await form_or_json(request)
@@ -109,8 +118,33 @@ async def login_submit(request: Request):
     return response
 
 
+def _steam_logout(request: Request) -> RedirectResponse:
+    """Cierre de sesión de V3 (§5): `sessions.close` con motivo `logout` y actor del principal.
+
+    `sessions.close` escribe el `session_end` en la misma transacción que el cierre y es
+    idempotente (si el barrido ya la cerró, no hay segundo evento). El actor sale del
+    `Principal` que dejó `require_session` en `request.state.principal`.
+    """
+    cfg = get_config(request)
+    principal = request.state.principal
+    require_csrf(request)
+    sessions.close(
+        cfg.db_path,
+        principal.session_id,
+        "logout",
+        now(request),
+        principal.actor(),
+        audit.writer,
+    )
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
 @router.post("/logout", dependencies=[Depends(require_session)])
 async def logout(request: Request):
+    if auth_mode(request) == "steam":
+        return _steam_logout(request)
     panel = get_panel(request)
     cfg = get_config(request)
     session = await require_session(request)
@@ -125,6 +159,18 @@ async def logout(request: Request):
 @router.get("/", dependencies=[Depends(require_session)])
 async def index():
     return HTMLResponse(render("index.html", {}))
+
+
+@router.post("/api/session/touch", dependencies=[Depends(current_principal)])
+async def session_touch(request: Request):
+    """§5: actividad humana del frontend (como mucho una vez por minuto desde la interfaz).
+
+    En modo `steam` la propia dependencia ya renovó `last_activity` (`activity=True` en los
+    métodos no GET); en modo `password` la sesión de V2 tiene caducidad fija y no hay nada que
+    renovar. La respuesta es la misma en los dos modos.
+    """
+    require_csrf(request)
+    return JSONResponse({"ok": True})
 
 
 @router.get("/static/login.css")
