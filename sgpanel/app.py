@@ -40,10 +40,12 @@ from .auth import AuthService, new_csrf_token
 from .config import Config
 from .deps import CSRF_COOKIE, POLICY_DEPENDENCIES, AuthRequired, revoke_emergency_sessions
 from .rcon import RconClient, RconError
+from .routes.serverlog import router as serverlog_router
 from .sources import adm as adm_source
 from .sources import admstore
 from .sources import events as events_source
 from .sources import groups as groups_source
+from .sources import serverlog as serverlog_source
 from .sources import adminqueue, modconfig, playersdb, vehicles
 
 
@@ -279,7 +281,18 @@ class Panel:
         cfg.ensure_dirs()
         audit.init_db(cfg.db_path)
         self.auth = AuthService(cfg.db_path, cfg.auth)
-        self.tailer = adm_source.AdmTailer(cfg.dayz.profile_dir, cfg.dayz.adm_glob, cfg.db_path)
+        # Registro de eventos del servidor (BRIEF h2-events): anillo en memoria que se
+        # alimenta del mismo sondeo del `.ADM` (nada de una segunda lectura del fichero).
+        self.serverlog = serverlog_source.ServerLog()
+        self.tailer = adm_source.AdmTailer(
+            cfg.dayz.profile_dir,
+            cfg.dayz.adm_glob,
+            cfg.db_path,
+            raw_sink=self._feed_serverlog,
+        )
+        # Al arrancar se rellena con el ADM actual: el primer sondeo lee el fichero
+        # entero (el anillo se queda con los últimos `ServerLog.capacity`).
+        self.tailer.poll()
         self._rcon_lock = threading.Lock()
         self._rcon_cache: tuple[float, list[Any], str] | None = None
         # V2c: ingesta del registro de eventos y motor de reglas (§3 y §4).
@@ -674,6 +687,33 @@ class Panel:
         except identity.IdentityError:
             return None
 
+    # -- eventos del servidor (BRIEF h2-events) ----------------------------
+    def _membership_snapshot(self) -> dict[str, tuple[Any, Any]]:
+        """UID -> (grupo, miembro) de `groups.json`, igual que `build_state` (app.py:411-414)."""
+        gstate = groups_source.read_groups(self.cfg.dayz.profile_dir)
+        membership: dict[str, tuple[Any, Any]] = {}
+        for group in gstate.groups:
+            for member in group.members:
+                membership.setdefault(member.uid, (group, member))
+        return membership
+
+    def _feed_serverlog(self, lines: list[adm_source.RawLine]) -> None:
+        """Consumidor del sondeo del `.ADM`: llena el anillo de `ServerLog`.
+
+        El Steam64 se resuelve como en `build_state`: el UID del motor se cruza con
+        los Steam64 de `groups.json` (`identity.steam64_to_uid`), vía
+        `_steam_for_uid` (app.py:587-594). `ServerLog` cachea los aciertos por UID,
+        así que el cruce se paga una vez por jugador, no una vez por línea.
+        """
+        try:
+            membership = self._membership_snapshot()
+        except Exception:  # noqa: BLE001 - un groups.json roto no pierde los eventos
+            membership = {}
+        self.serverlog.feed(
+            lines,
+            resolve=lambda uid: self._steam_for_uid(uid, membership),
+        )
+
     @staticmethod
     def _steam_for_uid(uid: str, membership: dict[str, tuple[Any, Any]]) -> str | None:
         for steam in membership:
@@ -831,7 +871,7 @@ def create_app(
     # ruta sin `require_session`. `APIRouter` ya ha aplicado su prefijo y sus
     # dependencias al construir cada `APIRoute`, así que aplanar es equivalente a
     # lo que hacía `include_router` (que también solo copiaba las `APIRoute`).
-    for router in routes.ALL_ROUTERS:
+    for router in (*routes.ALL_ROUTERS, serverlog_router):
         for route in router.routes:
             app.router.routes.append(route)
 
