@@ -3,20 +3,27 @@
 Política por ruta (SPEC-V3 §7): `snapshot` y `pending` → `inventory.view`;
 `remove`, `add`, `cancel` y `classes` → `inventory.edit`. La foto solo viaja en la
 respuesta si el principal tiene `inventory.view` **y**, al volver del mod, la
-sesión sigue abierta y conserva `inventory.view` en la base (hallazgo 5 de la
-revisión de Sol: el `Principal` de la petición puede haber quedado viejo
-mientras la orden esperaba). Sin foto, recibo mínimo.
+sesión sigue vigente y conserva `inventory.view` en la base (hallazgos 5 —ronda
+1— y P1 —ronda 2— de la revisión de Sol: el `Principal` de la petición puede
+haber quedado viejo mientras la orden esperaba). Sin foto, recibo mínimo que
+conserva `applied` y añade `has_photo: false` + `photo_withheld: "permission"`.
+
+Las respuestas de los POST aplican además la proyección ÚNICA de la foto
+(`card.scrub_positions`): sin `map.view` y para un jugador ajeno, ninguna clave
+`pos`/`position` **a ninguna profundidad**. En la BD la foto se guarda completa.
 """
 
 from __future__ import annotations
 
 import sqlite3
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from .. import audit, identity, inventory, orders, typesxml
+from ..card import scrub_positions
 from ..config import Config
 from ..deps import Principal, form_or_json, get_config, order_error, require_csrf, require_perm
 from ..sources import adminqueue
@@ -24,8 +31,24 @@ from .orders import actor_text
 
 router = APIRouter()
 
-#: Campos de una respuesta de edición que no son la foto.
-RECEIPT_KEYS = ("ok", "status", "result", "detail", "order_id", "id", "pending", "cancel_order_id")
+#: Campos de una respuesta de edición que no son la foto. `applied` y
+#: `has_photo` viajan también sin foto: la interfaz necesita saber que la
+#: edición se aplicó (ronda 2 de Sol, hallazgo P2).
+RECEIPT_KEYS = (
+    "ok",
+    "status",
+    "result",
+    "detail",
+    "order_id",
+    "id",
+    "pending",
+    "cancel_order_id",
+    "applied",
+    "has_photo",
+)
+
+#: Valor de `photo_withheld` cuando la foto no viaja por permisos.
+PHOTO_WITHHELD_PERMISSION = "permission"
 
 
 def _inventory_steam(steam64: str) -> str | None:
@@ -38,22 +61,36 @@ def _inventory_steam(steam64: str) -> str | None:
 def _session_still_authorized(cfg: Config, principal: Principal) -> bool:
     """Relee en BD la sesión y `inventory.view` antes de adjuntar la foto.
 
-    Hallazgo 5 de la revisión de Sol: entre el `Depends` y la respuesta, el
-    handler espera al mod; en ese intervalo el dueño puede retirar el permiso,
-    cerrar la sesión o deshabilitar la cuenta, y el `Principal` en memoria se
-    queda viejo. En modo `password` (V2) la sesión de `sessions` sigue siendo
-    válida y no hay concesiones que revisar; la de emergencia es de dueño.
+    Hallazgo 5 de Sol: entre el `Depends` y la respuesta, el handler espera al
+    mod; en ese intervalo el dueño puede retirar el permiso, cerrar la sesión o
+    deshabilitar la cuenta, y el `Principal` en memoria se queda viejo.
+
+    Hallazgo P1 de la ronda 2: se revalidan **todas** las sesiones de V3,
+    incluida la de emergencia (la omisión dejaba que una sesión de dueño
+    cerrada durante la espera recibiera la foto), y se comprueban los plazos
+    con el reloj actual: el barrido puede no haber escrito `ended_at` todavía.
+    Solo el modo `password` (sesión V2) se queda como estaba.
     """
-    if cfg.auth_mode != "steam" or principal.kind != "steam":
+    if cfg.auth_mode != "steam" or principal.kind == "password":
         return True
+    now = time.time()
+    idle_s = float(cfg.auth.idle_minutes) * 60.0
+    absolute_s = float(cfg.auth.absolute_hours) * 3600.0
     conn = audit.connect(cfg.db_path)
     try:
         row = conn.execute(
-            "SELECT ended_at, steam64 FROM user_sessions WHERE session_id = ?",
+            "SELECT steam64, kind, created_at, last_activity, ended_at"
+            " FROM user_sessions WHERE session_id = ?",
             (principal.session_id,),
         ).fetchone()
         if row is None or row["ended_at"] is not None:
             return False  # cerrada o desconocida: no hay sesión que autorice
+        if now - float(row["last_activity"]) > idle_s:
+            return False  # vencida por inactividad (el barrido puede no pasar aún)
+        if now - float(row["created_at"]) > absolute_s:
+            return False  # vencida en absoluto
+        if str(row["kind"] or "") != "steam":
+            return True  # emergencia: dueño sin concesiones que revisar
         steam64 = str(row["steam64"] or "")
         user = conn.execute(
             "SELECT disabled FROM users WHERE steam64 = ?", (steam64,)
@@ -81,20 +118,58 @@ def _photo_allowed(cfg: Config, principal: Principal) -> bool:
 
 
 def _receipt(body: dict[str, Any], may_see_photo: bool) -> dict[str, Any]:
-    """Recibo de una edición: la foto (`data`) solo si sigue habiendo `inventory.view`."""
+    """Recibo de una edición: la foto (`data`) solo si sigue habiendo `inventory.view`.
+
+    Sin foto, el recibo conserva `applied` (la edición **sí** se aplicó) y dice
+    `has_photo: false` + `photo_withheld: "permission"` (hallazgo P2 de la
+    ronda 2 de Sol): la interfaz necesita distinguir «no hay foto nueva» de «no
+    la puedes ver» para no presentar la anterior como actual.
+    """
     if may_see_photo:
         return body
-    return {key: body[key] for key in RECEIPT_KEYS if key in body}
+    out = {key: body[key] for key in RECEIPT_KEYS if key in body}
+    if body.get("data") is not None:
+        out["has_photo"] = False
+        out["photo_withheld"] = PHOTO_WITHHELD_PERMISSION
+    return out
+
+
+def _hides_positions(principal: Principal, steam64: str) -> bool:
+    """§7/§8: las posiciones de un tercero solo viajan con `map.view`."""
+    own = bool(principal.steam64) and str(principal.steam64).strip() == steam64
+    return not own and not principal.has("map.view")
+
+
+def _response_body(
+    cfg: Config,
+    body: dict[str, Any],
+    principal: Principal,
+    steam64: str,
+) -> dict[str, Any]:
+    """Cuerpo de los POST: foto solo con permiso vigente y sin posiciones ajenas.
+
+    La proyección de coordenadas es la de la ficha (`card.scrub_positions`) y
+    solo afecta a la respuesta: la foto se guardó completa en la BD.
+    """
+    may_see_photo = _photo_allowed(cfg, principal)
+    out = _receipt(body, may_see_photo)
+    if may_see_photo and isinstance(out.get("data"), dict) and _hides_positions(principal, steam64):
+        out = dict(out)
+        out["data"] = scrub_positions(out["data"])
+    return out
 
 
 def _edit_response(
-    cfg: Config, result: tuple[int, dict[str, Any]], principal: Principal
+    cfg: Config,
+    result: tuple[int, dict[str, Any]],
+    principal: Principal,
+    steam64: str,
 ) -> JSONResponse:
     status_code, body = result
     if not body.get("ok"):
         body.setdefault("error", body.get("detail") or "sin resultado del mod")
         return JSONResponse(body, status_code=status_code)
-    return JSONResponse(_receipt(body, _photo_allowed(cfg, principal)), status_code=status_code)
+    return JSONResponse(_response_body(cfg, body, principal, steam64), status_code=status_code)
 
 
 @router.post("/api/players/{steam64}/inventory/snapshot")
@@ -119,8 +194,9 @@ async def api_inventory_snapshot(
     if not body.get("ok"):
         body.setdefault("error", body.get("detail") or "sin resultado del mod")
         return JSONResponse(body, status_code=status_code)
-    # Hallazgo 5 de Sol: la foto solo si la sesión y `inventory.view` siguen en BD.
-    return JSONResponse(_receipt(body, _photo_allowed(cfg, principal)), status_code=status_code)
+    # Hallazgos 5 y P1: la foto solo si la sesión sigue vigente y con `inventory.view`;
+    # sin `map.view`, ni una sola posición de la foto de otro jugador.
+    return JSONResponse(_response_body(cfg, body, principal, steam), status_code=status_code)
 
 
 @router.post("/api/players/{steam64}/inventory/remove")
@@ -165,7 +241,7 @@ async def api_inventory_remove(
     except inventory.InventoryError as exc:
         return order_error(exc.detail, exc.status_code)
     row, doc = await inventory.await_result(cfg, order_id)
-    return _edit_response(cfg, inventory.complete_edit(cfg, order_id, row, doc), principal)
+    return _edit_response(cfg, inventory.complete_edit(cfg, order_id, row, doc), principal, steam)
 
 
 @router.post("/api/players/{steam64}/inventory/add")
@@ -218,7 +294,7 @@ async def api_inventory_add(
     except inventory.InventoryError as exc:
         return order_error(exc.detail, exc.status_code)
     row, doc = await inventory.await_result(cfg, order_id)
-    return _edit_response(cfg, inventory.complete_edit(cfg, order_id, row, doc), principal)
+    return _edit_response(cfg, inventory.complete_edit(cfg, order_id, row, doc), principal, steam)
 
 
 @router.post("/api/players/{steam64}/inventory/pending/{order_id}/cancel")

@@ -261,21 +261,24 @@ def _position(doc: dict[str, Any]) -> list[float] | None:
     return None
 
 
-def _scrubbed(value: Any) -> Any:
+def scrub_positions(value: Any) -> Any:
     """Copia de la foto sin ninguna posición (`pos`/`position`, a cualquier profundidad).
 
     Hasta V3d el único campo con coordenadas del documento validado es
     `player.pos`; el recorrido es defensivo porque la foto admite claves extra
-    que el mod puede añadir (un vehículo, por ejemplo).
+    que el mod puede añadir (un vehículo, por ejemplo). Es la proyección ÚNICA
+    de la foto: la usa la ficha (`_equipment`) y las respuestas de los POST de
+    inventario (ronda 2 de Sol, hallazgo P1), para que las coordenadas de un
+    tercero no viajen por ninguna de las dos vías.
     """
     if isinstance(value, dict):
         return {
-            key: _scrubbed(inner)
+            key: scrub_positions(inner)
             for key, inner in value.items()
             if key not in ("pos", "position")
         }
     if isinstance(value, list):
-        return [_scrubbed(item) for item in value]
+        return [scrub_positions(item) for item in value]
     return value
 
 
@@ -302,7 +305,7 @@ def _equipment(
     if alive is False and photo_alive is True:
         # La foto es anterior a la muerte conocida: ya no representa el cuerpo.
         stale = True
-    items = _scrubbed(doc) if hide_position else doc
+    items = scrub_positions(doc) if hide_position else doc
     return {
         "taken_at": _iso(taken_at),
         "source": photo["source"],

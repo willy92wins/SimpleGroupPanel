@@ -904,6 +904,45 @@ def test_close_requires_a_valid_note(tmp_path: Path, profile_copy: Path):
     assert f"incident:{incident_id}" == entries[0]["target"]
 
 
+def test_incident_list_keeps_the_player_entity(tmp_path: Path, profile_copy: Path):
+    """Hallazgo P2 de la ronda 2: `project` serializaba dos veces y perdía la entidad."""
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    with logged_client(cfg, incidents_interval=0) as client:
+        _seed(
+            cfg,
+            rule="build_blocked_daily",
+            severity="warning",
+            kind="player",
+            key=f"player:{STEAM64}@2026-12-10",
+            title="Construcciones bloqueadas",
+        )
+        body = client.get("/api/incidents").json()
+
+    assert body["count"] == 1
+    assert body["incidents"][0]["entity"] == {"kind": "player", "steam64": STEAM64}
+
+
+def test_incident_mutations_keep_the_group_entity(tmp_path: Path, profile_copy: Path):
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    with logged_client(cfg, incidents_interval=0) as client:
+        incident_id = _seed(
+            cfg,
+            rule="flag_expiring",
+            severity="warning",
+            kind="group",
+            key=f"group:{GROUP_ID}",
+            title="Bandera a punto de expirar",
+        )
+        seen = api_post(client, f"/api/incidents/{incident_id}/seen", {})
+        closed = api_post(client, f"/api/incidents/{incident_id}/close", {"note": "revisado"})
+
+    expected = {"kind": "group", "id": GROUP_ID}
+    assert seen.status_code == 200, seen.text
+    assert seen.json()["incident"]["entity"] == expected
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["incident"]["entity"] == expected
+
+
 def test_state_exposes_the_header_counters(tmp_path: Path, profile_copy: Path):
     cfg = make_config(tmp_path, profile_dir=profile_copy)
     with logged_client(cfg, incidents_interval=0) as client:
