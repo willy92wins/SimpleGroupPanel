@@ -84,6 +84,21 @@ El mod busca al jugador **conectado** por `GetPlainId()`. Si no está → `not_o
   exactas en el mod al implementar (cita `path:line` en el PR del mod).
 - Límites: profundidad máxima 6, como mucho 400 objetos; si se pasa, se corta y `m_Data.truncated = true`.
 
+**Precisiones acordadas con la sesión del mod (2026-12-10).** Son aditivas al contrato de arriba:
+
+1. `status.json` v2 anuncia en `m_Actions` solo lo que el mod implementa ya. La V2a del mod da
+   `["remove_member", "dissolve_group", "inventory_snapshot"]`, y la V2b añadirá el resto. El panel V2
+   acepta `m_Version` 1 o 2 y habilita cada acción por `m_Actions`. Un panel V1 (que exige `m_Version == 1`)
+   da el canal por caído con un mod v2: **se despliegan juntos**.
+2. `m_Version` del `outbox` es el de la orden (1 para v1, 2 para v2), y 2 si la orden no se pudo parsear.
+3. `m_Data.source` es `"live"` en la foto en vivo y `"disconnect"` en la de desconexión. En las dos van
+   también `m_Data.taken_at = "AAAA-MM-DDTHH:MM:SSZ"` (UTC) y `m_Data.truncated`, booleano siempre presente.
+4. `path` del objeto en las manos: `[{"hands": true}]`, solo como primer paso. Un objeto de su carga añade
+   `{"cargo": [row, col]}`, y un adjunto, `{"slot": "<nombre>"}`. El ejemplo de `<item>` de arriba con
+   `{"slot": "Shoulder"}` era el arma al hombro, no las manos.
+5. `m_PlayerUid` se valida con `^7656119[0-9]{10}$`, porque va en el nombre de `snapshots/<steam64>.json`; si
+   no casa → `bad_request`. `m_GroupId` va vacío.
+
 ### 1.2 `inventory_remove`
 
 ```json

@@ -140,6 +140,11 @@ def _path_problem(path: Any) -> tuple[str, str] | None:
     for index, step in enumerate(path):
         if not isinstance(step, dict) or not step:
             return (f"[{index}]", "cada paso debe ser un objeto")
+        if "hands" in step:
+            # Objeto en las manos: solo como primer paso y sin más claves.
+            if index != 0 or step != {"hands": True}:
+                return (f"[{index}]", "'hands' solo como primer paso: {\"hands\": true}")
+            continue
         has_slot = "slot" in step
         has_cargo = "cargo" in step
         if has_slot == has_cargo:

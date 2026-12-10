@@ -356,3 +356,13 @@ def test_snapshot_of_another_player_is_bad_data(tmp_path: Path, profile_copy: Pa
 
     assert response.status_code == 502
     assert response.json()["result"] == "bad_data"
+
+
+def test_path_hands_step_only_first():
+    """Contrato del mod: el objeto en las manos se direcciona con {"hands": true} como primer paso."""
+    assert inventory._path_problem([{"hands": True}]) is None
+    assert inventory._path_problem([{"hands": True}, {"cargo": [0, 2]}]) is None
+    assert inventory._path_problem([{"hands": True}, {"slot": "Mag"}]) is None
+    assert inventory._path_problem([{"slot": "Back"}, {"hands": True}]) is not None
+    assert inventory._path_problem([{"hands": False}]) is not None
+    assert inventory._path_problem([{"hands": True, "slot": "Back"}]) is not None

@@ -64,7 +64,7 @@ def sample_inventory(steam64: str, name: str = "Dev", source: str | None = None)
         "taken_at_tick": 123456,
         "hands": {
             "net": [11, 0],
-            "path": [{"slot": "Shoulder"}],
+            "path": [{"hands": True}],
             "type": "Mag_STANAG_30Rnd",
             "health01": 0.72,
             "quantity": 22,
@@ -80,7 +80,7 @@ def sample_inventory(steam64: str, name: str = "Dev", source: str | None = None)
                         "h": 2,
                         "item": {
                             "net": [12, 0],
-                            "path": [{"slot": "Shoulder"}, {"cargo": [0, 2]}],
+                            "path": [{"hands": True}, {"cargo": [0, 2]}],
                             "type": "BandageDressing",
                             "quantity": 1,
                             "quantity_max": 1,
@@ -91,7 +91,7 @@ def sample_inventory(steam64: str, name: str = "Dev", source: str | None = None)
             "attachments": [
                 {
                     "net": [13, 0],
-                    "path": [{"slot": "Shoulder"}, {"slot": "Mag"}],
+                    "path": [{"hands": True}, {"slot": "Mag"}],
                     "type": "Mag_STANAG_30Rnd",
                     "slot": "Mag",
                     "health01": 1.0,
