@@ -218,7 +218,8 @@ Activación con `m_EventsEnabled` (por defecto false), misma migración de confi
 | Regla | Severidad | Fuente |
 |---|---|---|
 | Mod en solo lectura / fallo de guardado | crítica | `read_only`, `save_failed`, salud V1 |
-| Muchas construcciones bloqueadas de un mismo jugador en un día (umbral `[incidents] build_blocked_per_day`, defecto 20) | aviso | `build_blocked` |
+| Muchas colocaciones bloqueadas (`kind` `build`/`deploy`) de un mismo jugador en un día (umbral `[incidents] build_blocked_per_day`, defecto 20) | aviso | `build_blocked` |
+| Muchos objetos soltados en sitio prohibido (`kind` `drop`) de un mismo jugador en un día (umbral `[incidents] drop_blocked_per_day`, defecto 60). Con un cliente legítimo, el holograma rojo corta la colocación en el cliente y el servidor no la ve: los `build_blocked` de una partida normal son casi todos soltados | aviso | `build_blocked` |
 | Bandera que caduca en menos de `[incidents] flag_expiry_hours` (defecto 24) con 0 miembros conectados | aviso | `groups.json` (`m_FlagExpiresAt`, campo nuevo) + RCon |
 
 **Corrección (2026-12-10):** `groups.json` no guarda la vida de la bandera (los campos del grupo están en

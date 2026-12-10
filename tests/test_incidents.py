@@ -778,7 +778,7 @@ def test_get_incidents_lists_rules_and_ingest_state(tmp_path: Path, profile_copy
     assert body["ingest"]["skipped"] == 0
     assert body["ingest"]["last_event"] == "2026-12-10T10:10:00+00:00"
     assert [item["rule"] for item in body["rules"]][0] == "mod_read_only"
-    assert len(body["rules"]) == 4
+    assert len(body["rules"]) == 5
     assert body["count"] == 3
     assert {item["rule"] for item in body["incidents"]} == {
         "mod_read_only",
@@ -952,3 +952,59 @@ def test_background_poller_ingests_events(tmp_path: Path, profile_copy: Path):
             write_events(profile_copy, [_event(type="save_failed", detail="fallo en caliente")])
             assert _wait(lambda: len(_incidents(cfg, "save_failed")) == 1), "no ingirió"
             assert audit.event_stats(cfg.db_path)["count"] == 1
+
+
+# -- soltados frente a colocaciones (prueba de DayZ del 2026-12-10) ------------
+
+
+@pytest.mark.parametrize("kind", ["build", "deploy", "otro"])
+def test_placements_count_against_build_threshold_not_drop(
+    tmp_path: Path, profile_copy: Path, kind: str
+):
+    write_groups(profile_copy)
+    write_events(profile_copy, [_event(type="build_blocked", count=20, kind=kind)])
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    make_engine(cfg).evaluate(NOW)
+    assert len(_incidents(cfg, "build_blocked_daily")) == 1
+    assert _incidents(cfg, "drop_blocked_daily") == []
+
+
+@pytest.mark.parametrize("count, expected", [(59, 0), (60, 1)], ids=["debajo", "umbral"])
+def test_drops_have_their_own_threshold(
+    tmp_path: Path, profile_copy: Path, count: int, expected: int
+):
+    write_groups(profile_copy)
+    write_events(profile_copy, [_event(type="build_blocked", count=count, kind="drop")])
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    make_engine(cfg).evaluate(NOW)
+    assert _incidents(cfg, "build_blocked_daily") == []  # 20+ soltados no son colocaciones
+    found = _incidents(cfg, "drop_blocked_daily")
+    assert len(found) == expected
+    if expected:
+        assert found[0]["evidence"]["total"] == count
+        assert found[0]["evidence"]["threshold"] == 60
+        assert found[0]["severity"] == "warning"
+
+
+def test_drop_and_build_totals_do_not_mix(tmp_path: Path, profile_copy: Path):
+    write_groups(profile_copy)
+    write_events(
+        profile_copy,
+        [
+            _event(type="build_blocked", count=15, kind="drop"),
+            _event(type="build_blocked", count=15, kind="deploy"),
+        ],
+    )
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    make_engine(cfg).evaluate(NOW)
+    assert _incidents(cfg, "build_blocked_daily") == []
+    assert _incidents(cfg, "drop_blocked_daily") == []
+
+
+def test_drop_threshold_is_configurable(tmp_path: Path, profile_copy: Path):
+    write_groups(profile_copy)
+    write_events(profile_copy, [_event(type="build_blocked", count=5, kind="drop")])
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    cfg.incidents.drop_blocked_per_day = 5
+    make_engine(cfg).evaluate(NOW)
+    assert len(_incidents(cfg, "drop_blocked_daily")) == 1

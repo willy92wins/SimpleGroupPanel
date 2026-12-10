@@ -120,6 +120,8 @@ class IncidentsConfig:
     """Umbrales de las reglas de la bandeja de incidencias (SPEC-V2 §4)."""
 
     build_blocked_per_day: int = 20
+    # Soltar en sitio prohibido pasa jugando normal (el cliente no lo impide): umbral aparte.
+    drop_blocked_per_day: int = 60
     flag_expiry_hours: float = 24.0
     # Sondeo del motor de reglas (lifespan). Configurable para tests.
     interval_seconds: float = 30.0
@@ -301,6 +303,10 @@ class Config:
         if self.map.image is not None and not Path(self.map.image).is_file():
             problems.append(f"map.image no existe o no es un fichero: {self.map.image}")
 
+        if self.incidents.drop_blocked_per_day < 1:
+            problems.append(
+                f"incidents.drop_blocked_per_day debe ser >= 1: {self.incidents.drop_blocked_per_day}"
+            )
         if self.incidents.build_blocked_per_day < 1:
             problems.append(
                 f"incidents.build_blocked_per_day debe ser >= 1: {self.incidents.build_blocked_per_day}"
@@ -522,6 +528,9 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     cfg.incidents = IncidentsConfig(
         build_blocked_per_day=_as_int(
             incidents.get("build_blocked_per_day"), "incidents.build_blocked_per_day", 20
+        ),
+        drop_blocked_per_day=_as_int(
+            incidents.get("drop_blocked_per_day"), "incidents.drop_blocked_per_day", 60
         ),
         flag_expiry_hours=_as_float(
             incidents.get("flag_expiry_hours"), "incidents.flag_expiry_hours", 24.0
