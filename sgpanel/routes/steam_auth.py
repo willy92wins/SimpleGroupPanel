@@ -71,6 +71,27 @@ ERROR_PAGE = (
 )
 
 
+#: Cupo de verificaciones lleno (503): el `state` sigue valiendo, así que la página se
+#: recarga sola a los 2 s (misma URL, sin repetirla en el HTML) y ofrece reintentar a mano.
+BUSY_PAGE = (
+    "<!doctype html>\n"
+    '<html lang="es"><head><meta charset="utf-8">'
+    '<meta http-equiv="refresh" content="2">'
+    "<title>Acceso ocupado</title></head>\n"
+    "<body><p>Hay muchos accesos a la vez. Se reintentará en unos segundos; "
+    'si no ocurre, recarga la página o <a href="/login">vuelve a empezar</a>.</p></body></html>\n'
+)
+
+#: Steam no respondió a tiempo: es un fallo de red, no de la cuenta; se dice sin más detalle.
+TIMEOUT_PAGE = (
+    "<!doctype html>\n"
+    '<html lang="es"><head><meta charset="utf-8">'
+    "<title>Steam no respondió</title></head>\n"
+    "<body><p>Steam tardó demasiado en confirmar el acceso. "
+    '<a href="/login">Volver a intentarlo</a>.</p></body></html>\n'
+)
+
+
 # -- inyecciones (tests) ----------------------------------------------------
 
 
@@ -232,8 +253,9 @@ def _client_ip(request: Request, cfg) -> str:
 # -- respuestas -------------------------------------------------------------
 
 
-def _error_response() -> HTMLResponse:
-    response = HTMLResponse(ERROR_PAGE, status_code=403)
+def _error_response(reason: str = "") -> HTMLResponse:
+    # Solo el plazo agotado tiene texto propio: los demás motivos no se cuentan al navegador.
+    response = HTMLResponse(TIMEOUT_PAGE if reason == "timeout" else ERROR_PAGE, status_code=403)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -245,7 +267,7 @@ def _busy_response() -> HTMLResponse:
     `state` sigue valiendo. La ruta no borra la cookie de estado para que recargar
     reintente el mismo login en vez de empezar otro.
     """
-    response = HTMLResponse(ERROR_PAGE, status_code=503)
+    response = HTMLResponse(BUSY_PAGE, status_code=503)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Retry-After"] = "1"
     return response
@@ -384,7 +406,7 @@ async def steam_return(request: Request) -> Response:
             _log_failure(request, "busy", result="denied")
             return _busy_response()
         _log_failure(request, exc.reason)
-        return _drop_state_cookie(_error_response())
+        return _drop_state_cookie(_error_response(exc.reason))
 
     user = users.get(db, steam64)
     if user is not None and user["disabled"]:

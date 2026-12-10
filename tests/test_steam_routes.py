@@ -553,6 +553,8 @@ def test_full_verification_limit_returns_503_and_is_audited(tmp_path: Path) -> N
         assert post.started.wait(5.0), "la primera verificación no llegó a Steam"
         blocked = request_return(second, idle_params(nonce=f"{NONCE_TIME}BBBB"))
         assert blocked.status_code == 503, blocked.text
+        assert 'http-equiv="refresh" content="2"' in blocked.text  # reintenta solo, misma URL
+        assert "openid." not in blocked.text  # la aserción no se repite en el HTML
         assert "sgp_session" not in second.cookies
         # Sol R2 P2: el 503 por cupo lleno ocurre ANTES de llamar a Steam; conservar
         # el `state` permite recargar y reintentar sin empezar otro login.
@@ -592,6 +594,7 @@ def test_verification_has_a_total_deadline(tmp_path: Path) -> None:
         post.release.set()
 
     assert response.status_code == 403
+    assert "Steam tardó demasiado" in response.text
     assert "sgp_session" not in client.cookies
     assert session_rows(cfg) == []
     failed = [row for row in actions(cfg) if row["action"] == "login_failed"]
