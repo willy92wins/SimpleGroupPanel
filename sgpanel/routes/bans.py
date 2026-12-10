@@ -1,4 +1,7 @@
-"""Bans y desbans por RCon (V1.6, SPEC)."""
+"""Bans y desbans por RCon (V1.6, SPEC).
+
+Política por ruta (SPEC-V3 §7): `players.ban` en las tres.
+"""
 
 from __future__ import annotations
 
@@ -7,20 +10,21 @@ from fastapi.responses import JSONResponse
 
 from .. import actions
 from ..deps import (
+    Principal,
     action_failed,
-    actor,
     form_or_json,
     get_config,
     require_csrf,
-    require_session,
+    require_perm,
 )
 from ..sources import groups as groups_source
+from .orders import actor_text
 
-router = APIRouter(dependencies=[Depends(require_session)])
+router = APIRouter()
 
 
 @router.get("/api/bans")
-async def api_bans(request: Request):
+async def api_bans(request: Request, principal: Principal = Depends(require_perm("players.ban"))):
     cfg = get_config(request)
     gstate = groups_source.read_groups(cfg.dayz.profile_dir)
     try:
@@ -31,15 +35,18 @@ async def api_bans(request: Request):
 
 
 @router.post("/api/players/{steam64}/ban")
-async def api_ban(steam64: str, request: Request):
+async def api_ban(
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("players.ban")),
+):
     cfg = get_config(request)
-    session = await require_session(request)
     require_csrf(request)
     body = await form_or_json(request)
     gstate = groups_source.read_groups(cfg.dayz.profile_dir)
     try:
         result = actions.ban_player(
-            cfg, gstate, steam64, body.get("minutes"), body.get("reason"), actor(request, session)
+            cfg, gstate, steam64, body.get("minutes"), body.get("reason"), actor_text(principal)
         )
     except actions.ActionError as exc:
         return action_failed(exc)
@@ -47,12 +54,15 @@ async def api_ban(steam64: str, request: Request):
 
 
 @router.post("/api/bans/guid/{guid}/remove")
-async def api_unban(guid: str, request: Request):
+async def api_unban(
+    guid: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("players.ban")),
+):
     cfg = get_config(request)
-    session = await require_session(request)
     require_csrf(request)
     try:
-        result = actions.unban_guid(cfg, guid, actor(request, session))
+        result = actions.unban_guid(cfg, guid, actor_text(principal))
     except actions.ActionError as exc:
         return action_failed(exc)
     return JSONResponse({"ok": True, **result})

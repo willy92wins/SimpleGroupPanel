@@ -1,19 +1,23 @@
-"""Mapa global: datos y PNG (V1.6, SPEC §2)."""
+"""Mapa global: datos y PNG (V1.6, SPEC §2).
+
+Política por ruta (SPEC-V3 §7): `map.view` en las dos. El mapa propio de la ficha
+no pasa por aquí (§8).
+"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from ..deps import get_config, get_panel, require_session
+from ..deps import Principal, get_config, get_panel, require_perm
 from ..sources import groups as groups_source
 from ..sources import mapdata
 
-router = APIRouter(dependencies=[Depends(require_session)])
+router = APIRouter()
 
 
 @router.get("/api/map")
-async def api_map(request: Request):
+async def api_map(request: Request, principal: Principal = Depends(require_perm("map.view"))):
     cfg = get_config(request)
     panel = get_panel(request)
     gstate = groups_source.read_groups(cfg.dayz.profile_dir)
@@ -24,7 +28,7 @@ async def api_map(request: Request):
 
 
 @router.get("/api/map/image")
-async def api_map_image(request: Request):
+async def api_map_image(request: Request, principal: Principal = Depends(require_perm("map.view"))):
     cfg = get_config(request)
     target = mapdata.image_target(cfg)
     if target is None:
