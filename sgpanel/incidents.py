@@ -181,7 +181,8 @@ def incident_json(row: dict[str, Any]) -> dict[str, Any]:
 #: Reglas cuya evidencia (IP, sesiones, acciones) es material de auditoría: solo
 #: viaja en la respuesta con `audit.view` (§7 y §10). Espeja
 #: `RULE_PANEL_WHILE_PLAYING`, declarada más abajo con la regla.
-EVIDENCE_RULES: tuple[str, ...] = ("panel_while_playing",)
+# Las dos reglas del solape llevan sesiones, IP y Steam64 en su evidencia.
+EVIDENCE_RULES: tuple[str, ...] = ("panel_while_playing", "panel_while_playing_recent")
 
 #: Etiqueta de un operador humano cuando no hay nombre visible que dar.
 GENERIC_OPERATOR = "operador"

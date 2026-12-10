@@ -275,7 +275,7 @@ async def api_inventory_pending(
     steam = _inventory_steam(steam64)
     if steam is None:
         return order_error("Steam64 inválido", 400)
-    items = inventory.pending_orders(cfg, steam)
+    items = inventory.pending_orders(cfg, steam, with_details=principal.has("audit.view"))
     return JSONResponse({"ok": True, "pending": items, "count": len(items)})
 
 

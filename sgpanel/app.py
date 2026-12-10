@@ -111,6 +111,10 @@ async def _reject(send, scope, receive, status: int, detail: str) -> None:
     await response(scope, receive, send)
 
 
+# Hallazgo 14 de Sol: un cuerpo de pocos bytes enviado muy despacio no retiene la petición.
+BODY_READ_TIMEOUT_SECONDS = 30.0
+
+
 async def _read_body(receive, limit: int) -> tuple[bytes, bool]:
     """Lee el cuerpo por trozos y corta en cuanto pasa de `limit` (SPEC-V3 §11).
 
@@ -191,7 +195,13 @@ class NetGate:
             await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
             return
 
-        body, too_big = await _read_body(receive, netguard.MAX_BODY_BYTES)
+        try:
+            body, too_big = await asyncio.wait_for(
+                _read_body(receive, netguard.MAX_BODY_BYTES), BODY_READ_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            await _reject(send, scope, receive, 408, "el cuerpo de la petición tardó demasiado")
+            return
         if too_big:
             await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
             return
