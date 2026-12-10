@@ -611,6 +611,7 @@ def test_engine_runs_the_conflict_rule_only_when_a_provider_is_given(tmp_path: P
         "mod_read_only",
         "save_failed",
         "build_blocked_daily",
+        "drop_blocked_daily",
         "flag_expiring",
     ]
 
@@ -628,7 +629,7 @@ def test_engine_runs_the_conflict_rule_only_when_a_provider_is_given(tmp_path: P
     assert rules["panel_while_playing"]["severity"] == "critical"
     assert rules["panel_while_playing"]["available"] is True
     assert rules["panel_while_playing_recent"]["available"] is False
-    assert len(engine.rules()) == 6
+    assert len(engine.rules()) == 7
 
 
 def test_engine_counts_the_close_of_the_episode(tmp_path: Path):
