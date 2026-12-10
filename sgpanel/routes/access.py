@@ -38,6 +38,7 @@ from ..deps import (
     auth_mode,
     form_or_json,
     get_config,
+    now as request_now,
     require_csrf,
     require_owner,
     require_perm,
@@ -49,6 +50,7 @@ STEAM_ONLY = "solo en modo steam"
 
 # Motivos de la regla de §4 re-evaluada dentro de la transacción (hallazgo 4).
 REASON_ACTOR_SESSION_CLOSED = "la sesión del concedente ya no está abierta"
+REASON_ACTOR_SESSION_EXPIRED = "la sesión del concedente ha vencido"
 REASON_ACTOR_DISABLED = "el concedente está deshabilitado"
 REASON_ACTOR_UNKNOWN = "el concedente no tiene ficha de usuario"
 
@@ -87,17 +89,27 @@ def in_tx_rule(
 
     Sin fila en ``user_sessions`` para ``session_id`` (un principal inyectado,
     como el de los tests) no se inventa un cierre: la sesión real siempre tiene
-    fila y, si existe y está cerrada, la operación no pasa.
+    fila y, si existe y está cerrada o vencida, la operación no pasa. El
+    vencimiento se mide con el reloj actual y el mismo cálculo de
+    ``sessions.validate`` (hallazgo 4 de la ronda 2 de Sol: el barrido puede no
+    haber escrito ``ended_at`` todavía).
     """
     owners = owner_ids(request)
+    auth = get_config(request).auth
+    idle_s = float(auth.idle_minutes) * 60.0
+    absolute_s = float(auth.absolute_hours) * 3600.0
 
     def authorize(conn: sqlite3.Connection, perm: str) -> tuple[bool, str]:
         row = conn.execute(
-            "SELECT steam64, ended_at FROM user_sessions WHERE session_id = ?",
+            "SELECT steam64, ended_at, created_at, last_activity "
+            "FROM user_sessions WHERE session_id = ?",
             (principal.session_id,),
         ).fetchone()
-        if row is not None and row[1] is not None:
-            return False, REASON_ACTOR_SESSION_CLOSED
+        if row is not None:
+            if row[1] is not None:
+                return False, REASON_ACTOR_SESSION_CLOSED
+            if sessions.expiry(row[3], row[2], request_now(request), idle_s, absolute_s):
+                return False, REASON_ACTOR_SESSION_EXPIRED
         emergency = principal.kind == "emergency"  # §12: dueño sin Steam64 ni ficha
         acting = str(row[0]) if row is not None else principal.steam64
         is_owner = emergency or acting in owners

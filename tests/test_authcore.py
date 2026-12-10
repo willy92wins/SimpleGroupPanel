@@ -420,6 +420,47 @@ def test_emergency_session_dies_when_the_channel_is_switched_off(tmp_path: Path)
         assert client.get("/api/state").status_code == 401
 
 
+def test_restart_with_the_channel_off_revokes_unused_emergency_sessions(tmp_path: Path):
+    """Sol (ronda 2): una cookie de emergencia sin usar durante el apagado no revive al reactivar.
+
+    El cierre al presentar la cookie solo actúa si alguien la usa con el canal
+    apagado. Si nadie la usa y el canal vuelve a encenderse antes de que venza,
+    la sesión seguía abierta. El arranque con `emergency_link = false` la revoca.
+    """
+    cfg = steam_config(tmp_path)  # emergency_link = True
+    app = build_app(cfg)  # crea las tablas (auditoría incluida), como el arranque real
+    users.init(cfg.db_path)
+    token, sid = open_steam_session(cfg.db_path, "", kind="emergency")
+
+    # El canal se apaga y nadie usa la cookie durante ese periodo.
+    cfg.auth.emergency_link = False
+    assert deps.revoke_emergency_sessions(cfg, NOW) == 1
+    row = session_row(cfg.db_path, sid)
+    assert row["ended_at"] is not None and row["end_reason"] == "revoked"
+    assert float(row["ended_at"]) == pytest.approx(NOW)
+    events = [r for r in audit_rows(cfg.db_path, "session_end") if r["target"] == f"session:{sid}"]
+    assert len(events) == 1 and events[0]["detail"] == "revoked"
+
+    # El canal se reactiva antes de que la sesión hubiera vencido: la cookie ya no vale.
+    cfg.auth.emergency_link = True
+    app = build_app(cfg)
+    with steam_client(cfg, app=app) as (_app, client):
+        use_cookie(client, token)
+        assert client.get("/api/state").status_code == 401
+    assert principal_of(app, token) is None
+
+
+def test_startup_emergency_sweep_is_a_noop_while_the_channel_is_on(tmp_path: Path):
+    """Con el canal encendido, el arranque no toca las sesiones de emergencia."""
+    cfg = steam_config(tmp_path)
+    app = build_app(cfg)
+    users.init(cfg.db_path)
+    token, _sid = open_steam_session(cfg.db_path, "", kind="emergency")
+
+    assert deps.revoke_emergency_sessions(cfg, NOW) == 0
+    assert principal_of(app, token) is not None
+
+
 # -- 3. permisos efectivos (deps._steam_principal) -------------------------
 
 

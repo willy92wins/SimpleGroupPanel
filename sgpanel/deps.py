@@ -73,6 +73,21 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "desconocida"
 
 
+def revoke_emergency_sessions(cfg: Config, now_at: float) -> int:
+    """Arranque con ``auth.emergency_link = false``: revoca las sesiones de emergencia vivas.
+
+    Hallazgo 11 de la ronda 2 de Sol: el cierre al presentar la cookie solo actúa
+    si alguien la usa con el canal apagado. Una sesión de emergencia que nadie
+    usa durante el apagado seguía abierta y volvía a valer si el canal se
+    reactivaba antes de su vencimiento. Se llama **antes de servir peticiones**,
+    desde el ``lifespan`` de ``sgpanel/app.py`` (ver ``ENTREGA.md``); con el
+    canal encendido no hace nada. Devuelve cuántas sesiones cerró.
+    """
+    if getattr(cfg.auth, "emergency_link", False):
+        return 0
+    return len(sessions.revoke_emergency_sessions(cfg.db_path, now_at, audit.writer))
+
+
 async def require_session(request: Request) -> Any:
     """Sesión válida. En modo `steam` es el `Principal` de `_steam_principal` (§5).
 

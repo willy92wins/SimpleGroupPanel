@@ -131,6 +131,18 @@ def _expiry(
     return None
 
 
+def expiry(
+    last_activity: float, created_at: float, now: float, idle_s: float, absolute_s: float
+) -> tuple[str, float] | None:
+    """Vencimiento de una sesión con ese reloj (§5), para revalidar con la transacción abierta.
+
+    Es el mismo cálculo que usa ``validate``/``sweep``: ``(motivo, hora)`` si a
+    ``now`` ya venció, ``None`` si sigue viva. ``routes/access.py`` lo llama
+    dentro de su ``BEGIN IMMEDIATE`` (hallazgo 4 de la ronda 2 de Sol).
+    """
+    return _expiry(last_activity, created_at, now, idle_s, absolute_s)
+
+
 def _finish_row(
     conn: sqlite3.Connection,
     session_id: str,
@@ -397,6 +409,38 @@ def sweep(
             reason, expiry = expired
             if _finish_row(conn, row["session_id"], reason, expiry, _system_actor(row), write):
                 closed.append((row["session_id"], reason, expiry))
+        conn.execute("COMMIT")
+        return closed
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+def revoke_emergency_sessions(db: Path, now: float, write: AuditWriter) -> list[str]:
+    """Cierra en bloque las sesiones ``kind = 'emergency'`` abiertas con motivo ``revoked``.
+
+    Se llama al arrancar con ``auth.emergency_link = false`` (hallazgo 11 de la
+    ronda 2 de Sol): la comprobación perezosa solo cierra la sesión si alguien
+    presenta la cookie durante el apagado; una que nadie usa volvía a valer si
+    el canal se reactivaba antes de su vencimiento. Idempotente: solo cierra
+    (y audita) las que seguían abiertas y devuelve sus ``session_id``.
+    """
+    stamp = float(now)
+    init(db)
+    conn = _connect(db)
+    closed: list[str] = []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT session_id, steam64, ip FROM user_sessions "
+            "WHERE kind = 'emergency' AND ended_at IS NULL ORDER BY created_at, session_id"
+        ).fetchall()
+        for row in rows:
+            if _finish_row(conn, row["session_id"], "revoked", stamp, _system_actor(row), write):
+                closed.append(row["session_id"])
         conn.execute("COMMIT")
         return closed
     except BaseException:

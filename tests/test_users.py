@@ -303,12 +303,36 @@ def test_conceder_sin_ser_dueno_no_levanta_el_veto(db: Path) -> None:
     assert users.has_veto(db, STEAM64, "audit.view") is True
 
 
-def test_revocar_lo_que_no_habia_no_deja_veto(db: Path) -> None:
-    write, _ = memory_writer()
+def test_revocar_sin_ser_dueno_lo_que_no_habia_no_deja_veto(db: Path) -> None:
+    """Un delegado que revoca algo ya ausente no inventa veto (solo el dueño veta)."""
+    write, entries = memory_writer()
+    delegate = Actor(steam64=OTHER64, session_id="fedcba9876543210", ip="192.0.2.20")
 
-    assert users.revoke(db, STEAM64, "map.view", OWNER, T0, write, by_owner=True) is False
+    assert users.revoke(db, STEAM64, "map.view", delegate, T0, write) is False
 
     assert users.has_veto(db, STEAM64, "map.view") is False
+    assert entries == []
+
+
+def test_hallazgo_3_revocar_como_dueno_lo_que_ya_no_existe_deja_veto_y_audita(db: Path) -> None:
+    """Sol 3: B retira antes la concesión; la revocación explícita del dueño sigue vetando.
+
+    El dueño conserva la intención de revocar aunque la fila de ``grants`` ya no
+    esté: el veto se registra igual y la revocación queda auditada.
+    """
+    write, entries = memory_writer()
+    delegate = Actor(steam64=OTHER64, session_id="fedcba9876543210", ip="192.0.2.20")
+    users.grant(db, STEAM64, "audit.view", OWNER, T0, write)
+    assert users.revoke(db, STEAM64, "audit.view", delegate, T0 + 1, write) is True
+    assert users.has_veto(db, STEAM64, "audit.view") is False
+    entries.clear()
+
+    assert users.revoke(db, STEAM64, "audit.view", OWNER, T0 + 2, write, by_owner=True) is False
+
+    assert users.has_veto(db, STEAM64, "audit.view") is True
+    assert [(entry.action, entry.target, entry.detail) for entry in entries] == [
+        ("revoke", STEAM64, "perm=audit.view absent=1")
+    ]
 
 
 def test_el_veto_no_sobrevive_a_un_rollback(db: Path) -> None:

@@ -91,7 +91,7 @@ class Env:
 
 
 def env_for(
-    tmp_path, who: Principal | None, *, mode: str = "steam", owners=(OWNER,), seed=True
+    tmp_path, who: Principal | None, *, mode: str = "steam", owners=(OWNER,), seed=True, clock=None
 ) -> Env:
     """App con el principal fijo del middleware (sin middleware si `who` es None)."""
     cfg = make_config(tmp_path)
@@ -102,7 +102,7 @@ def env_for(
         sessions.init(cfg.db_path)  # la app real las crea al arrancar (carril integrador)
         for steam, name in SEED_USERS:
             users.record_login(cfg.db_path, steam, name, T0)
-    app = create_app(cfg, queued_poll_interval=None, incidents_interval=0)
+    app = create_app(cfg, queued_poll_interval=None, incidents_interval=0, clock=clock)
     holder: dict | None = None
     if who is not None:
         holder = {"principal": who}
@@ -353,11 +353,16 @@ def test_el_dueno_concede_y_revoca_y_lo_audita(tmp_path):
     assert users.grants_of(env.db, USER) == frozenset()
     assert audit_rows(env.db, "revoke")[0]["detail"] == "perm=map.view"
 
-    # Revocar lo que no está: recibo ok, pero ni efecto ni fila nueva.
+    # Revocar lo que no está: recibo ok y sin efecto, pero la revocación explícita
+    # del dueño deja veto y fila de auditoría igualmente (hallazgo 3 de la ronda 2).
     again = env.delete(f"/api/users/{USER}/grants/map.view")
     assert again.status_code == 200
     assert again.json() == {"ok": True, "revoked": False}
-    assert len(audit_rows(env.db, "revoke")) == 1
+    revokes = audit_rows(env.db, "revoke")
+    assert len(revokes) == 2
+    assert revokes[0]["detail"] == "perm=map.view absent=1"
+    assert [(row["perm"], row["by"]) for row in vetoes(env.db)] == [("map.view", OWNER)]
+    assert users.grants_of(env.db, USER) == frozenset()
 
 
 def test_revocar_sigue_la_misma_regla_que_conceder(tmp_path):
@@ -441,6 +446,50 @@ def test_hallazgo_3_un_delegado_al_revocar_no_deja_veto(tmp_path):
 
     assert users.grants_of(env.db, USER) == frozenset({"perms.grant"})
     assert vetoes(env.db) == []
+
+
+def test_hallazgo_3_el_veto_del_dueno_sobrevive_a_la_revocacion_previa_de_un_delegado(tmp_path):
+    """Secuencia de Sol 3: B retira el permiso a A; la revocación del dueño, ya sin fila, veta igual.
+
+    Antes, `revoke` encontraba cero filas y no dejaba veto, así que B podía
+    devolver el permiso a A. Ahora el dueño veta en cualquier caso y la
+    revocación ausente también queda auditada.
+    """
+    env = env_for(tmp_path, principal(OWNER, (), owner=True))
+    warm(env)
+    seed = Actor(OWNER, "s-owner", IP)
+    for steam in (MOD, USER):
+        users.grant(env.db, steam, "perms.grant", seed, T0, audit.writer)
+        users.grant(env.db, steam, "map.view", seed, T0, audit.writer)
+    b = principal(USER, ("perms.grant", "map.view"), session_id="s-b")
+
+    env.be(b)  # B retira antes el permiso a A
+    first = env.delete(f"/api/users/{MOD}/grants/map.view")
+    assert first.status_code == 200, first.text
+    assert first.json() == {"ok": True, "revoked": True}
+    assert vetoes(env.db) == []  # la revocación de B no veta
+
+    env.be(principal(OWNER, (), owner=True))  # el dueño revoca lo que ya no existe
+    second = env.delete(f"/api/users/{MOD}/grants/map.view")
+    assert second.status_code == 200, second.text
+    assert second.json() == {"ok": True, "revoked": False}
+    assert [(row["steam64"], row["perm"], row["by"]) for row in vetoes(env.db)] == [
+        (MOD, "map.view", OWNER)
+    ]
+    owner_revokes = [
+        row
+        for row in audit_rows(env.db, "revoke")
+        if row["target"] == MOD and row["steam64"] == OWNER
+    ]
+    assert [(row["detail"], row["result"]) for row in owner_revokes] == [
+        ("perm=map.view absent=1", "ok")
+    ]
+
+    env.be(b)  # B ya no puede devolvérselo
+    back = env.post(f"/api/users/{MOD}/grants", {"perm": "map.view"})
+    assert back.status_code == 403
+    assert "vet" in back.json()["detail"]
+    assert users.grants_of(env.db, MOD) == frozenset({"perms.grant"})
 
 
 # -- hallazgo 4 de Sol: la decisión se toma con la transacción abierta -------
@@ -546,8 +595,47 @@ def test_hallazgo_4_revocar_al_concedente_durante_la_lectura_cancela_la_revocaci
     assert users.grants_of(env.db, USER) == frozenset({"players.view"})
 
 
-# -- POST /api/users/{steam64}/disable --------------------------------------
+def test_hallazgo_4_una_sesion_vencida_entre_la_autorizacion_y_la_escritura_no_concede(tmp_path):
+    """Sol 4: el vencimiento absoluto llega antes de la escritura y el barrido no ha pasado.
 
+    La fila sigue abierta (`ended_at IS NULL`), así que la comprobación antigua
+    la aceptaba; ahora la transacción re-lee los plazos con el reloj actual y
+    niega la concesión sin escribir nada.
+    """
+    later = T0 + 13 * 3600  # `absolute_hours` = 12 en la configuración de test
+    env = env_for(
+        tmp_path, principal(MOD, (), session_id="s-mod"), clock=lambda: later
+    )
+    warm(env)
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
+    session_id = open_for(env, MOD, at=T0)  # abierta en el pasado: vencida a `later`
+    env.be(principal(MOD, ("perms.grant", "players.view"), session_id=session_id))
+    assert session_row(env.db, session_id) == {"ended_at": None, "end_reason": None}
+
+    response = env.post(f"/api/users/{USER}/grants", {"perm": "players.view"})
+
+    assert response.status_code == 403
+    assert "vencid" in response.json()["detail"]
+    assert users.grants_of(env.db, USER) == frozenset()
+    assert audit_rows(env.db, "grant") == []
+
+
+def test_hallazgo_4_la_transaccion_sigue_admitiendo_una_sesion_viva(tmp_path):
+    """Control: una sesión dentro de sus plazos no se bloquea (el arreglo no sobre-rechaza)."""
+    now = T0 + 3600.0
+    env = env_for(tmp_path, principal(MOD, (), session_id="s-mod"), clock=lambda: now)
+    warm(env)
+    _seed_delegate(env, MOD, "perms.grant", "players.view")
+    session_id = open_for(env, MOD, at=now - 60.0)
+    env.be(principal(MOD, ("perms.grant", "players.view"), session_id=session_id))
+
+    response = env.post(f"/api/users/{USER}/grants", {"perm": "players.view"})
+
+    assert response.status_code == 200, response.text
+    assert users.grants_of(env.db, USER) == frozenset({"players.view"})
+
+
+# -- POST /api/users/{steam64}/disable --------------------------------------
 
 def test_deshabilitar_cierra_sesiones_y_audita(tmp_path):
     env = env_for(tmp_path, principal(OWNER, (), owner=True))
