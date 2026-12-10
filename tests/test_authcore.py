@@ -26,7 +26,7 @@ from fastapi import APIRouter
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
-from sgpanel import audit, deps, netguard, routes as routes_mod, sessions, users
+from sgpanel import audit, deps, routes as routes_mod, sessions, users
 from sgpanel import __main__ as panel_main
 from sgpanel.app import create_app, unprotected_routes
 from sgpanel.auditmodel import Actor, null_writer
@@ -690,12 +690,16 @@ def _panel_toml(tmp_path: Path, *, port: int = 8443) -> Path:
     return path
 
 
-def test_serve_turns_off_the_access_log_and_caps_concurrency(tmp_path: Path, monkeypatch):
-    """Sol #2 y #14: Uvicorn no registra URIs y acota las peticiones simultáneas.
+def test_serve_turns_off_the_access_log_without_a_global_concurrency_cap(
+    tmp_path: Path, monkeypatch
+):
+    """Sol #2 y R2 P0: Uvicorn no registra URIs ni impone un cupo global.
 
     El log de acceso de Uvicorn escribe la URI completa, y la query de
     `/auth/steam/return` (`state`) o de `/auth/emergency` (`t`) es una credencial
     todavía utilizable si la petición no llega al handler (un 429 antes).
+    `limit_concurrency` hacía que una IP sin sesión dejara al panel en 503: el
+    tope de subidas es ahora por IP dentro de `NetGate`.
     """
     config_path = _panel_toml(tmp_path)
     seen: dict[str, object] = {}
@@ -709,8 +713,7 @@ def test_serve_turns_off_the_access_log_and_caps_concurrency(tmp_path: Path, mon
     assert panel_main._serve(["--config", str(config_path)]) == 0
 
     assert seen["access_log"] is False
-    assert seen["limit_concurrency"] == netguard.MAX_CONCURRENT_REQUESTS
-    assert 0 < netguard.MAX_CONCURRENT_REQUESTS < 10_000
+    assert "limit_concurrency" not in seen, "el cupo global de Uvicorn se retiró (Sol R2 P0)"
     # El resto del arranque no cambia.
     assert seen["host"] == "127.0.0.1" and seen["port"] == 8443
     assert seen["proxy_headers"] is False

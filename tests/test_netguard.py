@@ -202,25 +202,25 @@ def test_active_keys_survive_the_sweep():
     assert len(limiter) == 2  # "activa" sigue viva; "otra" sí se fue
 
 
-def test_key_count_is_capped_evicting_least_recently_used():
+def test_key_count_is_capped_without_handing_out_new_bursts():
     limiter = RateLimiter(per_minute=60, burst=1)
     limiter.max_keys = 10
     # Misma marca de tiempo: no hay purga por inactividad, solo el tope duro de claves.
     for index in range(100):
         limiter.allow(f"key-{index}", 0.0)
     assert len(limiter) == 10
-    assert limiter.allow("key-99", 0.0) is False  # su ficha sigue gastada
-    # Sol #13: la clave desalojada no se reabre con el cubo lleno; hereda el presupuesto
-    # del cubo que se desalojó al entrar ella (aquí, agotado).
+    assert limiter.allow("key-99", 0.0) is False  # nunca entró: presupuesto común vacío
+    # Sol #13: la clave desalojada no se reabre con el cubo lleno; sigue en la tabla
+    # con su ficha gastada (ya no se desaloja un cubo con recarga pendiente).
     assert limiter.allow("key-0", 0.0) is False
     assert len(limiter) == 10
 
 
-# -- RateLimiter: el desalojo no regala ráfagas (revisión de Sol, hallazgo 13) ----
+# -- RateLimiter: el desalojo no regala ráfagas (revisión de Sol, R1 #13 y R2 P2) ----
 
 
 def test_eviction_does_not_hand_a_full_bucket_to_a_new_key():
-    """Con la tabla saturada, una clave nueva no estrena ráfaga: hereda la desalojada."""
+    """Con la tabla saturada, una clave nueva no estrena ráfaga."""
     limiter = RateLimiter(per_minute=60, burst=5)  # 1 ficha/s, capacidad 5
     limiter.max_keys = 3
     for ip in ("198.51.100.1", "198.51.100.2", "198.51.100.3"):
@@ -228,19 +228,70 @@ def test_eviction_does_not_hand_a_full_bucket_to_a_new_key():
             assert limiter.allow(ip, 0.0) is True
         assert limiter.allow(ip, 0.0) is False  # cubo agotado
 
-    # La cuarta IP real entra con el presupuesto de la clave desalojada (cero), no con 5.
+    # La cuarta IP no hereda fichas: con todos los cubos pendientes de recarga,
+    # las claves nuevas comparten un presupuesto conservador que arranca vacío.
     assert sum(limiter.allow("198.51.100.99", 0.0) for _ in range(5)) == 0
-    # Y la desalojada, si vuelve antes de su recarga, tampoco recupera la ráfaga.
+    # Y la agotada, que sigue en la tabla, tampoco recupera nada antes de su recarga.
     assert sum(limiter.allow("198.51.100.1", 0.0) for _ in range(5)) == 0
     # La recarga sigue valiendo: 5 s después hay 5 fichas, ni una más.
     assert sum(limiter.allow("198.51.100.1", 5.0) for _ in range(6)) == 5
 
 
-def test_eviction_keeps_what_the_evicted_bucket_had_left():
-    """El presupuesto heredado es el real del cubo desalojado, no siempre cero."""
+def test_a_full_table_keeps_buckets_with_pending_refill():
+    """P2 de Sol R2: no se desaloja un cubo que aún puede recargarse."""
     limiter = RateLimiter(per_minute=60, burst=3)  # 1 ficha/s
     limiter.max_keys = 2
     assert limiter.allow("a", 0.0) is True  # a: 2 fichas
-    assert limiter.allow("b", 0.0) is True  # b: 2 fichas; a es la más antigua
-    # "c" desaloja a "a", que conserva 2 fichas: entra con esas 2, no con la ráfaga de 3.
-    assert sum(limiter.allow("c", 0.0) for _ in range(4)) == 2
+    assert limiter.allow("b", 0.0) is True  # b: 2 fichas
+    assert limiter.allow("a", 0.0) is True  # a: 1 ficha
+    # "c" no cabe y no hay ningún cubo lleno que ceder: no se desaloja a nadie.
+    assert limiter.allow("c", 0.0) is False
+    assert len(limiter) == 2
+    # El saldo de "a" sigue siendo suyo, no de la clave que no entró.
+    assert limiter.allow("a", 0.0) is True
+    assert limiter.allow("a", 0.0) is False
+
+
+def test_a_fully_refilled_bucket_can_still_be_evicted():
+    """Un cubo ya recargado no guarda información: su hueco sí se puede ceder."""
+    limiter = RateLimiter(per_minute=60, burst=2)  # 1 ficha/s; recarga completa = 2 s
+    limiter.max_keys = 1
+    assert limiter.allow("a", 0.0) is True  # a: 1 ficha
+    # A los 1 s "a" ya está lleno (2 fichas): cederlo no regala nada.
+    assert limiter.allow("b", 1.0) is True
+    assert limiter.allow("b", 1.0) is True
+    assert limiter.allow("b", 1.0) is False
+    assert len(limiter) == 1
+
+
+def test_exhausted_ip_cannot_recover_by_rotating_other_keys():
+    """P2 de Sol R2: la IP agotada no recupera fichas por el desalojo de otra clave.
+
+    Reloj fijo y tabla de dos claves, el escenario de Sol: A se agota, B entra con
+    una ficha y una tercera clave rota la tabla. Con el desalojo de la ronda 1,
+    A era la clave expulsada y al volver heredaba la ficha que le quedaba a B.
+    """
+    limiter = RateLimiter(per_minute=60, burst=2)  # 1 ficha/s
+    limiter.max_keys = 2
+    assert limiter.allow("A", 0.0) is True
+    assert limiter.allow("A", 0.0) is True
+    assert limiter.allow("A", 0.0) is False  # A agotada
+    assert limiter.allow("B", 0.0) is True  # B conserva 1 ficha
+    assert limiter.allow("C", 0.0) is False  # la tabla está llena de cubos con saldo
+    assert limiter.allow("A", 0.0) is False, "A no ha recargado: no debe volver a pasar"
+    assert len(limiter) == 2
+
+
+def test_new_keys_share_a_conservative_budget_when_the_table_is_full():
+    """Las claves nuevas comparten un único cubo conservador (1 ficha)."""
+    limiter = RateLimiter(per_minute=60, burst=5)  # 1 ficha/s
+    limiter.max_keys = 1
+    for _ in range(3):
+        assert limiter.allow("A", 0.0) is True  # A conserva 2 fichas (no está lleno)
+    assert limiter.allow("n1", 0.0) is False  # el presupuesto común arranca vacío
+    assert limiter.allow("n2", 0.0) is False
+    # La recarga es compartida: en un segundo hay una ficha para una sola de las dos.
+    assert limiter.allow("n1", 1.0) is True
+    assert limiter.allow("n2", 1.0) is False
+    # Y la clave que ya estaba conserva intacto su propio saldo.
+    assert sum(limiter.allow("A", 0.0) for _ in range(5)) == 2

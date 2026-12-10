@@ -19,10 +19,11 @@ from typing import Sequence
 #: §11: tamaño máximo del cuerpo de una petición. Lo aplica el middleware de `app.py` (integración).
 MAX_BODY_BYTES = 64 * 1024
 
-#: Peticiones simultáneas máximas que atiende el servidor (revisión de Sol, hallazgo 14).
-#: El límite de bytes no acota un cuerpo que llega gota a gota: `__main__.py` pasa este tope
-#: a Uvicorn (`limit_concurrency`), que responde 503 por encima sin llegar a los routers.
-MAX_CONCURRENT_REQUESTS = 64
+#: Revisión de Sol R2 (P0): subidas con el cuerpo pendiente por IP en `NetGate`.
+#: Sustituye al cupo global de Uvicorn (`limit_concurrency`, retirado): una IP sin
+#: cuenta solo puede retener este número de lecturas a la vez y la quinta recibe 429;
+#: el resto de peticiones del panel no compite por un cupo común.
+MAX_PENDING_BODIES_PER_IP = 4
 
 #: Número máximo de saltos que se aceptan en `X-Forwarded-For`; más = cabecera mal formada.
 #: (Basta para acotar también el tamaño: con 32 saltos la cabecera no pasa de ~1,5 KB.)
@@ -106,8 +107,10 @@ class RateLimiter:
     Memoria acotada: las claves cuyo cubo ya se ha rellenado del todo no guardan información (valen lo mismo que
     una clave nueva) y se purgan en barridos periódicos; además el número de claves vivas tiene un tope
     (``max_keys``, ``DEFAULT_MAX_KEYS``) con desalojo del menos usado reciente. El desalojo **no** regala una
-    ráfaga (revisión de Sol, hallazgo 13): la clave que entra hereda el presupuesto del cubo que desaloja
-    (recargado hasta ``now``), de modo que rotar claves no multiplica las fichas disponibles.
+    ráfaga (revisión de Sol, hallazgos 13 y R2 P2): solo se cede el hueco de un cubo ya recargado del todo (no
+    guarda nada); un cubo con saldo pendiente de recarga se conserva —una IP agotada no recupera fichas por
+    rotar claves— y las claves nuevas, con la tabla llena, comparten un presupuesto común conservador (una ficha,
+    recargada al ritmo normal). Rotar claves no multiplica las fichas disponibles.
 
     ``per_minute <= 0`` desactiva el límite (``allow`` siempre True); el valor se decide en la configuración, no
     aquí.
@@ -122,6 +125,9 @@ class RateLimiter:
         self._full_seconds = self._capacity / self._rate if self._rate > 0 else float("inf")
         self.max_keys = DEFAULT_MAX_KEYS
         self._buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()  # clave -> (fichas, ultima)
+        # Presupuesto común de las claves nuevas cuando la tabla está llena de cubos
+        # con recarga pendiente: (fichas, ultima). Arranca vacío, capacidad 1.
+        self._shared: tuple[float, float] | None = None
         self._next_sweep = float("-inf")
 
     def __len__(self) -> int:
@@ -138,22 +144,20 @@ class RateLimiter:
         bucket = self._buckets.get(key)
         if bucket is None:
             room = max(1, int(self.max_keys))
-            # Revisión de Sol, hallazgo 13: la tabla está acotada por `max_keys`, así que un
-            # cliente que rote claves puede empujar fuera a una clave que está gastando su
-            # ráfaga. Si la clave desalojada volviera (o si la clave nueva es del mismo
-            # atacante) y estrenara un cubo lleno, el desalojo regalaría una ráfaga por
-            # cada clave nueva. La clave que entra hereda el presupuesto del cubo que
-            # desaloja: como máximo lo que ese cubo tenía, nunca la capacidad entera.
-            tokens = self._capacity
-            while len(self._buckets) >= room:
-                _, (evicted_tokens, evicted_last) = self._buckets.popitem(last=False)
-                # El presupuesto heredado se recarga hasta `now` igual que si la clave
-                # hubiera seguido viva: el desalojo no pierde ni regala fichas.
-                refilled = evicted_tokens
-                if now > evicted_last:
-                    refilled = min(self._capacity, evicted_tokens + (now - evicted_last) * self._rate)
-                tokens = min(tokens, refilled)
-            last = now
+            # Revisión de Sol R2 (P2): la ronda 1 heredaba el presupuesto del cubo
+            # expulsado, y una IP agotada recuperaba fichas en cuanto otra clave la
+            # desalojaba. Ahora solo se cede el hueco de un cubo ya recargado del
+            # todo (equivalente a una clave nueva: no guarda nada); los cubos con
+            # recarga pendiente se conservan y las claves nuevas comparten un
+            # presupuesto común conservador. Rotar claves no multiplica fichas.
+            if len(self._buckets) < room:
+                tokens, last = self._capacity, now
+            else:
+                victim = self._fully_refilled_key(now)
+                if victim is None:
+                    return self._allow_shared(now)
+                del self._buckets[victim]
+                tokens, last = self._capacity, now
         else:
             tokens, last = bucket
             if now > last:  # reloj hacia atras: no se regalan fichas
@@ -165,6 +169,39 @@ class RateLimiter:
         if allowed:
             tokens -= 1.0
         self._buckets[key] = (tokens, last)
+        return allowed
+
+    def _fully_refilled_key(self, now: float) -> str | None:
+        """Primera clave cuyo cubo ya está lleno (recargado hasta ``now``), si la hay.
+
+        Un cubo lleno es indistinguible de una clave nueva: ceder su hueco no
+        regala ninguna ficha. Los que aún pueden recargar no se tocan.
+        """
+        for key, (tokens, last) in self._buckets.items():
+            refilled = tokens
+            if now > last:
+                refilled = min(self._capacity, tokens + (now - last) * self._rate)
+            if refilled >= self._capacity:
+                return key
+        return None
+
+    def _allow_shared(self, now: float) -> bool:
+        """Presupuesto común (1 ficha) de las claves nuevas con la tabla llena.
+
+        Conservador a propósito: arranca vacío en el primer uso y se recarga al
+        ritmo normal, compartido por todas las claves que no caben. Así una
+        inundación de claves nuevas no obtiene más de una ficha por unidad de
+        recarga, ni una clave desalojada recupera su ráfaga.
+        """
+        capacity = 1.0
+        tokens, last = self._shared if self._shared is not None else (0.0, now)
+        if now > last:
+            tokens = min(capacity, tokens + (now - last) * self._rate)
+            last = now
+        allowed = tokens >= 1.0
+        if allowed:
+            tokens -= 1.0
+        self._shared = (tokens, last)
         return allowed
 
     # -- purga -------------------------------------------------------------

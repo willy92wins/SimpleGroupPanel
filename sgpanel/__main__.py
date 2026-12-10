@@ -15,7 +15,7 @@ import getpass
 import sys
 import time
 
-from . import __version__, audit, emergency, netguard, tls
+from . import __version__, audit, emergency, tls
 from .auth import hash_password
 from .config import ConfigError, load_config
 
@@ -89,9 +89,11 @@ def _serve(argv: list[str]) -> int:
         # ya registra el acceso con esas dos rutas excluidas (`log_skip` en el Caddyfile).
         access_log=False,
         proxy_headers=False,  # la IP real la decide netguard con trusted_proxies, no uvicorn
-        # Revisión de Sol, hallazgo 14: tope de peticiones simultáneas, no solo de bytes
-        # (un cuerpo de 64 KB puede llegar gota a gota sin plazo propio en el panel).
-        limit_concurrency=netguard.MAX_CONCURRENT_REQUESTS,
+        # Revisión de Sol R2 (P0): sin `limit_concurrency`. El cupo global de Uvicorn
+        # contaba conexiones y tareas antes de `NetGate`, así que una IP sin cuenta podía
+        # dejar al panel respondiendo 503 a todos con subidas lentas. El tope de subidas
+        # pendientes es ahora por IP dentro de `NetGate` y los plazos de Caddy y del
+        # propio middleware acotan cada petición.
         **ssl_args,
     )
     return 0

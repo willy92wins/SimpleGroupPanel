@@ -554,6 +554,14 @@ def test_full_verification_limit_returns_503_and_is_audited(tmp_path: Path) -> N
         blocked = request_return(second, idle_params(nonce=f"{NONCE_TIME}BBBB"))
         assert blocked.status_code == 503, blocked.text
         assert "sgp_session" not in second.cookies
+        # Sol R2 P2: el 503 por cupo lleno ocurre ANTES de llamar a Steam; conservar
+        # el `state` permite recargar y reintentar sin empezar otro login.
+        deletions = [
+            header
+            for header in set_cookie_headers(blocked)
+            if header.startswith(steam_auth.OID_COOKIE + "=")
+        ]
+        assert deletions == [], f"el 503 no debe borrar sgp_oid: {deletions}"
         assert session_rows(cfg) == []
         failed = [row for row in actions(cfg) if row["action"] == "login_failed"]
         assert [row["detail"] for row in failed] == ["busy"]
@@ -588,3 +596,35 @@ def test_verification_has_a_total_deadline(tmp_path: Path) -> None:
     assert session_rows(cfg) == []
     failed = [row for row in actions(cfg) if row["action"] == "login_failed"]
     assert [row["detail"] for row in failed] == ["timeout"]
+
+
+def test_nonce_is_not_consumed_after_the_deadline(tmp_path: Path) -> None:
+    """Sol R2 P2: si el plazo vence, el hilo no puede gastar el nonce después.
+
+    El consumo se hace en el flujo principal, ya con la respuesta del hilo: si la
+    petición abandonó por plazo, el resultado que llega tarde no toca la BD.
+    """
+    cfg = steam_config(tmp_path)
+    post = BlockingPost(hold=0.2)
+    app = create_app(cfg)
+    app.state.now = lambda: NOW
+    app.state.steam_post = post
+    app.state.steam_verify_timeout = 0.05
+    consumed: list[tuple[str, str]] = []
+    app.state.consume_nonce = lambda endpoint, nonce: (
+        consumed.append((endpoint, nonce)) or True
+    )
+    client = TestClient(
+        app, base_url="https://testserver", client=(CLIENT_IP, 12345), follow_redirects=False
+    )
+
+    response = request_return(client, idle_params())
+    assert response.status_code == 403
+    # Deja que el hilo termine de verdad (suelta Steam y libera su cupo) antes de mirar.
+    post.release.set()
+    limiter = app.state.steam_verify_limiter
+    assert limiter.acquire(timeout=5.0), "el hilo tardío no soltó el cupo"
+    limiter.release()
+
+    assert consumed == [], "el nonce se consumió después de vencer el plazo"
+    assert session_rows(cfg) == []

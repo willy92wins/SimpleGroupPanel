@@ -76,3 +76,177 @@ def test_slow_body_is_cut_with_408(tmp_path: Path, monkeypatch):
     scope = {"type": "http", "method": "POST", "path": "/api/x", "headers": [], "client": ("127.0.0.1", 1)}
     asyncio.run(asyncio.wait_for(guard(scope, receive, send), 2))
     assert sent and sent[0]["status"] == 408
+
+
+# -- P0 de Sol R2: el cupo es por IP y por cuerpo pendiente, nunca global -----
+
+
+def test_pending_upload_cap_is_a_small_per_ip_number():
+    assert netguard.MAX_PENDING_BODIES_PER_IP == 4
+
+
+def _upload_scope(ip: str = "203.0.113.9") -> dict:
+    return {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/x",
+        "headers": [(b"content-length", b"2")],
+        "client": (ip, 1000),
+    }
+
+
+def _steam_config(tmp_path: Path):
+    """Configuración en modo `steam`: el cupo de subidas solo existe en esa exposición."""
+    cfg = make_config(tmp_path)
+    cfg.auth.mode = "steam"
+    return cfg
+
+
+def test_the_netgate_caps_pending_uploads_per_ip(tmp_path: Path):
+    """Sol R2 P0: 4 subidas lentas por IP; la quinta recibe 429 sin esperar cupo global."""
+    release = asyncio.Event()
+    started = asyncio.Event()
+    state = {"reads": 0, "inner": 0}
+    sent: list[dict] = []
+
+    async def receive():
+        state["reads"] += 1
+        if state["reads"] >= netguard.MAX_PENDING_BODIES_PER_IP:
+            started.set()
+        await release.wait()
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        state["inner"] += 1
+        await receive()
+
+    cfg = _steam_config(tmp_path)
+    limiter = netguard.RateLimiter(0)  # sin límite de peticiones: solo se prueba el de subidas
+    guard = app_module.NetGate(inner, cfg, lambda: 0.0, limiter, limiter)
+
+    async def scenario():
+        pending = [
+            asyncio.create_task(guard(_upload_scope(), receive, send))
+            for _ in range(netguard.MAX_PENDING_BODIES_PER_IP)
+        ]
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            try:
+                await asyncio.wait_for(guard(_upload_scope(), receive, send), 2)
+            except asyncio.TimeoutError:
+                raise AssertionError("la subida número 5 no se rechazó: no hay tope por IP")
+        finally:
+            release.set()
+            await asyncio.gather(*pending)
+
+    asyncio.run(scenario())
+
+    assert sent and sent[0].get("status") == 429, sent[:1]
+    assert state["inner"] == netguard.MAX_PENDING_BODIES_PER_IP, "las rechazadas no llegan al router"
+
+
+def test_pending_upload_cap_is_released_after_the_body_arrives(tmp_path: Path):
+    """El cupo por IP se libera al terminar la lectura: no bloquea peticiones posteriores."""
+    state = {"inner": 0}
+    messages = [
+        {"type": "http.request", "body": b"{}", "more_body": False},
+        {"type": "http.request", "body": b"{}", "more_body": False},
+        {"type": "http.request", "body": b"{}", "more_body": False},
+        {"type": "http.request", "body": b"{}", "more_body": False},
+        {"type": "http.request", "body": b"{}", "more_body": False},
+    ]
+    sent: list[dict] = []
+
+    async def receive():
+        return messages.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        state["inner"] += 1
+        await receive()
+
+    cfg = _steam_config(tmp_path)
+    limiter = netguard.RateLimiter(0)
+    guard = app_module.NetGate(inner, cfg, lambda: 0.0, limiter, limiter)
+
+    async def scenario():
+        for _ in range(netguard.MAX_PENDING_BODIES_PER_IP + 1):
+            await guard(_upload_scope(), receive, send)
+
+    asyncio.run(scenario())
+    assert state["inner"] == netguard.MAX_PENDING_BODIES_PER_IP + 1
+
+
+def test_pending_upload_cap_does_not_change_password_mode(tmp_path: Path):
+    """Compatibilidad V2: en modo `password` no hay cupo de subidas (comportamiento intacto)."""
+    release = asyncio.Event()
+    started = asyncio.Event()
+    state = {"reads": 0, "inner": 0}
+    sent: list[dict] = []
+
+    async def receive():
+        state["reads"] += 1
+        if state["reads"] >= 5:
+            started.set()
+        await release.wait()
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        state["inner"] += 1
+        await receive()
+
+    cfg = make_config(tmp_path)  # modo password/pending
+    limiter = netguard.RateLimiter(0)
+    guard = app_module.NetGate(inner, cfg, lambda: 0.0, limiter, limiter)
+
+    async def scenario():
+        pending = [asyncio.create_task(guard(_upload_scope(), receive, send)) for _ in range(5)]
+        await asyncio.wait_for(started.wait(), 2)
+        assert sent == [], "el modo password no debe recibir 429 por subidas"
+        release.set()
+        await asyncio.gather(*pending)
+
+    asyncio.run(scenario())
+    assert state["inner"] == 5
+
+
+# -- P2 de Sol R2: cuerpo desconectado ---------------------------------------
+
+
+def test_disconnect_with_a_partial_body_never_reaches_the_router(tmp_path: Path):
+    """Sol R2 P2: un cuerpo incompleto no puede llegar al router como si estuviera entero."""
+    events = iter(
+        [
+            {"type": "http.request", "body": b'{"a":', "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+    )
+    delivered: list[object] = []
+    sent: list[dict] = []
+
+    async def receive():
+        return next(events)
+
+    async def send(message):
+        sent.append(message)
+
+    async def inner(scope, receive, send):
+        delivered.append(await receive())
+        raise AssertionError("el router no debe recibir un cuerpo desconectado")
+
+    cfg = make_config(tmp_path)
+    limiter = netguard.RateLimiter(0)
+    guard = app_module.NetGate(inner, cfg, lambda: 0.0, limiter, limiter)
+    asyncio.run(
+        asyncio.wait_for(guard(_upload_scope(), receive, send), 2)
+    )
+    assert delivered == []
+    assert sent == []

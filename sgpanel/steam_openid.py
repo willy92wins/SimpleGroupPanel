@@ -42,6 +42,9 @@ SIGNED_REQUIRED = (
 CLAIMED_ID_RE = re.compile(r"https?://steamcommunity\.com/openid/id/(7656119[0-9]{10})")
 NONCE_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
 
+#: Nombre de campo válido en la respuesta directa de OpenID 2.0 (clave:valor).
+FIELD_NAME_RE = re.compile(r"[A-Za-z0-9_.\-]+")
+
 NONCE_WINDOW_S = 300.0
 NONCE_RETENTION_S = 86400.0
 
@@ -176,17 +179,25 @@ def _is_valid_true(body: str) -> bool:
 
     Debe traer la línea `ns:http://specs.openid.net/auth/2.0` y **exactamente
     una** línea `is_valid:true`; cualquier otro valor de `is_valid`, una línea
-    repetida o una línea que no sea `clave:valor` invalidan la respuesta entera.
+    repetida, una clave vacía o inválida, una línea vacía intermedia o un
+    separador distinto de un salto de línea invalidan la respuesta entera.
+    Revisión de Sol R2 (P3): `splitlines()` aceptaba otros separadores (retorno
+    de carro, tabulador vertical...) y saltaba las líneas vacías, de modo que un
+    cuerpo con sintaxis inválida podía colarse; solo se admite un salto de línea
+    final opcional.
     """
+    if not body:
+        return False
+    lines = body.split("\n")
+    if lines[-1] == "":  # el salto final de la respuesta no es una línea vacía
+        lines.pop()
     seen_ns = False
     valid_lines = 0
-    for line in body.splitlines():
-        if not line:
-            continue
-        if ":" not in line:
+    for line in lines:
+        if not line:  # línea vacía intermedia (o cuerpo de solo saltos)
             return False
-        name, value = line.split(":", 1)
-        if not name:
+        name, separator, value = line.partition(":")
+        if not separator or not FIELD_NAME_RE.fullmatch(name):
             return False
         if name == "ns":
             if value != OPENID_NS or seen_ns:
@@ -329,7 +340,13 @@ def http_post(url: str, data: dict[str, str], timeout: float = 10.0) -> str:
             status = getattr(response, "status", 200)
             if 300 <= int(status) < 400:
                 raise OpenIdError("redirect")
-            return response.read().decode("utf-8", errors="replace")
+            try:
+                # Revisión de Sol R2 (P3): decodificación estricta. Con
+                # `errors="replace"` un byte suelto se volvía U+FFFD y el cuerpo
+                # podía pasar el análisis como si fuera texto válido.
+                return response.read().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise OpenIdError("encoding") from exc
     except urllib.error.HTTPError as exc:
         if 300 <= int(exc.code) < 400:
             raise OpenIdError("redirect") from exc

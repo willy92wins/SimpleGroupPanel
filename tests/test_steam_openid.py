@@ -369,6 +369,38 @@ def test_ambiguous_check_authentication_response_is_rejected(body: str, what: st
     assert consumer.calls == []  # un cuerpo dudoso no consume el nonce
 
 
+# -- P3 de Sol R2: formato estricto de la respuesta directa -----------------
+@pytest.mark.parametrize(
+    ("body", "what"),
+    [
+        (f"ns:{oid.OPENID_NS}\r\nis_valid:true\r\n", "CRLF en vez de LF"),
+        (f"ns:{oid.OPENID_NS}\nis_valid:true\r", "CR suelto al final"),
+        (f"ns:{oid.OPENID_NS}\n\nis_valid:true\n", "línea vacía intermedia"),
+        (f"ns:{oid.OPENID_NS}\nis_valid:true\n\n", "dos saltos finales"),
+        (f"ns:{oid.OPENID_NS}\nis_valid :true\n", "clave con espacio"),
+        (f"ns:{oid.OPENID_NS}\n:true\n", "clave vacía"),
+        (f"ns:{oid.OPENID_NS}\nis_valid:true\n\x0b", "separador vertical tab"),
+    ],
+)
+def test_direct_response_format_is_strict(body: str, what: str) -> None:
+    """Sol R2 P3: `splitlines()` aceptaba separadores y líneas vacías de más.
+
+    La respuesta válida solo usa `\\n`, cada línea es `clave:valor` con clave
+    válida y no hay líneas vacías intermedias.
+    """
+    post, consumer = Post(body=body), Consumer()
+    with pytest.raises(oid.OpenIdError) as excinfo:
+        verify(good_params(), post=post, consumer=consumer)
+    assert excinfo.value.reason == "is_valid", what
+    assert consumer.calls == []
+
+
+def test_direct_response_without_the_final_newline_is_accepted() -> None:
+    """El salto final es opcional; quitarlo no convierte la respuesta en inválida."""
+    post, consumer = Post(body=f"ns:{oid.OPENID_NS}\nis_valid:true"), Consumer()
+    assert verify(good_params(), post=post, consumer=consumer) == STEAM64
+
+
 # -- almacén de nonces (panel.db) ------------------------------------------
 
 
@@ -519,3 +551,16 @@ def test_http_post_rejects_a_3xx_http_error(monkeypatch) -> None:
     with pytest.raises(oid.OpenIdError) as excinfo:
         oid.http_post(ENDPOINT, {"openid.mode": "check_authentication"})
     assert excinfo.value.reason == "redirect"
+
+
+def test_http_post_rejects_a_body_that_is_not_utf8(monkeypatch) -> None:
+    """Sol R2 P3: la decodificación es estricta, no `errors="replace"`.
+
+    Con reemplazo, un byte suelto se vuelve U+FFFD y el cuerpo podía colarse
+    como `is_valid:true` si el resto encajaba; ahora es un fallo explícito.
+    """
+    response = FakeHTTPResponse(b"ns:\xff\nis_valid:true\n")
+    monkeypatch.setattr(oid, "_build_opener", lambda: FakeOpener(response))
+    with pytest.raises(oid.OpenIdError) as excinfo:
+        oid.http_post(ENDPOINT, {"openid.mode": "check_authentication"})
+    assert excinfo.value.reason == "encoding"

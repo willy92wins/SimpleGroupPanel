@@ -103,7 +103,7 @@ Copy-Item C:\SGPanel\deploy\Caddyfile C:\Caddy\Caddyfile -Force   # o desde el r
 notepad C:\Caddy\Caddyfile                                        # dominio y correo
 ```
 
-`deploy/Caddyfile` trae cuatro cosas que no debes quitar:
+`deploy/Caddyfile` trae cinco cosas que no debes quitar:
 
 - el vhost con el nombre del dominio: Caddy pide el certificado a Let's Encrypt
   por su cuenta en cuanto ese nombre es público y los puertos 80/443 llegan;
@@ -114,9 +114,17 @@ notepad C:\Caddy\Caddyfile                                        # dominio y co
   la auditoría por persona dejan de tener sentido;
 - el `log_skip` de `/auth/steam/return` y `/auth/emergency`: esas dos rutas llevan
   en la query el `state` de OpenID y el token de emergencia, que siguen valiendo
-  si la petición se rechaza antes de llegar al panel; no deben quedar en el log.
-  (`log_skip` necesita **Caddy ≥ 2.8**; el log de acceso de Uvicorn va apagado
-  por lo mismo.)
+  si la petición se rechaza antes de llegar al panel; no deben quedar en el log
+  de acceso;
+- el **log de errores** de Caddy (`log default` con `format filter`): un error
+  HTTP del proxy (un **502** con el panel reiniciando) se registra aparte, con
+  la URI completa, y ese filtro borra la query para que tampoco ahí queden el
+  `state` ni el token. Escribe en `C:\Caddy\logs\error.log`.
+
+Todo esto pide **Caddy ≥ 2.8** (`log_skip` y `format filter` no existen antes);
+con esa versión el fichero valida tal cual. No vuelvas a añadir `read_body_idle`:
+esa opción no existe en Caddy y 2.8.4 rechaza el fichero entero por ella. El log
+de acceso de Uvicorn va apagado por el mismo motivo que `log_skip`.
 
 No añadas `tls internal` ni una `Content-Security-Policy`: lo primero vuelve al
 certificado propio; lo segundo sustituye la CSP que pone el panel
@@ -146,20 +154,24 @@ tiene que existir, la crea el primer comando de este paso). Las peticiones a
 `/auth/steam/return` y `/auth/emergency` **no** aparecen: es intencionado (ver
 arriba).
 
-### Plazos y peticiones simultáneas (revisión de Sol, hallazgo 14)
+### Plazos y peticiones simultáneas (revisión de Sol, hallazgos 14 y R2 P0/P2)
 
 El panel acota el **tamaño** del cuerpo (64 KB), pero no cuánto puede tardar en
 llegar: un cliente que mande 1 KB por minuto mantendría la petición abierta. Son
-dos los límites que lo cierran:
+tres los límites que lo cierran, y ninguno es un cupo global de peticiones:
 
 - **Caddy**, en el bloque global del Caddyfile (opción `servers` > `timeouts`):
-  `read_header 10s`, `read_body_idle 5s` (corta un parón de la subida; se
-  reinicia con cada lectura correcta), `read_body 30s` (plazo total de la subida)
-  e `idle 60s` (conexiones ociosas). No se fija `write`: los sondeos de RCon/ADM
-  pueden tardar y cortarlos rompería la interfaz.
-- **El panel**, en `sgpanel/__main__.py` (`limit_concurrency`): 64 peticiones
-  simultáneas; por encima Uvicorn responde 503 sin llegar a los routers. Cambia
-  el tope en `netguard.MAX_CONCURRENT_REQUESTS`.
+  `read_header 10s`, `read_body 30s` (plazo total de la subida) e `idle 60s`
+  (conexiones ociosas). No se fija `write`: los sondeos de RCon/ADM pueden tardar
+  y cortarlos rompería la interfaz. Del mismo modo no hay `read_body_idle`: esa
+  opción no existe en Caddy y 2.8.4 rechaza el fichero.
+- **El panel**, plazo propio de `30 s` para leer el cuerpo (`NetGate`): al vencer
+  responde `408` sin llegar al router.
+- **El panel**, subidas simultáneas **por IP** (`netguard.MAX_PENDING_BODIES_PER_IP`,
+  4): la quinta subida con el cuerpo pendiente desde la misma IP recibe `429` al
+  momento y se libera al terminar cada lectura. No hay tope global de peticiones:
+  una IP sin cuenta no puede dejar al resto del panel respondiendo `503` (el
+  `limit_concurrency` de Uvicorn de la ronda 1 se retiró por eso).
 
 `C:\Caddy\caddy.exe validate --config C:\Caddy\Caddyfile --adapter caddyfile`
 comprueba la sintaxis de los dos bloques; si sale `Valid configuration` y el
