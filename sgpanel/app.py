@@ -115,26 +115,33 @@ async def _reject(send, scope, receive, status: int, detail: str) -> None:
 BODY_READ_TIMEOUT_SECONDS = 30.0
 
 
-async def _read_body(receive, limit: int) -> tuple[bytes, bool]:
+async def _read_body(receive, limit: int) -> tuple[bytes, bool, bool]:
     """Lee el cuerpo por trozos y corta en cuanto pasa de `limit` (SPEC-V3 §11).
 
-    Devuelve `(cuerpo, pasado_de_tamaño)`. Se lee en streaming: un cuerpo de 1 GB no se carga
-    para responder 413, se abandona en el trozo que cruza el límite.
+    Devuelve `(cuerpo, pasado_de_tamaño, desconectado)`. Se lee en streaming: un cuerpo de 1 GB no se
+    carga para responder 413, se abandona en el trozo que cruza el límite.
+
+    Revisión de Sol R2 (P2): si el cliente se desconecta a mitad, el cuerpo que quedó es un prefijo
+    y NO vale como petición completa; se señala con `desconectado` para que `NetGate` no llame al
+    router. Antes se entregaba el fragmento acumulado como si estuviera entero.
     """
     chunks: list[bytes] = []
     total = 0
     while True:
         message = await receive()
+        if message["type"] == "http.disconnect":
+            return b"", False, True
         if message["type"] != "http.request":
-            break  # desconexión del cliente: se sirve lo que haya llegado
+            # Único otro evento del protocolo mínimo: sin cuerpo fiable no hay petición.
+            return b"", False, True
         chunk = message.get("body", b"") or b""
         total += len(chunk)
         if total > limit:
-            return b"", True
+            return b"", True, False
         chunks.append(chunk)
         if not message.get("more_body", False):
             break
-    return b"".join(chunks), False
+    return b"".join(chunks), False, False
 
 
 class NetGate:
@@ -151,9 +158,14 @@ class NetGate:
       El límite por Steam64 (§11) lo aplica `deps._steam_principal`, que es donde ya se conoce
       el Steam64 autenticado; aquí no se validaría la cookie dos veces por petición.
     - Cuerpo mayor que `netguard.MAX_BODY_BYTES` → 413.
+    - En modo `steam`, subidas con el cuerpo pendiente por IP
+      (`netguard.MAX_PENDING_BODIES_PER_IP`, 4) → 429 la que sobra. Revisión de Sol R2 (P0):
+      sustituye al cupo global de Uvicorn, que dejaba al panel en 503 a merced de una sola IP.
+      El cupo se libera al terminar la lectura, no al responder.
 
     En modo `password` (compatibilidad V2) solo se resuelve la IP y se aplica el tope de cuerpo:
-    la V2 no tenía límite de peticiones y su comportamiento no cambia.
+    la V2 no tenía límite de peticiones y su comportamiento no cambia (el cupo de subidas
+    pendientes es de la exposición nueva detrás de Caddy).
     """
 
     def __init__(
@@ -170,6 +182,18 @@ class NetGate:
         self.limiter_ip = limiter_ip
         self.limiter_login = limiter_login
         self.enforce_rate = cfg.auth_mode == "steam"
+        # Subidas con el cuerpo pendiente, por IP. Vive en el bucle de eventos (mismo hilo).
+        self._pending_bodies: dict[str, int] = {}
+
+    @staticmethod
+    def _carries_body(method: str, headers: Headers) -> bool:
+        """¿La petición puede tener un cuerpo pendiente? (para el cupo por IP)."""
+        if method.upper() in ("POST", "PUT", "PATCH"):
+            return True
+        declared = headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > 0:
+            return True
+        return "chunked" in (headers.get("transfer-encoding") or "").lower()
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
@@ -195,12 +219,34 @@ class NetGate:
             await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
             return
 
+        # Revisión de Sol R2 (P0): cupo POR IP de lecturas de cuerpo pendientes. Una IP sin
+        # cuenta no puede retener más de `MAX_PENDING_BODIES_PER_IP` subidas lentas ni agotar
+        # un cupo común: la que sobra recibe 429 al momento y el resto del panel sigue vivo.
+        pending = self.enforce_rate and self._carries_body(scope.get("method", ""), headers)
+        if pending:
+            active = self._pending_bodies.get(ip, 0)
+            if active >= netguard.MAX_PENDING_BODIES_PER_IP:
+                await _reject(send, scope, receive, 429, "demasiadas subidas en curso")
+                return
+            self._pending_bodies[ip] = active + 1
+
         try:
-            body, too_big = await asyncio.wait_for(
+            body, too_big, disconnected = await asyncio.wait_for(
                 _read_body(receive, netguard.MAX_BODY_BYTES), BODY_READ_TIMEOUT_SECONDS
             )
         except asyncio.TimeoutError:
             await _reject(send, scope, receive, 408, "el cuerpo de la petición tardó demasiado")
+            return
+        finally:
+            if pending:
+                left = self._pending_bodies.get(ip, 1) - 1
+                if left > 0:
+                    self._pending_bodies[ip] = left
+                else:
+                    self._pending_bodies.pop(ip, None)
+
+        if disconnected:
+            # El cliente se fue a mitad del cuerpo: no se entrega un prefijo al router.
             return
         if too_big:
             await _reject(send, scope, receive, 413, "cuerpo demasiado grande")

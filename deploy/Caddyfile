@@ -22,16 +22,37 @@
 	# certificado). No valida nada y puede omitirse.
 	email admin@example.com
 
-	# Plazos de lectura del servidor (revisión de Sol, hallazgo 14). El límite de
-	# 64 KB del panel acota los bytes, pero un cliente puede mandar un cuerpo
-	# pequeño gota a gota y retener la petición: `read_body` pone un plazo TOTAL a
-	# la subida y `read_body_idle` corta los parones (se reinicia con cada lectura
-	# correcta, así que no castiga a un cliente lento que avanza). `write` no se
-	# fija: los sondeos de RCon/ADM del panel pueden tardar y no queremos cortarlos.
+	# Log de errores HTTP de Caddy (revisión de Sol R2, P1). El log de acceso
+	# excluye las dos rutas de autenticación (más abajo), pero un error del proxy
+	# (un 502 con el panel reiniciando) se anota en el logger `default` con la URI
+	# entera, query incluida. Este filtro borra la query SOLO de esas dos rutas y
+	# deja el resto de la URI para diagnosticar: ni el `state` de OpenID (también
+	# dentro de `openid.return_to`) ni el token de emergencia quedan escritos por
+	# ese camino. `format filter` y `log_skip` piden Caddy >= 2.8 (la versión
+	# mínima que declara deploy/DEPLOY.md; el `query` de esa versión exige un
+	# parámetro concreto, por eso se usa `regexp` sobre la URI completa).
+	log default {
+		output file C:\Caddy\logs\error.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format filter {
+			wrap console
+			fields {
+				request>uri regexp ^(/auth/steam/return|/auth/emergency)[?].*$ $1
+			}
+		}
+	}
+
+	# Plazos de lectura del servidor (revisión de Sol, hallazgo 14 y R2 P2). El
+	# límite de 64 KB del panel acota los bytes, pero un cliente puede mandar un
+	# cuerpo pequeño gota a gota y retener la petición: `read_body` pone un plazo
+	# TOTAL a la subida. No se usa `read_body_idle`: no existe en Caddy y 2.8.4
+	# rechaza el fichero entero si aparece. `write` no se fija: los sondeos de
+	# RCon/ADM del panel pueden tardar y no queremos cortarlos.
 	servers {
 		timeouts {
 			read_header 10s
-			read_body_idle 5s
 			read_body 30s
 			idle 60s
 		}

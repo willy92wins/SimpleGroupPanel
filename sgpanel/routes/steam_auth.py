@@ -136,6 +136,11 @@ async def _verify_limited(
     responda 503 al momento. El semáforo se libera cuando el hilo termina de
     verdad, no cuando la petición deja de esperar, para que un plazo agotado no
     permita abrir más conexiones simultáneas a Steam que el cupo.
+
+    El nonce se consume en el flujo principal, ya con el resultado del hilo
+    dentro del plazo (revisión de Sol R2, P2): si la petición abandonó por plazo,
+    el hilo puede seguir terminando, pero su resultado no toca la BD y el nonce
+    no queda gastado para el mismo login reintentado.
     """
     limiter = _verify_limiter(request)
     if not limiter.acquire(blocking=False):
@@ -145,6 +150,14 @@ async def _verify_limited(
     state_cookie = request.cookies.get(OID_COOKIE)
     post = _post(request)
     consume_nonce = _consume_nonce(request, db, now)
+
+    # El hilo solo *propone* el nonce a consumir; el consumo real lo hace esta
+    # corrutina después de `wait_for`, de modo que un plazo agotado no lo gasta.
+    captured: list[tuple[str, str]] = []
+
+    def capture(op_endpoint: str, nonce: str) -> bool:
+        captured.append((op_endpoint, nonce))
+        return True
 
     loop = asyncio.get_running_loop()
     done: asyncio.Future[str] = loop.create_future()
@@ -157,7 +170,7 @@ async def _verify_limited(
                 state_cookie,
                 now,
                 post=post,
-                consume_nonce=consume_nonce,
+                consume_nonce=capture,
             )
         except BaseException as exc:
             _report(loop, done, exc=exc)
@@ -172,9 +185,16 @@ async def _verify_limited(
         limiter.release()
         raise
     try:
-        return await asyncio.wait_for(done, timeout=_verify_timeout(request))
+        steam64 = await asyncio.wait_for(done, timeout=_verify_timeout(request))
     except asyncio.TimeoutError:
         raise OpenIdError("timeout") from None
+
+    if not captured:  # verify_return solo vuelve tras llamar a `consume_nonce`
+        raise OpenIdError("replay")
+    op_endpoint, nonce = captured[0]
+    if not consume_nonce(op_endpoint, nonce):
+        raise OpenIdError("replay")
+    return steam64
 
 
 def _report(
@@ -219,7 +239,12 @@ def _error_response() -> HTMLResponse:
 
 
 def _busy_response() -> HTMLResponse:
-    """Cupo de verificaciones lleno: 503 inmediato, sin pasar por Steam."""
+    """Cupo de verificaciones lleno: 503 inmediato, sin pasar por Steam.
+
+    Revisión de Sol R2 (P2): este 503 ocurre ANTES de llamar a Steam, así que el
+    `state` sigue valiendo. La ruta no borra la cookie de estado para que recargar
+    reintente el mismo login en vez de empezar otro.
+    """
     response = HTMLResponse(ERROR_PAGE, status_code=503)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Retry-After"] = "1"
@@ -353,9 +378,11 @@ async def steam_return(request: Request) -> Response:
         steam64 = await _verify_limited(request, params, db, now)
     except OpenIdError as exc:
         if exc.reason == "busy":
-            # Cupo lleno: 503 inmediato y auditado, sin tocar Steam.
+            # Cupo lleno: 503 inmediato y auditado, sin tocar Steam. Se conserva el
+            # `state` (no se borra la cookie): no se llamó a Steam, así que sigue
+            # sirviendo para reintentar sin repetir el login entero.
             _log_failure(request, "busy", result="denied")
-            return _drop_state_cookie(_busy_response())
+            return _busy_response()
         _log_failure(request, exc.reason)
         return _drop_state_cookie(_error_response())
 

@@ -44,6 +44,11 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _without_comments(text: str) -> str:
+    """Solo las líneas activas (sin comentarios `#`): lo que Caddy analiza."""
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
+
+
 def _example_config() -> dict:
     return tomllib.loads(_read(EXAMPLE_TOML))
 
@@ -131,34 +136,61 @@ def test_caddyfile_does_not_log_the_auth_queries_with_credentials():
 
 
 def test_caddyfile_sets_the_server_read_timeouts():
-    """Sol #14: plazo total de lectura del cuerpo, además del de inactividad."""
+    """Sol R2 P2: plazos válidos en Caddy 2.8 (`read_body` existe; `read_body_idle` no)."""
     caddyfile = _read(CADDYFILE)
 
     block = re.search(r"(?ms)^\s*timeouts\s*\{(.*?)^\s*\}", caddyfile)
     assert block is not None, "falta el bloque `timeouts` del servidor en las opciones globales"
     body = block.group(1)
-    for key in ("read_header", "read_body_idle", "read_body"):
+    for key in ("read_header", "read_body", "idle"):
         found = re.search(rf"(?m)^\s*{key}\s+(\S+)", body)
         assert found is not None, f"falta {key} en los timeouts del servidor"
         assert re.fullmatch(r"\d+(?:\.\d+)?(?:ms|s|m|h)", found.group(1)), found.group(1)
+    assert "read_body_idle" not in _without_comments(caddyfile), "Caddy 2.8.4 rechaza `read_body_idle`"
     # `timeouts` cuelga de `servers`, no del vhost.
     assert re.search(r"(?ms)^\s*servers\s*\{.*?^\s*timeouts\s*\{", caddyfile)
 
 
-def test_deploy_md_documents_the_timeouts_and_the_concurrency_cap():
-    """Sol #14: la receta explica los plazos y el tope de peticiones simultáneas."""
+def test_caddyfile_redacts_the_query_in_the_http_error_log():
+    """Sol R2 P1: un 502 del proxy tampoco escribe el `state` ni el token.
+
+    `log_skip` solo actúa sobre el log de acceso. El error HTTP de Caddy se anota
+    en el logger `default` con `request.uri` completo; un `format filter` que
+    recorte la query de esas dos rutas con `regexp` tapa ese camino. Se usa
+    `regexp` y no `query` porque en Caddy 2.8 `query` exige un parámetro concreto
+    y no borra la query entera (el `state` viaja también dentro de
+    `openid.return_to`).
+    """
+    caddyfile = _read(CADDYFILE)
+
+    assert re.search(r"(?m)^\s*log\s+default\s*\{", caddyfile), "falta el logger `default`"
+    assert re.search(r"(?m)^\s*format\s+filter\s*\{", caddyfile), "falta `format filter`"
+    assert re.search(r"(?m)^\s*wrap\s+console\s*$", caddyfile), "wrap del codificador"
+    rule = re.search(r"(?m)^\s*request>uri\s+regexp\s+(\S+)\s+(\S+)\s*$", caddyfile)
+    assert rule is not None, "falta el filtro `regexp` sobre `request>uri`"
+    pattern, replacement = rule.groups()
+    assert "/auth/steam/return" in pattern and "/auth/emergency" in pattern, pattern
+    assert replacement == "$1", replacement
+    # El logger de errores escribe en un fichero propio, no en stderr del servicio.
+    assert re.search(r"(?m)^\s*output\s+file\s+\S*error\.log\s*\{", caddyfile)
+
+
+def test_deploy_md_documents_the_timeouts_and_the_per_ip_upload_cap():
+    """Sol R2 P0/P2: la receta explica los plazos y el tope de subidas POR IP (ya no global)."""
     text = _read(DEPLOY_MD).lower()
 
     for needed in (
         "read_body",
         "read_header",
         "timeouts",
-        "limit_concurrency",
-        "simultáneas",
         "log_skip",
         "caddy ≥ 2.8",
+        "por ip",
+        "subidas",
+        "log de errores",
     ):
         assert needed in text, needed
+    assert "max_concurrent_requests" not in text, "la constante del cupo global ya no existe"
 
 
 def test_deploy_docs_have_no_personal_paths_nor_real_steam64():
