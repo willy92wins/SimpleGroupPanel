@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from starlette.testclient import TestClient
 
-from sgpanel import audit, card, identity, identitymap, perms
+from sgpanel import audit, card, identity, identitymap, perms, users
 from sgpanel.app import Panel, create_app
 from sgpanel.deps import Principal
 from sgpanel.sources import admstore
@@ -176,6 +176,31 @@ def seed_incident(db: Path, value: str, *, rule: str = "build_blocked_daily") ->
         evidence={"steam64": value},
         at=NOW,
     )
+
+
+def seed_rule_incident(
+    db: Path,
+    value: str,
+    *,
+    rule: str,
+    evidence: dict[str, Any],
+    severity: str = "warning",
+    close: str | None = None,
+) -> int:
+    """Incidencia de una regla concreta; `close` la cierra en nombre de ese actor."""
+    incident_id = audit.create_incident(
+        db,
+        rule=rule,
+        severity=severity,
+        entity_kind="player",
+        entity_key=f"player:{value}",
+        title="incidencia sintética",
+        evidence=evidence,
+        at=NOW,
+    )
+    if close is not None:
+        audit.close_incident(db, incident_id, by=close, note="revisada", at=NOW + 5.0)
+    return incident_id
 
 
 def seed_admin_action(db: Path, steam64: str, *, action: str = "kick") -> None:
@@ -672,3 +697,174 @@ def test_routes_write_nothing_in_inbox(env: Env) -> None:
         client.get(f"/api/players/{STEAM_B}/card")
     assert tree(env.profile) == before
     assert list(env.inbox().iterdir()) == []
+
+
+# -- hallazgo 6 de Sol: la posición dentro de la foto de un tercero ----------
+
+PHOTO_POS = [5120.25, 180.5, 9210.75]
+
+
+def test_foreign_photo_hides_the_position_inside_the_equipment(env: Env) -> None:
+    """Con `inventory.view` y sin `map.view`, la foto de otro no lleva posición."""
+    write_photo(env.profile, STEAM_B, pos=PHOTO_POS, taken_at=NOW - 600.0)
+    viewer = principal(STEAM_A, granted=("players.view", "inventory.view"))
+
+    body = env.build(viewer, STEAM_B)
+
+    assert body["equipment"]["items"]["player"]["steam64"] == STEAM_B
+    assert "pos" not in body["equipment"]["items"]["player"]
+    assert '"pos"' not in json.dumps(body["equipment"]["items"])
+    assert body["last_disconnect"]["source"] == "snapshot"
+    assert body["last_disconnect"]["pos"] is None
+
+
+def test_foreign_photo_hides_any_other_nested_position(env: Env) -> None:
+    """«Ninguna otra posición»: también las que no son `player.pos`."""
+    path = write_photo(env.profile, STEAM_B, pos=PHOTO_POS, taken_at=NOW - 600.0)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["vehicle"] = {"type": "OffroadHatchback", "position": [7.0, 8.0, 9.0]}
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    body = env.build(principal(STEAM_A, granted=("players.view", "inventory.view")), STEAM_B)
+
+    text = json.dumps(body["equipment"]["items"])
+    assert '"pos"' not in text and "position" not in text
+    assert "OffroadHatchback" in text  # el resto de la foto se sirve igual
+
+
+def test_foreign_photo_keeps_the_position_with_map_view(env: Env) -> None:
+    write_photo(env.profile, STEAM_B, pos=PHOTO_POS, taken_at=NOW - 600.0)
+
+    body = env.build(
+        principal(STEAM_A, granted=("players.view", "inventory.view", "map.view")), STEAM_B
+    )
+
+    assert body["equipment"]["items"]["player"]["pos"] == PHOTO_POS
+    assert body["last_disconnect"]["pos"] == PHOTO_POS
+
+
+def test_own_photo_keeps_its_position(env: Env) -> None:
+    write_photo(env.profile, STEAM_A, pos=PHOTO_POS, taken_at=NOW - 600.0)
+
+    body = env.build(principal(STEAM_A))
+
+    assert body["equipment"]["items"]["player"]["pos"] == PHOTO_POS
+
+
+# -- hallazgo 7 de Sol: la ficha usa la proyección única de incidencias ------
+
+CONFLICT_EVIDENCE = {
+    "steam64": STEAM_B,
+    "ips": ["203.0.113.9"],
+    "sessions": [{"session_id": "sess-secreta", "ip": "203.0.113.9"}],
+    "actions": [{"action": "card_view", "session_id": "sess-secreta"}],
+    "overlap": {"first_iso": "2026-12-10T15:00:00Z", "last_iso": "2026-12-10T15:30:00Z"},
+}
+
+
+def test_card_hides_the_conflict_evidence_without_audit_view(env: Env) -> None:
+    """`players.view` + `incidents.view` no bastan para la evidencia de §10."""
+    seed_rule_incident(
+        env.db,
+        STEAM_B,
+        rule="panel_while_playing",
+        severity="critical",
+        evidence=CONFLICT_EVIDENCE,
+    )
+
+    body = env.build(principal(STEAM_A, granted=("players.view", "incidents.view")), STEAM_B)
+
+    incidents_block = body["admin"]["incidents"]
+    assert [item["title"] for item in incidents_block] == ["incidencia sintética"]
+    item = incidents_block[0]
+    assert item["rule"] == "panel_while_playing"
+    assert "evidence" not in item
+    text = json.dumps(incidents_block)
+    assert "203.0.113.9" not in text and "sess-secreta" not in text
+
+
+def test_card_shows_the_conflict_evidence_with_audit_view(env: Env) -> None:
+    seed_rule_incident(
+        env.db,
+        STEAM_B,
+        rule="panel_while_playing",
+        severity="critical",
+        evidence=CONFLICT_EVIDENCE,
+    )
+
+    body = env.build(
+        principal(STEAM_A, granted=("players.view", "incidents.view", "audit.view")), STEAM_B
+    )
+
+    assert body["admin"]["incidents"][0]["evidence"] == CONFLICT_EVIDENCE
+
+
+def test_card_keeps_evidence_of_other_rules_without_audit_view(env: Env) -> None:
+    seed_rule_incident(
+        env.db,
+        STEAM_B,
+        rule="build_blocked_daily",
+        evidence={"steam64": STEAM_B, "total": 22, "date": "2026-12-10"},
+    )
+
+    body = env.build(principal(STEAM_A, granted=("players.view", "incidents.view")), STEAM_B)
+
+    assert body["admin"]["incidents"][0]["evidence"]["total"] == 22
+
+
+# -- hallazgo 8 de Sol (parte de incidencias): `closed_by` -------------------
+
+CLOSED_BY_RAW = f"ip=10.1.2.3 session=abcd0000abcd0000 steam={STEAM_A}"
+
+
+def test_closed_by_is_reduced_to_the_operator_name_without_audit_view(env: Env) -> None:
+    users.init(env.db)
+    users.record_login(env.db, STEAM_A, "Operadora", NOW - 3600.0)
+    seed_rule_incident(env.db, STEAM_B, rule="save_failed", evidence={}, close=CLOSED_BY_RAW)
+
+    body = env.build(principal(STEAM_A, granted=("players.view", "incidents.view")), STEAM_B)
+
+    item = body["admin"]["incidents"][0]
+    assert item["closed_by"] == "Operadora"
+    text = json.dumps(body["admin"]["incidents"])
+    assert "10.1.2.3" not in text
+    assert "abcd0000abcd0000" not in text and "session=" not in text
+    assert f"steam={STEAM_A}" not in text
+
+
+def test_closed_by_keeps_the_actor_text_with_audit_view(env: Env) -> None:
+    users.init(env.db)
+    users.record_login(env.db, STEAM_A, "Operadora", NOW - 3600.0)
+    seed_rule_incident(env.db, STEAM_B, rule="save_failed", evidence={}, close=CLOSED_BY_RAW)
+
+    body = env.build(
+        principal(STEAM_A, granted=("players.view", "incidents.view", "audit.view")), STEAM_B
+    )
+
+    assert body["admin"]["incidents"][0]["closed_by"] == CLOSED_BY_RAW
+
+
+def test_closed_by_of_a_system_close_keeps_its_label(env: Env) -> None:
+    """Un cierre del sistema ya es una etiqueta: ni nombre ni datos de operador."""
+    seed_rule_incident(env.db, STEAM_B, rule="save_failed", evidence={}, close="system")
+
+    body = env.build(principal(STEAM_A, granted=("players.view", "incidents.view")), STEAM_B)
+
+    assert body["admin"]["incidents"][0]["closed_by"] == "system"
+
+
+def test_closed_by_without_a_steam64_is_a_generic_label_without_audit_view(env: Env) -> None:
+    """Un cierre de V2 (sin Steam64) no filtra IP ni sesión: etiqueta genérica."""
+    seed_rule_incident(
+        env.db,
+        STEAM_B,
+        rule="save_failed",
+        evidence={},
+        close="ip=198.51.100.4 session=eeee0000eeee0000",
+    )
+
+    body = env.build(principal(STEAM_A, granted=("players.view", "incidents.view")), STEAM_B)
+
+    item = body["admin"]["incidents"][0]
+    assert item["closed_by"] == "operador"
+    assert "198.51.100.4" not in json.dumps(item)
