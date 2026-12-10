@@ -15,6 +15,7 @@ import hmac
 import re
 import secrets
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -36,7 +37,9 @@ SIGNED_REQUIRED = (
     "assoc_handle",
 )
 
-CLAIMED_ID_RE = re.compile(r"^https?://steamcommunity\.com/openid/id/(7656119[0-9]{10})$")
+# Sin `$`: se valida con `fullmatch`, que no admite el salto de línea final que
+# `$` sí toleraba.
+CLAIMED_ID_RE = re.compile(r"https?://steamcommunity\.com/openid/id/(7656119[0-9]{10})")
 NONCE_TIME_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
 
 NONCE_WINDOW_S = 300.0
@@ -115,9 +118,15 @@ def _check_endpoint(params: Mapping[str, str]) -> str:
     return endpoint
 
 
+def _check_ns(params: Mapping[str, str]) -> None:
+    """Solo aserciones OpenID 2.0: el `openid.ns` del callback debe ser el 2.0."""
+    if params.get("openid.ns") != OPENID_NS:
+        raise OpenIdError("ns")
+
+
 def _check_claimed(params: Mapping[str, str]) -> str:
     claimed = params.get("openid.claimed_id", "")
-    match = CLAIMED_ID_RE.match(claimed)
+    match = CLAIMED_ID_RE.fullmatch(claimed)
     if match is None:
         raise OpenIdError("claimed_id")
     if params.get("openid.identity", "") != claimed:
@@ -154,17 +163,40 @@ def _check_authentication(
     data["openid.mode"] = "check_authentication"
     try:
         body = post(STEAM_OPENID_ENDPOINT, data)
+    except OpenIdError:
+        raise
     except Exception as exc:  # red caída, timeout, TLS, respuesta basura
         raise OpenIdError("network") from exc
-    if not _has_is_valid_true(body):
+    if not _is_valid_true(body):
         raise OpenIdError("is_valid")
 
 
-def _has_is_valid_true(body: str) -> bool:
+def _is_valid_true(body: str) -> bool:
+    """Respuesta de `check_authentication` en formato OpenID 2.0 y sin ambigüedad.
+
+    Debe traer la línea `ns:http://specs.openid.net/auth/2.0` y **exactamente
+    una** línea `is_valid:true`; cualquier otro valor de `is_valid`, una línea
+    repetida o una línea que no sea `clave:valor` invalidan la respuesta entera.
+    """
+    seen_ns = False
+    valid_lines = 0
     for line in body.splitlines():
-        if line.strip() == "is_valid:true":
-            return True
-    return False
+        if not line:
+            continue
+        if ":" not in line:
+            return False
+        name, value = line.split(":", 1)
+        if not name:
+            return False
+        if name == "ns":
+            if value != OPENID_NS or seen_ns:
+                return False
+            seen_ns = True
+        elif name == "is_valid":
+            if value != "true":
+                return False
+            valid_lines += 1
+    return seen_ns and valid_lines == 1
 
 
 def verify_return(
@@ -185,6 +217,8 @@ def verify_return(
 
     if params.get("openid.mode") != "id_res":
         raise OpenIdError("mode")
+
+    _check_ns(params)
 
     _check_return_to(params, public_url, state)
 
@@ -257,8 +291,31 @@ def consume_nonce_db(db: Path, op_endpoint: str, nonce: str, now: float) -> bool
 # -- HTTP -------------------------------------------------------------------
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Nunca sigue un 3xx: el POST a Steam no debe acabar en otro destino.
+
+    Al devolver `None` de `redirect_request`, `urllib` no sigue la redirección
+    y termina lanzando `HTTPError` con el código 3xx (que `http_post` traduce a
+    `OpenIdError("redirect")`).
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    """Opener con TLS verificado (contexto por defecto) y sin redirecciones."""
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        _NoRedirect(),
+    )
+
+
 def http_post(url: str, data: dict[str, str], timeout: float = 10.0) -> str:
-    """POST `application/x-www-form-urlencoded` con TLS verificado (contexto por defecto)."""
+    """POST `application/x-www-form-urlencoded` con TLS verificado (contexto por defecto).
+
+    Sin redirecciones: cualquier 3xx se rechaza como `OpenIdError("redirect")`.
+    """
     body = urllib.parse.urlencode(data).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -266,6 +323,14 @@ def http_post(url: str, data: dict[str, str], timeout: float = 10.0) -> str:
         method="POST",
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
-    context = ssl.create_default_context()
-    with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
-        return response.read().decode("utf-8", errors="replace")
+    opener = _build_opener()
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            if 300 <= int(status) < 400:
+                raise OpenIdError("redirect")
+            return response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        if 300 <= int(exc.code) < 400:
+            raise OpenIdError("redirect") from exc
+        raise

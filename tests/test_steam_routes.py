@@ -11,10 +11,14 @@ simulado válido → sesión con cookies y sus atributos.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import datetime as dt
+import threading
 import urllib.parse
 from pathlib import Path
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -44,6 +48,8 @@ USER_AGENT = "navegador-de-test/1.0"
 
 NOW = dt.datetime(2026, 12, 10, 12, 1, 0, tzinfo=dt.timezone.utc).timestamp()
 NONCE_TIME = "2026-12-10T12:00:00Z"
+#: Respuesta `check_authentication` de OpenID 2.0 bien formada.
+VALID_BODY = f"ns:{steam_openid.OPENID_NS}\nis_valid:true\n"
 
 
 # -- utilidades -------------------------------------------------------------
@@ -78,7 +84,7 @@ def steam_config(tmp_path: Path, *, mode: str = "steam", emergency_link: bool = 
 class FakePost:
     """Doble del POST servidor a servidor a Steam."""
 
-    def __init__(self, body: str = "is_valid:true\n", error: Exception | None = None) -> None:
+    def __init__(self, body: str = VALID_BODY, error: Exception | None = None) -> None:
         self.body = body
         self.error = error
         self.calls: list[tuple[str, dict[str, str]]] = []
@@ -87,6 +93,24 @@ class FakePost:
         self.calls.append((url, dict(data)))
         if self.error is not None:
             raise self.error
+        return self.body
+
+
+class BlockingPost(FakePost):
+    """POST que se queda esperando hasta que el test lo libere (sin `sleep`)."""
+
+    def __init__(self, body: str = VALID_BODY, hold: float = 10.0) -> None:
+        super().__init__(body=body)
+        self.hold = hold
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, url: str, data: dict[str, str]) -> str:
+        self.calls.append((url, dict(data)))
+        self.started.set()
+        # Sin plazo, un fallo del arreglo colgaría la suite; el test siempre lo
+        # libera antes de este tope cuando el código se comporta.
+        self.release.wait(timeout=self.hold)
         return self.body
 
 
@@ -321,14 +345,20 @@ def test_second_login_from_same_account_is_a_new_session(tmp_path: Path) -> None
         ),
         ({}, OTHER_STATE, "state", "is_valid:true\n"),
         ({}, None, "state", "is_valid:true\n"),
-        ({"openid.op_endpoint": "https://evil.example/openid"}, STATE, "op_endpoint", "is_valid:true\n"),
-        ({"openid.mode": "cancel"}, STATE, "mode", "is_valid:true\n"),
-        ({"openid.response_nonce": "2020-01-01T00:00:00ZAAAA"}, STATE, "nonce", "is_valid:true\n"),
+        ({"openid.op_endpoint": "https://evil.example/openid"}, STATE, "op_endpoint", VALID_BODY),
+        ({"openid.mode": "cancel"}, STATE, "mode", VALID_BODY),
+        (
+            {"openid.ns": "http://openid.net/signon/1.1"},
+            STATE,
+            "ns",
+            VALID_BODY,
+        ),
+        ({"openid.response_nonce": "2020-01-01T00:00:00ZAAAA"}, STATE, "nonce", VALID_BODY),
         (
             {"openid.signed": "op_endpoint,claimed_id,identity,return_to,assoc_handle"},
             STATE,
             "signed",
-            "is_valid:true\n",
+            VALID_BODY,
         ),
     ],
     ids=[
@@ -340,6 +370,7 @@ def test_second_login_from_same_account_is_a_new_session(tmp_path: Path) -> None
         "state_sin_cookie",
         "op_endpoint_ajeno",
         "modo_cancel",
+        "namespace_ajeno",
         "nonce_viejo",
         "signed_incompleto",
     ],
@@ -366,7 +397,7 @@ def test_invalid_return_is_403_without_session(
     # Página sin detalles: ni el motivo, ni el Steam64, ni la traza.
     assert expected not in response.text
     assert STEAM64 not in response.text
-    if expected in ("state", "mode", "return_to", "op_endpoint", "claimed_id", "signed", "nonce"):
+    if expected in ("state", "mode", "ns", "return_to", "op_endpoint", "claimed_id", "signed", "nonce"):
         assert post.calls == [], "no se debe preguntar a Steam si ya falló antes"
     failed = [row for row in actions(cfg) if row["action"] == "login_failed"]
     assert len(failed) == 1
@@ -445,3 +476,115 @@ def test_disabled_account_is_refused_and_not_logged_in(tmp_path: Path) -> None:
     assert len(denied) == 1
     assert denied[0]["steam64"] == STEAM64
     assert denied[0]["detail"] == "disabled"
+
+
+# -- hallazgo 1: verificación fuera del bucle y con límite global -----------
+
+
+def test_slow_verification_does_not_block_other_requests(tmp_path: Path) -> None:
+    """Hallazgo 1 (P0): con una verificación lenta en curso, el panel responde.
+
+    Todo ocurre en el mismo bucle de eventos (un solo `AsyncClient`): si el
+    handler llamara a `urllib` de forma síncrona, la petición rápida no podría
+    completarse hasta que el doble de Steam soltara la verificación.
+    """
+    cfg = steam_config(tmp_path)
+    post = BlockingPost()
+    app = create_app(cfg)
+    app.state.now = lambda: NOW
+    app.state.steam_post = post
+
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+    loop_thread.start()
+    client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://testserver"
+    )
+    slow = None
+    try:
+        slow = asyncio.run_coroutine_threadsafe(
+            client.get(
+                f"/auth/steam/return?{query(idle_params())}",
+                cookies={steam_auth.OID_COOKIE: STATE},
+            ),
+            loop,
+        )
+        assert post.started.wait(5.0), "la verificación no llegó al POST simulado"
+        fast = asyncio.run_coroutine_threadsafe(client.get("/login"), loop)
+        response = fast.result(timeout=5.0)
+        assert response.status_code == 200
+        assert not slow.done(), "la petición rápida esperó a la verificación lenta"
+        post.release.set()
+        assert slow.result(timeout=5.0).status_code == 200
+    finally:
+        post.release.set()
+        with contextlib.suppress(Exception):
+            if slow is not None:
+                slow.result(timeout=5.0)
+        with contextlib.suppress(Exception):
+            asyncio.run_coroutine_threadsafe(client.aclose(), loop).result(timeout=5.0)
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(timeout=5.0)
+
+
+def test_full_verification_limit_returns_503_and_is_audited(tmp_path: Path) -> None:
+    """Hallazgo 1: con el cupo global lleno, la segunda verificación es 503 rápido."""
+    cfg = steam_config(tmp_path)
+    post = BlockingPost(hold=1.0)
+    app = create_app(cfg)
+    app.state.now = lambda: NOW
+    app.state.steam_post = post
+    app.state.steam_verify_limit = 1  # cupo de una sola verificación simultánea
+    first = TestClient(
+        app, base_url="https://testserver", client=(CLIENT_IP, 12345), follow_redirects=False
+    )
+    second = TestClient(
+        app, base_url="https://testserver", client=(CLIENT_IP, 12346), follow_redirects=False
+    )
+
+    result: dict = {}
+
+    def run_first() -> None:
+        result["response"] = request_return(first, idle_params())
+
+    worker = threading.Thread(target=run_first, daemon=True)
+    worker.start()
+    try:
+        assert post.started.wait(5.0), "la primera verificación no llegó a Steam"
+        blocked = request_return(second, idle_params(nonce=f"{NONCE_TIME}BBBB"))
+        assert blocked.status_code == 503, blocked.text
+        assert "sgp_session" not in second.cookies
+        assert session_rows(cfg) == []
+        failed = [row for row in actions(cfg) if row["action"] == "login_failed"]
+        assert [row["detail"] for row in failed] == ["busy"]
+        assert failed[0]["ip"] == CLIENT_IP
+        assert len(post.calls) == 1  # la rechazada no preguntó a Steam
+    finally:
+        post.release.set()
+        worker.join(timeout=5.0)
+    assert not worker.is_alive()
+    assert result["response"].status_code == 200
+    assert len(session_rows(cfg)) == 1
+
+
+def test_verification_has_a_total_deadline(tmp_path: Path) -> None:
+    """Hallazgo 1: la verificación entera tiene plazo; al agotarse, 403 auditado."""
+    cfg = steam_config(tmp_path)
+    post = BlockingPost(hold=0.2)  # el hilo termina poco después del plazo
+    app = create_app(cfg)
+    app.state.now = lambda: NOW
+    app.state.steam_post = post
+    app.state.steam_verify_timeout = 0.05
+    client = TestClient(
+        app, base_url="https://testserver", client=(CLIENT_IP, 12345), follow_redirects=False
+    )
+    try:
+        response = request_return(client, idle_params())
+    finally:
+        post.release.set()
+
+    assert response.status_code == 403
+    assert "sgp_session" not in client.cookies
+    assert session_rows(cfg) == []
+    failed = [row for row in actions(cfg) if row["action"] == "login_failed"]
+    assert [row["detail"] for row in failed] == ["timeout"]

@@ -20,6 +20,8 @@ se ponen las cookies y se audita.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 from typing import Callable
 
@@ -37,6 +39,17 @@ router = APIRouter()
 OID_COOKIE = "sgp_oid"
 OID_COOKIE_PATH = "/auth/steam/return"
 OID_COOKIE_MAX_AGE = 600
+
+#: Hallazgo 1 (P0): techo de verificaciones simultáneas con Steam en el proceso.
+#: Con el cupo lleno se responde 503 sin encolar: el bucle nunca espera a Steam.
+MAX_CONCURRENT_VERIFICATIONS = 4
+
+#: Plazo total de una verificación (el POST suelto ya lleva su propio timeout de
+#: 10 s; este es el techo de la verificación entera).
+VERIFY_TIMEOUT_S = 12.0
+
+#: Serializa la creación perezosa del semáforo en `app.state`.
+_LIMITER_LOCK = threading.Lock()
 
 #: Página de éxito: sin JavaScript (la CSP prohíbe scripts en línea), solo un
 #: refresco inmediato a `/` y un enlace por si el automático no ocurre.
@@ -85,6 +98,109 @@ def _consume_nonce(
     )
 
 
+def _verify_limiter(request: Request) -> threading.BoundedSemaphore:
+    """Semáforo global (por proceso) de verificaciones simultáneas.
+
+    Es de `threading` y no de `asyncio` a propósito: la verificación corre en un
+    hilo del ejecutor y el cupo debe sobrevivir a cualquier bucle de eventos
+    (también en los tests, que levantan un portal por petición).
+    """
+    state = request.app.state
+    limiter = getattr(state, "steam_verify_limiter", None)
+    if limiter is None:
+        with _LIMITER_LOCK:
+            limiter = getattr(state, "steam_verify_limiter", None)
+            if limiter is None:
+                limit = int(
+                    getattr(state, "steam_verify_limit", MAX_CONCURRENT_VERIFICATIONS)
+                )
+                limiter = threading.BoundedSemaphore(max(1, limit))
+                state.steam_verify_limiter = limiter
+    return limiter
+
+
+def _verify_timeout(request: Request) -> float:
+    """Plazo total de la verificación, inyectable por `app.state.steam_verify_timeout`."""
+    return float(getattr(request.app.state, "steam_verify_timeout", VERIFY_TIMEOUT_S))
+
+
+async def _verify_limited(
+    request: Request,
+    params: dict[str, str],
+    db,
+    now: float,
+) -> str:
+    """Verifica en un hilo (fuera del bucle) con cupo global y plazo total.
+
+    El cupo se toma sin esperar: lleno = `OpenIdError("busy")` para que la ruta
+    responda 503 al momento. El semáforo se libera cuando el hilo termina de
+    verdad, no cuando la petición deja de esperar, para que un plazo agotado no
+    permita abrir más conexiones simultáneas a Steam que el cupo.
+    """
+    limiter = _verify_limiter(request)
+    if not limiter.acquire(blocking=False):
+        raise OpenIdError("busy")
+
+    public_url = get_config(request).server.public_url
+    state_cookie = request.cookies.get(OID_COOKIE)
+    post = _post(request)
+    consume_nonce = _consume_nonce(request, db, now)
+
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[str] = loop.create_future()
+
+    def run() -> None:
+        try:
+            value = steam_openid.verify_return(
+                params,
+                public_url,
+                state_cookie,
+                now,
+                post=post,
+                consume_nonce=consume_nonce,
+            )
+        except BaseException as exc:
+            _report(loop, done, exc=exc)
+        else:
+            _report(loop, done, value=value)
+        finally:
+            limiter.release()
+
+    try:
+        loop.run_in_executor(None, run)
+    except BaseException:
+        limiter.release()
+        raise
+    try:
+        return await asyncio.wait_for(done, timeout=_verify_timeout(request))
+    except asyncio.TimeoutError:
+        raise OpenIdError("timeout") from None
+
+
+def _report(
+    loop: asyncio.AbstractEventLoop,
+    done: asyncio.Future[str],
+    *,
+    value: str | None = None,
+    exc: BaseException | None = None,
+) -> None:
+    """Entrega el resultado del hilo al bucle; si ya se agotó el plazo, lo ignora."""
+
+    def settle() -> None:
+        if done.done():
+            return
+        if exc is not None:
+            done.set_exception(exc)
+        else:
+            assert value is not None
+            done.set_result(value)
+
+    try:
+        loop.call_soon_threadsafe(settle)
+    except RuntimeError:  # el bucle ya se cerró (proceso/tests terminando)
+        pass
+
+
 def _client_ip(request: Request, cfg) -> str:
     """IP real del cliente (SPEC-V3 §11): `X-Forwarded-For` solo de proxies fiables."""
     peer = request.client.host if request.client else ""
@@ -99,6 +215,14 @@ def _client_ip(request: Request, cfg) -> str:
 def _error_response() -> HTMLResponse:
     response = HTMLResponse(ERROR_PAGE, status_code=403)
     response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _busy_response() -> HTMLResponse:
+    """Cupo de verificaciones lleno: 503 inmediato, sin pasar por Steam."""
+    response = HTMLResponse(ERROR_PAGE, status_code=503)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Retry-After"] = "1"
     return response
 
 
@@ -222,19 +346,16 @@ async def steam_return(request: Request) -> Response:
     # `app.py` (el integrador la llamará al arrancar; `init` es idempotente).
     users.init(db)
     now = _now(request)
-    state_cookie = request.cookies.get(OID_COOKIE)
     try:
         # Paso 0: la query va como lista de pares; un parámetro repetido es fallo.
         params = steam_openid.parse_query(list(request.query_params.multi_items()))
-        steam64 = steam_openid.verify_return(
-            params,
-            cfg.server.public_url,
-            state_cookie,
-            now,
-            post=_post(request),
-            consume_nonce=_consume_nonce(request, db, now),
-        )
+        # Hallazgo 1 (P0): la E/S con Steam sale del bucle, con cupo global y plazo.
+        steam64 = await _verify_limited(request, params, db, now)
     except OpenIdError as exc:
+        if exc.reason == "busy":
+            # Cupo lleno: 503 inmediato y auditado, sin tocar Steam.
+            _log_failure(request, "busy", result="denied")
+            return _drop_state_cookie(_busy_response())
         _log_failure(request, exc.reason)
         return _drop_state_cookie(_error_response())
 
