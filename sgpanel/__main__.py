@@ -4,6 +4,7 @@
 - `sgpanel set-password` — genera un hash argon2 interactivamente.
 - `sgpanel hash-stdin` — lee una línea de stdin e imprime el hash argon2 (instalador).
 - `sgpanel check-config --config X` — carga y valida `panel.toml` sin arrancar.
+- `sgpanel emergency-link --config X` — enlace de un solo uso para entrar sin Steam (V3 §12).
 - `sgpanel map-from-game --out mapa.png` — PNG del mapa desde el DayZ local.
 """
 
@@ -12,8 +13,9 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+import time
 
-from . import __version__, tls
+from . import __version__, audit, emergency, tls
 from .auth import hash_password
 from .config import ConfigError, load_config
 
@@ -33,7 +35,12 @@ def _serve(argv: list[str]) -> int:
 
     try:
         cfg = load_config(args.config)
-        cfg.validate()
+        # §2: la comprobación del bind se hace sobre el valor EFECTIVO, después
+        # de aplicar `--host`/`--port`; validar antes dejaba pasar un
+        # `tls = "proxy"` con `--host 0.0.0.0`.
+        host = args.host or cfg.server.bind
+        port = args.port or cfg.server.port
+        cfg.validate(effective_bind=host)
     except ConfigError as exc:
         _report_config_error(exc)
         return 2
@@ -45,8 +52,6 @@ def _serve(argv: list[str]) -> int:
         return 2
 
     cfg.ensure_dirs()
-    host = args.host or cfg.server.bind
-    port = args.port or cfg.server.port
 
     print(f"SimpleGroup Panel v{__version__}")
     print(f"  HTTPS: https://{host}:{port}")
@@ -129,6 +134,52 @@ def _check_config(argv: list[str]) -> int:
     return 0
 
 
+def _emergency_link(argv: list[str]) -> int:
+    """Crea un enlace de emergencia de un solo uso e imprime la URL (§12).
+
+    Exige `auth.emergency_link = true`: la configuración es la que decide si el
+    servidor admite este acceso. El token no se audita (la auditoría guarda solo
+    que se creó un enlace y cuándo caduca).
+    """
+    parser = argparse.ArgumentParser(prog="sgpanel emergency-link")
+    parser.add_argument("--config", default="panel.toml", help="ruta de panel.toml")
+    args = parser.parse_args(argv)
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        _report_config_error(exc)
+        return 2
+
+    if not cfg.auth.emergency_link:
+        print(
+            "ERROR: el acceso de emergencia está desactivado "
+            "(auth.emergency_link = false en la configuración)",
+            file=sys.stderr,
+        )
+        return 2
+
+    public_url = (cfg.server.public_url or "").strip().rstrip("/")
+    if not public_url:
+        print(
+            "ERROR: falta server.public_url (el enlace se construye con ella)",
+            file=sys.stderr,
+        )
+        return 2
+
+    now = time.time()
+    token = emergency.create_link(cfg.db_path, now)
+    audit.log_v3(
+        cfg.db_path,
+        "emergency_link_created",
+        target="emergency",
+        detail=f"expires_at={now + emergency.LINK_TTL_S:.0f}",
+        at=now,
+    )
+    print(f"{public_url}/auth/emergency?t={token}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "set-password":
@@ -137,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         return _hash_stdin(args[1:])
     if args and args[0] == "check-config":
         return _check_config(args[1:])
+    if args and args[0] == "emergency-link":
+        return _emergency_link(args[1:])
     if args and args[0] == "map-from-game":
         from .gamemap import cli_main as _map_cli
 
