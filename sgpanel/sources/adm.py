@@ -18,6 +18,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from .. import audit
 
@@ -28,6 +29,14 @@ LINE_RE = re.compile(
     r'^(\d{2}):(\d{2}):(\d{2}) \| Player "(?P<name>[^"]*)" '
     r"\(id=(?P<uid>[A-Za-z0-9_\-=]+)(?: pos=<(?P<pos>[^>]*)>)?\)(?P<tail>.*)$"
 )
+
+#: Prefijo de cualquier línea fechada, encaje o no con `LINE_RE` (por ejemplo
+#: las de StorageLogger `[StorageLog] ...` o las de otros mods). Solo se usa para
+#: entregar al `raw_sink` las líneas que el parser de eventos descarta.
+TIME_PREFIX_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2}) \| ")
+
+#: Línea fechada tal cual: (momento del ADM, texto original completo).
+RawLine = tuple[dt.datetime, str]
 
 KINDS = {
     "is connected": "connected",
@@ -84,8 +93,27 @@ class _AdmParser:
         self.date: dt.date | None = None
         self.prev_time: dt.time | None = None
         self.header = ""
+        # Fechado de TODAS las líneas con hora (no solo las de `Player`), para el
+        # `raw_sink`. Va aparte para que la recolección de líneas crudas no cambie
+        # ni un ápice lo que `parse_adm`/`AdmTailer` devuelven hoy.
+        self._raw_date: dt.date | None = None
+        self._raw_prev: dt.time | None = None
 
-    def feed(self, text: str) -> list[AdmEvent]:
+    def _collect_raw(self, line: str, raw: list[RawLine]) -> None:
+        match = TIME_PREFIX_RE.match(line)
+        if match is None or self._raw_date is None:
+            return
+        hour, minute, second = (int(match.group(i)) for i in (1, 2, 3))
+        try:
+            stamp = dt.time(hour, minute, second)
+        except ValueError:
+            return  # hora imposible: línea rota, sin fecha
+        if self._raw_prev is not None and stamp < self._raw_prev:
+            self._raw_date = self._raw_date + dt.timedelta(days=1)
+        self._raw_prev = stamp
+        raw.append((dt.datetime.combine(self._raw_date, stamp), line))
+
+    def feed(self, text: str, raw: list[RawLine] | None = None) -> list[AdmEvent]:
         events: list[AdmEvent] = []
         for raw_line in text.splitlines():
             line = raw_line.rstrip("\r")
@@ -100,14 +128,21 @@ class _AdmParser:
                     self.date = None
                 self.prev_time = None
                 self.header = header.group(0).strip()
+                self._raw_date = self.date
+                self._raw_prev = None
                 continue
+            if raw is not None:
+                self._collect_raw(line, raw)
             match = LINE_RE.match(line)
             if not match:
                 continue
             hour, minute, second = (int(match.group(i)) for i in (1, 2, 3))
             if self.date is None:
                 continue  # sin fecha de cabecera no se puede fechar la línea
-            stamp = dt.time(hour, minute, second)
+            try:
+                stamp = dt.time(hour, minute, second)
+            except ValueError:
+                continue  # hora imposible (fichero corrupto): no es un evento
             if self.prev_time is not None and stamp < self.prev_time:
                 self.date = self.date + dt.timedelta(days=1)
             self.prev_time = stamp
@@ -135,10 +170,20 @@ def parse_adm(text: str) -> list[AdmEvent]:
 class AdmTailer:
     """Sigue el `.ADM` más reciente y acumula el resumen por jugador."""
 
-    def __init__(self, profile_dir: str | Path | None, pattern: str = "*.ADM", state_db: str | Path | None = None):
+    def __init__(
+        self,
+        profile_dir: str | Path | None,
+        pattern: str = "*.ADM",
+        state_db: str | Path | None = None,
+        raw_sink: Callable[[list[RawLine]], object] | None = None,
+    ):
         self.profile_dir = Path(profile_dir) if profile_dir else None
         self.pattern = pattern or "*.ADM"
         self.state_db = Path(state_db) if state_db else None
+        # Recibe las líneas fechadas del lote nuevo, incluidas las que el parser de
+        # eventos descarta (StorageLogger, otros mods): el registro de
+        # `sources/serverlog.py` se alimenta de este mismo sondeo, sin releer nada.
+        self.raw_sink = raw_sink
         self._path: Path | None = None
         self._offset = 0
         self._parser = _AdmParser()
@@ -215,7 +260,8 @@ class AdmTailer:
             cut = chunk.rfind("\n")
             chunk = chunk[: cut + 1] if cut >= 0 else ""
 
-        new_events = self._parser.feed(chunk) if chunk else []
+        raw: list[RawLine] | None = [] if self.raw_sink is not None else None
+        new_events = self._parser.feed(chunk, raw) if chunk else []
         self._offset += len(chunk)
         for event in new_events:
             self.events.append(event)
@@ -223,6 +269,11 @@ class AdmTailer:
             if self.last_event is None or event.at > self.last_event:
                 self.last_event = event.at
         self._persist_offset()
+        if raw and self.raw_sink is not None:
+            try:
+                self.raw_sink(raw)
+            except Exception:  # noqa: BLE001 - un consumidor roto no tumba el sondeo
+                pass
 
         age = None
         if self.last_event is not None:

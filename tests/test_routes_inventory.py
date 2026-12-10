@@ -69,6 +69,8 @@ V3_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/users/{steam64}/disable"),
     ("GET", "/api/sessions"),
     ("POST", "/api/sessions/{session_id}/close"),
+    # BRIEF h2-events: eventos del servidor (ADM + StorageLogger).
+    ("GET", "/api/server-events"),
 )
 
 V3_ROUTER_MODULES: tuple[str, ...] = ("steam_auth", "me", "access", "sessions", "card")
@@ -92,7 +94,7 @@ def test_app_registers_exactly_the_v2_and_v3_routes(tmp_path: Path):
 
     # Listas ordenadas, no conjuntos: una ruta repetida o una de más/de menos falla aquí.
     assert sorted(actual) == sorted(EXPECTED_ROUTES + V3_ROUTES)
-    assert len(actual) == len(EXPECTED_ROUTES) + len(V3_ROUTES) == 28 + 14
+    assert len(actual) == len(EXPECTED_ROUTES) + len(V3_ROUTES) == 28 + 15
 
 
 def test_v3_routers_are_registered(tmp_path: Path, monkeypatch):
