@@ -30,7 +30,14 @@ from .sources import groups as groups_source
 from .sources import adminqueue, modconfig, playersdb, vehicles
 
 # Única lista blanca: login (sin sesión posible) y su CSS. Todo lo demás exige sesión.
-WHITELIST: set[tuple[str, str]] = {("/login", "GET"), ("/login", "POST")}
+WHITELIST: set[tuple[str, str]] = {
+    ("/login", "GET"),
+    ("/login", "POST"),
+    # V3 §7: login con Steam y acceso de emergencia (públicas por diseño).
+    ("/auth/steam", "GET"),
+    ("/auth/steam/return", "GET"),
+    ("/auth/emergency", "GET"),
+}
 WHITELIST_PREFIXES: tuple[str, ...] = ("/static/login",)
 
 RCON_TTL_OK = 10.0
