@@ -303,6 +303,10 @@ function renderDetail() {
       put($("#player-summary"), playerDetail(p, mapped));
     }
   }
+  if (!player && selected.inventory && state.error) {
+    updateInventoryControls(selected.inventory);
+    return;
+  }
   put($("#detail-overview"), html || '<h2 id="detail-title">Ficha no disponible</h2><p class="secondary">La entidad ya no figura en los datos actuales.</p>');
   $("#player-sections").hidden = !player;
   if (!player) {
@@ -311,8 +315,13 @@ function renderDetail() {
     return;
   }
   if (!selected.inventory || selected.inventory.steam !== player.steam64) {
-    selected.inventory = { steam: player.steam64, pending: false, message: "" };
-    clearInventoryPhoto(selected.inventory);
+    selected.inventory = { steam: player.steam64, name: player.name || player.steam64, pending: false, message: "" };
+    $("#inventory-layout").hidden = true;
+    $("#inventory-truncated").hidden = true;
+    for (const id of ["#inventory-tree", "#inventory-object", "#inventory-cargo", "#inventory-pending-list", "#inventory-order-results"]) put($(id), "");
+    $("#inventory-orders-summary").textContent = "";
+    $("#inventory-orders-jump").hidden = true;
+    notice($("#inventory-orders-error"), "");
     switchPlayerTab($("#player-tab-summary"));
   }
   updateInventoryControls(selected.inventory);
@@ -344,13 +353,10 @@ function switchPlayerTab(tab) {
     $("#" + button.getAttribute("aria-controls")).hidden = !active;
   }
   $("#detail").classList.toggle("inventory-open", inventoryOpen);
-  if (inventoryOpen) updateInventoryAge();
-}
-function clearInventoryPhoto(view) {
-  view.entries = null;
-  $("#inventory-layout").hidden = true;
-  $("#inventory-truncated").hidden = true;
-  for (const id of ["#inventory-origin", "#inventory-tree", "#inventory-object", "#inventory-cargo"]) put($(id), "");
+  if (inventoryOpen) {
+    updateInventoryAge();
+    refreshInventoryOrders();
+  }
 }
 const inventoryChannelDown = "El canal del mod está inactivo. Vuelve a consultar cuando recupere la conexión.";
 const inventoryUnsupported = "El mod no soporta inventario. Para consultarlo, actualiza el mod.";
@@ -358,26 +364,40 @@ const inventoryAbsence = new Map([
   ["not_online", "El jugador no está conectado y no hay foto guardada."],
   ["not_alive", "El jugador está conectado, pero su personaje está muerto."],
 ]);
-function updateInventoryControls(view) {
+const inventoryVerbs = { inventory_add: "añadir objetos", inventory_remove: "quitar objetos", inventory_cancel: "cancelar órdenes" };
+function inventoryGate(view, verb) {
   const channel = state.data?.admin_channel;
-  let gate = "";
-  if (!view.steam) gate = "Se necesita el Steam64 del jugador para consultar su inventario.";
-  else if (!channel) gate = "Aún no se conoce el estado del canal del mod.";
-  else if (!channel.alive) gate = inventoryChannelDown;
-  else if (!channel.actions?.includes("inventory_snapshot")) gate = inventoryUnsupported;
-
+  if (!view.steam) return "Se necesita el Steam64 del jugador para consultar su inventario.";
+  if (!channel) return "Aún no se conoce el estado del canal del mod.";
+  if (!channel.alive) return inventoryChannelDown;
+  if (channel.actions?.includes(verb)) return "";
+  return verb === "inventory_snapshot" ? inventoryUnsupported : `Esta versión del mod no permite ${inventoryVerbs[verb]}.`;
+}
+function updateInventoryControls(view) {
+  const gate = inventoryGate(view, "inventory_snapshot");
+  const addGate = inventoryGate(view, "inventory_add"), removeGate = inventoryGate(view, "inventory_remove");
+  const busy = view.pending || !!view.editing;
   const button = $("#inventory-load");
-  button.disabled = !!gate && !view.pending;
-  button.setAttribute("aria-disabled", String(!!gate || view.pending));
+  button.disabled = !!gate || !!view.editing;
+  button.setAttribute("aria-disabled", String(!!gate || busy));
   button.setAttribute("aria-busy", String(view.pending));
   $("#inventory-load-label").textContent = view.pending ? "Consultando…" : "Consultar inventario";
-  if (!view.entries) {
+  const item = view.entries?.[view.index]?.item;
+  const addressNote = view.photo?.source === "disconnect" && item && !item.path ? "La foto no incluye la ruta de este objeto." : "";
+  $("#inventory-add").disabled = !!addGate || busy;
+  $("#inventory-add").title = addGate;
+  $("#inventory-remove").disabled = !item || !!removeGate || !!addressNote || busy;
+  $("#inventory-remove").title = removeGate || addressNote;
+  notice($("#inventory-address-note"), addressNote);
+  $("#inventory-orders").hidden = !view.steam;
+  if (!view.photo) {
     const caption = view.pending ? "La respuesta puede tardar unos segundos." : view.message ? "Sin foto disponible" : "Sin consultar";
     put($("#inventory-origin"), `<span class="meta">${caption}</span>`);
   }
-  const message = view.pending ? "Consultando el inventario." : [view.message, gate !== view.message && gate].filter(Boolean).join(" ");
+  const channelNotice = gate || (addGate && removeGate ? "Esta versión del mod solo permite consultar el inventario." : addGate || removeGate);
+  const message = channelNotice || (view.pending ? "Consultando el inventario." : view.message);
   const status = $("#inventory-status");
-  status.className = message && !view.pending ? "notice" + (gate || view.error ? " error" : "") : "sr-only";
+  status.className = channelNotice || (message && !view.pending) ? "notice" + (channelNotice || view.error ? " error" : "") : "sr-only";
   const announcement = message || (view.entries ? `Inventario recibido. Objetos en la foto: ${view.entries.length}.` : "");
   if (status.textContent !== announcement) status.textContent = announcement;
 }
@@ -393,11 +413,10 @@ function inventoryFailure(error) {
 }
 async function consultInventory() {
   const view = state.selected?.inventory;
-  if (!view || view.pending || $("#inventory-load").disabled) return;
+  if (!view || view.pending || view.editing || $("#inventory-load").disabled) return;
   view.pending = true;
   view.message = "";
   view.error = false;
-  clearInventoryPhoto(view);
   updateInventoryControls(view);
   try {
     const photo = await request(playerPath(view.steam, "inventory/snapshot"), {});
@@ -411,7 +430,10 @@ async function consultInventory() {
     view.error = !inventoryAbsence.has(error.result);
   } finally {
     view.pending = false;
-    if (state.selected?.inventory === view) updateInventoryControls(view);
+    if (state.selected?.inventory === view) {
+      if (view.message) markInventoryStale(view);
+      updateInventoryControls(view);
+    }
   }
 }
 function updateInventoryAge() {
@@ -422,7 +444,7 @@ function updateInventoryAge() {
   const text = "hace " + age(seconds);
   if (time.textContent !== text) time.textContent = text;
 }
-function inventoryOrigin(photo) {
+function inventoryOrigin(photo, stale = false) {
   const offline = photo.source === "disconnect";
   const stamp = photo.taken_at;
   const date = new Date(typeof stamp === "number" ? stamp * 1000 : Date.parse(stamp));
@@ -433,7 +455,11 @@ function inventoryOrigin(photo) {
     const receipt = offline && !(Number.isFinite(raw) || (typeof raw === "string" && raw.length));
     when = (receipt ? "recibida " : "") + `<time id="inventory-age" datetime="${date.toISOString()}" title="${esc(date.toLocaleString("es-ES"))}">hace ${age(Math.max(0, (Date.now() - date.getTime()) / 1000))}</time>`;
   }
-  return badge(offline ? "Foto al desconectar" : "En vivo", offline ? "warn" : "good") + ` <span aria-hidden="true">·</span> <span>${when}</span>`;
+  const source = offline ? "Foto al desconectar" : stale ? "Capturada en vivo" : "En vivo";
+  return badge(source, offline || stale ? "warn" : "good") + ` <span aria-hidden="true">·</span> <span>${stale ? "Última foto: " : ""}${when}</span>`;
+}
+function markInventoryStale(view) {
+  if (view.photo) put($("#inventory-origin"), inventoryOrigin(view.photo, true));
 }
 function inventoryHealth(item) {
   return item.health01 == null ? null : number.format(item.health01 * 100) + " %";
@@ -445,6 +471,11 @@ function inventoryQuantity(item) {
 function cargoPosition(place) { return `Fila ${place.row + 1}, col. ${place.col + 1}`; }
 function renderInventoryPhoto(view, photo) {
   const { hands, attachments, truncated } = photo.data;
+  const previous = view.entries?.[view.index]?.item;
+  const sameSource = view.photo?.source === photo.source;
+  view.photo = photo;
+  view.message = "";
+  view.error = false;
   view.entries = [];
   function branch(item, slot, parent = null, place = null, cargoNumber = null) {
     const index = view.entries.length;
@@ -471,7 +502,11 @@ function renderInventoryPhoto(view, photo) {
   $("#inventory-truncated").hidden = !truncated;
   $("#inventory-inspector").hidden = !view.entries.length;
   $("#inventory-layout").hidden = false;
-  if (view.entries.length) selectInventoryItem(0);
+  const key = photo.source === "disconnect" ? "path" : "net";
+  const selected = sameSource && previous?.[key] ? view.entries.findIndex(({ item }) =>
+    item.type === previous.type && JSON.stringify(item[key]) === JSON.stringify(previous[key])) : -1;
+  view.index = Math.max(0, selected);
+  if (view.entries.length) selectInventoryItem(view.index);
 }
 function renderInventoryCargo(view, owner) {
   const target = $("#inventory-cargo");
@@ -502,6 +537,7 @@ function renderInventoryCargo(view, owner) {
 function selectInventoryItem(index, opener) {
   const view = state.selected?.inventory, entry = view?.entries?.[index];
   if (!entry) return;
+  view.index = index;
   const { item, slot, parent, place } = entry;
   const fields = [["Ranura", slot], ["Salud", inventoryHealth(item)], ["Cantidad", inventoryQuantity(item)], ["Net", item.net.join(", "), true]];
   if (parent !== null) fields.push(["Contenedor", view.entries[parent].item.type, true]);
@@ -514,6 +550,273 @@ function selectInventoryItem(index, opener) {
   if (opener && !opener.isConnected) {
     $("#inventory-tree [data-inventory-item='" + index + "']").focus();
   }
+  updateInventoryControls(view);
+}
+
+const inventoryOrdersByPlayer = new Map();
+const inventoryActionNames = { inventory_add: "Añadir", inventory_remove: "Quitar" };
+function playerOrders(steam) {
+  if (!inventoryOrdersByPlayer.has(steam)) inventoryOrdersByPlayer.set(steam, { pending: new Map(), results: [], version: 0, loaded: false, error: "" });
+  return inventoryOrdersByPlayer.get(steam);
+}
+function inventoryResult(code, detail) {
+  const changed = code === "not_found" && /character changed/i.test(detail);
+  const obsolete = code === "not_found" || code === "type_mismatch";
+  if (obsolete) return {
+    message: changed ? "El personaje ha cambiado. La orden no se aplicó. Vuelve a consultar el inventario." :
+      "El objeto ya no está ahí. Vuelve a consultar el inventario.",
+    tone: "warn", consult: true,
+  };
+  const messages = {
+    ok: "Orden aplicada.", cancelled: "Orden cancelada.", expired: "La orden caducó tras 30 días.",
+    bad_class: "El mod no reconoce la clase como objeto de inventario.",
+    no_space: "No hay espacio en el destino elegido.", not_online: "El jugador no está conectado.",
+    not_alive: "El personaje está muerto. La orden no se aplicó.",
+  };
+  return { message: messages[code] || "El mod no pudo confirmar la operación.", tone: code === "ok" ? "success" : ["cancelled", "expired"].includes(code) ? "warn" : "error" };
+}
+function inventoryEditFailure(error, verb) {
+  if (error.status === 503) return inventoryChannelDown;
+  if (error.status === 409) return `Esta versión del mod no permite ${inventoryVerbs[verb]}. Actualiza el mod.`;
+  if (error.status === 400) return "El panel rechazó los datos de la orden (400). " + error.message;
+  if (error.status === 404 && verb === "inventory_cancel") return "La orden ya no está pendiente. Consulta su resultado en la ficha.";
+  if (error.status === 502) return "El mod devolvió una foto no válida. Vuelve a consultar el inventario antes de repetir la orden.";
+  return error.result ? inventoryResult(error.result, error.message).message : error.message;
+}
+function renderInventoryOrders(view) {
+  if (!view?.steam || state.selected?.inventory !== view) return;
+  const orders = playerOrders(view.steam), rows = [...orders.pending.values()];
+  const pending = rows.filter((row) => !row.checking).length;
+  setCount("#inventory-orders-count", orders.loaded || rows.length ? pending : null);
+  const jump = $("#inventory-orders-jump");
+  jump.hidden = !rows.length && !orders.results.length;
+  jump.textContent = pending ? (pending === 1 ? "1 orden pendiente" : number.format(pending) + " órdenes pendientes") : "Ver resultados";
+  const summary = rows.length ? "" : orders.loaded ? "Ninguna orden pendiente." : orders.error ? "" : "Consultando…";
+  const status = $("#inventory-orders-summary");
+  if (status.textContent !== summary) status.textContent = summary;
+  const cancelGate = inventoryGate(view, "inventory_cancel");
+  notice($("#inventory-orders-error"), orders.error || (pending && !inventoryGate(view, "inventory_snapshot") ? cancelGate : ""));
+  const focused = document.activeElement?.closest("[data-inventory-cancel]");
+  const body = rows.map((row) => {
+    const disabled = row.cancelling || cancelGate;
+    const label = row.cancelling ? "Cancelación solicitada" : "Cancelar";
+    const control = row.checking ? '<span class="meta">Comprobando resultado…</span>' :
+      `<button type="button" class="button small" aria-haspopup="dialog" data-inventory-cancel="${esc(row.id)}" data-focus="cancel-${esc(row.id)}"
+        aria-label="${esc(label + ' · ' + inventoryActionNames[row.action] + ' ' + row.type)}"${disabled ? " disabled" : ""}>${label}</button>`;
+    return `<tr><td>${timeTag(row.created_iso)}</td><td>${esc(inventoryActionNames[row.action])}</td><td class="mono">${esc(row.type)}</td><td>${control}</td></tr>`;
+  }).join("");
+  put($("#inventory-pending-list"), body ? `<div class="table-wrap"><table aria-label="Órdenes pendientes del jugador">
+    <thead><tr><th>Fecha y hora</th><th>Acción</th><th>Objeto</th><th><span class="sr-only">Gestión de la orden</span></th></tr></thead><tbody>${body}</tbody></table></div>` : "");
+  const results = orders.results.map((row) =>
+    `<li><strong>${esc(inventoryActionNames[row.action])} <span class="mono">${esc(row.type)}</span></strong>
+     <span class="order-outcome ${row.tone}">${esc(row.message)}</span></li>`).join("");
+  put($("#inventory-order-results"), results ? `<h4>Resultados recientes</h4><ul>${results}</ul>` : "");
+  if (focused && document.activeElement === document.body) $("#inventory-orders-title").focus();
+}
+async function refreshInventoryOrders() {
+  const view = state.selected?.inventory;
+  if (!view?.steam || $("#player-inventory").hidden) return;
+  const orders = playerOrders(view.steam), version = ++orders.version;
+  renderInventoryOrders(view);
+  try {
+    const data = await request(playerPath(view.steam, "inventory/pending"));
+    if (version !== orders.version) return;
+    orders.loaded = true;
+    orders.error = "";
+    const ids = new Set(data.pending.map((row) => row.id));
+    for (const row of data.pending) orders.pending.set(row.id, { ...orders.pending.get(row.id), ...row, checking: false });
+    for (const [id, row] of orders.pending) {
+      if (ids.has(id)) continue;
+      // Solo después de que /pending confirme el cierre. El sondeo del servidor conserva así la foto de auditoría.
+      row.checking = true;
+      try {
+        const order = await request("/api/orders/" + encodeURIComponent(id));
+        if (version !== orders.version) return;
+        if (!["ok", "error", "cancelled"].includes(order.status)) continue;
+        const result = inventoryResult(order.result, order.detail);
+        orders.pending.delete(id);
+        orders.results.unshift({ ...row, ...result });
+        if (state.selected?.inventory === view && (result.consult || order.result === "ok")) markInventoryStale(view);
+        if (action?.queueId === id && action.view.steam === view.steam) receipt(action, result.message, result.tone, result.consult);
+      } catch {
+        if (version !== orders.version) return;
+        orders.error = "No se pudo leer un resultado. Se volverá a consultar en la próxima actualización.";
+      }
+    }
+  } catch (error) {
+    if (version !== orders.version) return;
+    orders.error = "No se pudo actualizar la lista de pendientes. " + error.message;
+  }
+  renderInventoryOrders(view);
+}
+function inventoryAddress(view, item, parent = false) {
+  const key = view.photo.source === "disconnect" ? "path" : "net";
+  return { [(parent ? "parent_" : "") + key]: item[key] };
+}
+async function editInventory(spec, payload) {
+  const { view, verb } = spec;
+  view.editing = true;
+  updateInventoryControls(view);
+  try {
+    const response = await request(playerPath(view.steam, "inventory/" + verb.slice("inventory_".length)), { ...payload, confirm: true });
+    if (response.result === "queued") {
+      const orders = playerOrders(view.steam);
+      spec.queueId = response.order_id;
+      const closed = orders.results.find((row) => row.id === spec.queueId);
+      if (closed) return closed;
+      orders.version++;
+      if (!orders.pending.has(spec.queueId)) orders.pending.set(spec.queueId, { id: spec.queueId, action: verb, type: payload.type });
+      renderInventoryOrders(view);
+      return { message: "Se aplicará cuando el jugador vuelva a conectarse.", tone: "warn" };
+    }
+    const result = inventoryResult(response.result, response.detail);
+    if (response.result === "ok") {
+      if (!response.data) throw new Error("Falta la foto actualizada. Vuelve a consultar el inventario.");
+      if (state.selected?.inventory === view) renderInventoryPhoto(view, response);
+      result.message = verb === "inventory_add" ? `Se añadió ${payload.type} al inventario.` : `Se quitó ${payload.type} con todo su contenido.`;
+    } else if (result.consult && state.selected?.inventory === view) {
+      view.message = result.message;
+      view.error = true;
+      markInventoryStale(view);
+    }
+    return result;
+  } finally {
+    view.editing = false;
+    if (state.selected?.inventory === view) updateInventoryControls(view);
+  }
+}
+function removeInventoryItem(opener) {
+  const view = state.selected.inventory, entry = view.entries[view.index];
+  const place = entry.place ? cargoPosition(entry.place) : entry.slot;
+  const location = entry.parent === null ? place : place + " · " + view.entries[entry.parent].item.type;
+  const spec = {
+    view, verb: "inventory_remove", title: "Quitar del inventario", submit: "Quitar objeto",
+    description: `Se quitará ${entry.item.type} del inventario de ${view.name} (${location}). También se borrará todo su contenido, incluidos los cargadores y los adjuntos.`,
+    run: () => editInventory(spec, { type: entry.item.type, ...inventoryAddress(view, entry.item) }),
+  };
+  openAction(spec, opener);
+}
+function addInventoryItem(opener) {
+  const view = state.selected.inventory, item = view.entries?.[view.index]?.item;
+  const container = item && (item.cargo || item.attachments?.length) ? item : null;
+  const canTarget = container && (view.photo.source !== "disconnect" || container.path);
+  const destination = container ? `<fieldset class="presets"><legend>Destino</legend>
+    <label class="preset"><input class="sr-only" type="radio" name="destination" value="player" ${canTarget ? "" : "checked"}><span>Inventario del jugador</span></label>
+    <label class="preset"><input class="sr-only" type="radio" name="destination" value="container" ${canTarget ? "checked" : "disabled"}><span>Dentro de ${esc(container.type)}</span></label></fieldset>
+    ${canTarget ? "" : '<p class="meta">La foto no incluye la ruta del contenedor.</p>'}` : "";
+  const spec = {
+    view, verb: "inventory_add", title: "Añadir objeto", submit: "Añadir objeto",
+    description: `Se añadirá una pieza al inventario de ${view.name}.`,
+    fields: destination + `<div class="field class-field"><label for="inventory-class-input">Clase del objeto</label>
+      <div class="class-input">${icon("search")}<input id="inventory-class-input" name="type" type="text" required maxlength="64" pattern="[A-Za-z0-9_]{1,64}"
+        autocomplete="off" spellcheck="false" placeholder="Buscar o escribir la clase" aria-describedby="inventory-class-hint"
+        role="combobox" aria-autocomplete="list" aria-controls="inventory-class-list" aria-expanded="false">
+        <ul id="inventory-class-list" role="listbox" aria-label="Clases disponibles" hidden></ul></div>
+      <small id="inventory-class-hint" role="status">Consultando las clases disponibles…</small></div>
+      <label class="field">Cantidad (opcional)<input name="quantity" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="Por defecto">
+      <small>Unidades o munición de la pieza. Deja el campo vacío para usar la cantidad del mod.</small></label>`,
+    run: (values) => editInventory(spec, {
+      type: values.get("type"), quantity: values.get("quantity") ? Number(values.get("quantity")) : null,
+      ...(values.get("destination") === "container" ? inventoryAddress(view, container, true) : { parent_net: null }),
+    }),
+  };
+  openAction(spec, opener);
+  if (action === spec) bindInventorySearch();
+}
+function bindInventorySearch() {
+  const input = $("#inventory-class-input"), list = $("#inventory-class-list"), hint = $("#inventory-class-hint");
+  let version = 0, timer, active = -1, available = true;
+  function expand(show) {
+    list.hidden = !show || !list.childElementCount;
+    if (available) input.setAttribute("aria-expanded", String(!list.hidden));
+    if (list.hidden) {
+      list.children[active]?.setAttribute("aria-selected", "false");
+      active = -1;
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+  async function search(sequence) {
+    if (!input.isConnected || input.disabled || !$("#action-dialog").open) return;
+    try {
+      const data = await request("/api/inventory/classes?q=" + encodeURIComponent(input.value));
+      if (!input.isConnected || sequence !== version) return;
+      available = data.available;
+      if (!available) {
+        for (const attr of ["role", "aria-autocomplete", "aria-controls", "aria-expanded"]) input.removeAttribute(attr);
+        input.placeholder = "Escribe la clase exacta";
+        hint.textContent = "Escribe la clase exacta. Configura types_xml en [dayz] para activar el buscador.";
+        return;
+      }
+      list.innerHTML = data.classes.map((name, i) => `<li id="inventory-option-${i}" role="option" aria-selected="false">${esc(name)}</li>`).join("");
+      hint.textContent = data.total ? (data.total > data.classes.length ? `Primeras ${data.classes.length} de ${number.format(data.total)} clases.` :
+        data.total === 1 ? "Una clase disponible." : `${number.format(data.total)} clases disponibles.`) : "Sin coincidencias. Puedes escribir la clase exacta.";
+      expand(document.activeElement === input);
+    } catch {
+      if (input.isConnected && sequence === version) hint.textContent = "No se pudo cargar el catálogo. Puedes escribir la clase exacta.";
+    }
+  }
+  function choose(option) {
+    input.value = option.textContent;
+    input.setCustomValidity("");
+    expand(false);
+    hint.textContent = "Clase seleccionada.";
+  }
+  input.addEventListener("input", () => {
+    if (!available) return;
+    expand(false);
+    list.replaceChildren();
+    hint.textContent = "Buscando clases…";
+    clearTimeout(timer);
+    const sequence = ++version;
+    timer = setTimeout(() => search(sequence), 250);
+  });
+  input.addEventListener("blur", () => expand(false));
+  input.addEventListener("focus", () => expand(available));
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !list.hidden) {
+      event.preventDefault();
+      expand(false);
+    } else if (event.key === "Enter" && active >= 0) {
+      event.preventDefault();
+      choose(list.children[active]);
+    } else if (list.childElementCount && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      expand(true);
+      list.children[active]?.setAttribute("aria-selected", "false");
+      active = event.key === "ArrowDown" ? Math.min(active + 1, list.children.length - 1) : active <= 0 ? list.children.length - 1 : active - 1;
+      const option = list.children[active];
+      option.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    }
+  });
+  list.addEventListener("mousedown", (event) => event.preventDefault());
+  list.addEventListener("click", (event) => {
+    const option = event.target.closest("[role=option]");
+    if (option) choose(option);
+  });
+  input.addEventListener("invalid", () => input.setCustomValidity("Escribe una clase de hasta 64 letras, números o guiones bajos."));
+  input.focus();
+  search(version);
+}
+function cancelInventoryOrder(id, opener) {
+  const view = state.selected.inventory, orders = playerOrders(view.steam), row = orders.pending.get(id);
+  if (!row || row.cancelling || row.checking) return;
+  const spec = {
+    view, verb: "inventory_cancel", title: "Cancelar orden pendiente", submit: "Cancelar orden", dismiss: "Volver",
+    description: `Se solicitará cancelar la orden de ${inventoryActionNames[row.action].toLowerCase()} ${row.type} del jugador ${view.name}.`,
+    run: async () => {
+      await request(playerPath(view.steam, "inventory/pending/" + encodeURIComponent(id) + "/cancel"), { confirm: true });
+      spec.queueId = id;
+      const closed = orders.results.find((item) => item.id === id);
+      if (closed) return closed;
+      orders.version++;
+      if (orders.pending.has(id)) orders.pending.get(id).cancelling = true;
+      renderInventoryOrders(view);
+      return { message: "Cancelación solicitada. El mod confirmará el resultado.", tone: "warn" };
+    },
+  };
+  openAction(spec, opener);
 }
 
 let action = null;
@@ -521,12 +824,15 @@ let sending = false;
 function openAction(spec, opener) {
   if (sending) { toast("Hay una orden en curso."); return; }
   action = spec;
+  $("#action-dialog").classList.toggle("inventory-action", !!spec.verb);
   $("#action-title").textContent = spec.title;
   $("#action-description").textContent = spec.description;
   $("#action-fields").innerHTML = spec.fields || "";
   $("#action-fields").hidden = false;
-  $("#action-cancel").textContent = "Cancelar";
+  $("#action-cancel").textContent = spec.dismiss || "Cancelar";
+  $("#action-consult").hidden = true;
   const submit = $("#action-submit");
+  submit.className = "button " + (spec.verb === "inventory_add" ? "accent" : "danger-primary");
   submit.textContent = spec.submit;
   submit.hidden = false;
   submit.disabled = false;
@@ -534,13 +840,16 @@ function openAction(spec, opener) {
   showDialog($("#action-dialog"), opener);
   ($("#action-fields").querySelector("input:not(:disabled), textarea") || $("#action-cancel")).focus();
 }
-function receipt(spec, message, tone) {
+function receipt(spec, message, tone, consult = false) {
   if (action !== spec || !$("#action-dialog").open) { toast(message, tone === "error"); return; }
   const status = $("#action-status");
   status.className = "notice " + tone;
   notice(status, message);
   $("#action-fields").hidden = true;
   $("#action-submit").hidden = true;
+  $("#action-consult").hidden = !consult || !!inventoryGate(spec.view, "inventory_snapshot");
+  if (spec.verb === "inventory_cancel") $("#action-dialog").opener = $("#inventory-orders-title");
+  if (spec.verb === "inventory_remove") $("#action-dialog").opener = $("#inventory-load");
   $("#action-cancel").textContent = "Cerrar";
   $("#action-cancel").focus();
 }
@@ -557,10 +866,10 @@ async function submitAction(event) {
   notice($("#action-status"), "Enviando la orden…");
   try {
     const result = await spec.run(values);
-    receipt(spec, result.message, result.order ? "" : "success");
+    receipt(spec, result.message, result.tone || (result.order ? "" : "success"), result.consult);
     if (result.order) watchOrder(spec, result.order);
   } catch (error) {
-    receipt(spec, error.message, "error");
+    receipt(spec, spec.verb ? inventoryEditFailure(error, spec.verb) : error.message, "error");
   } finally {
     sending = false;
     refresh();
@@ -1046,6 +1355,7 @@ async function refresh(retryImage = false) {
       } catch (error) { state.data = null; state.error = error.message; }
       notice($("#state-error"), state.error ? "No se pudo actualizar el estado del servidor. " + state.error : "");
       renderHealth(); renderPlayers(); renderGroups(); renderDetail();
+      await refreshInventoryOrders();
       await loadView(state.tab, retryMissingImage);
     } while (refreshAgain);
   } finally {
@@ -1090,6 +1400,19 @@ function setup() {
   bindTabs($$(".tab"), (tab) => switchTab(tab.dataset.tab));
   bindTabs($$("#player-tabs [role=tab]"), switchPlayerTab);
   $("#inventory-load").addEventListener("click", consultInventory);
+  $("#inventory-add").addEventListener("click", (event) => addInventoryItem(event.currentTarget));
+  $("#inventory-remove").addEventListener("click", (event) => removeInventoryItem(event.currentTarget));
+  $("#inventory-orders-jump").addEventListener("click", () => $("#inventory-orders-title").focus());
+  $("#inventory-pending-list").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-inventory-cancel]");
+    if (button && !button.disabled) cancelInventoryOrder(button.dataset.inventoryCancel, button);
+  });
+  $("#action-consult").addEventListener("click", () => {
+    if (action?.view !== state.selected?.inventory) return;
+    $("#action-dialog").opener = $("#inventory-load");
+    $("#action-dialog").close();
+    consultInventory();
+  });
   $("#inventory-layout").addEventListener("click", (event) => {
     const item = event.target.closest("button[data-inventory-item]");
     if (item) selectInventoryItem(Number(item.dataset.inventoryItem), item);

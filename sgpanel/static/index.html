@@ -143,8 +143,14 @@
       <section id="player-summary" role="tabpanel" aria-labelledby="player-tab-summary"></section>
       <section id="player-inventory" role="tabpanel" aria-labelledby="player-tab-inventory" hidden>
         <div class="inventory-toolbar">
-          <div><h3>Foto del inventario</h3><div id="inventory-origin"></div></div>
-          <button id="inventory-load" type="button" class="button"><span data-icon="refresh"></span><span id="inventory-load-label">Consultar inventario</span></button>
+          <div><h3>Foto del inventario</h3><div class="inventory-photo-meta">
+            <div id="inventory-origin"></div>
+            <button id="inventory-orders-jump" type="button" aria-controls="inventory-orders" hidden></button>
+          </div></div>
+          <div class="inventory-tools">
+            <button id="inventory-load" type="button" class="button"><span data-icon="refresh"></span><span id="inventory-load-label">Consultar inventario</span></button>
+            <button id="inventory-add" type="button" class="button accent" aria-haspopup="dialog"><span data-icon="plus"></span>Añadir objeto</button>
+          </div>
         </div>
         <p id="inventory-status" role="status" aria-atomic="true"></p>
         <p id="inventory-truncated" class="notice warn" hidden>Inventario recortado (más de 400 objetos o 6 niveles).</p>
@@ -154,8 +160,21 @@
             <h3 id="inventory-detail-title">Detalle del objeto</h3>
             <div id="inventory-object" aria-live="polite" aria-atomic="true"></div>
             <div id="inventory-cargo"></div>
+            <div class="inventory-object-actions">
+              <button id="inventory-remove" type="button" class="button small danger" aria-haspopup="dialog"><span data-icon="minus"></span>Quitar del inventario</button>
+              <p id="inventory-address-note" class="meta" hidden></p>
+            </div>
           </section>
         </div>
+        <section id="inventory-orders" class="card inventory-orders" aria-labelledby="inventory-orders-title">
+          <div class="card-bar">
+            <h3 id="inventory-orders-title" tabindex="-1"><span data-icon="log"></span>Órdenes pendientes <span id="inventory-orders-count" class="count">—</span></h3>
+            <span id="inventory-orders-summary" class="meta" role="status"></span>
+          </div>
+          <p id="inventory-orders-error" class="notice error" role="status" hidden></p>
+          <div id="inventory-pending-list"></div>
+          <div id="inventory-order-results" aria-live="polite" aria-relevant="additions text"></div>
+        </section>
       </section>
     </div>
   </div>
@@ -169,7 +188,7 @@
       <div id="action-fields"></div>
       <p id="action-status" class="notice" role="status" hidden></p>
     </div>
-    <div class="dialog-foot"><button id="action-cancel" class="button" type="button" data-close>Cancelar</button><button id="action-submit" class="button danger-primary" type="submit">Confirmar</button></div>
+    <div class="dialog-foot"><button id="action-cancel" class="button" type="button" data-close>Cancelar</button><button id="action-consult" class="button accent" type="button" hidden>Consultar inventario</button><button id="action-submit" class="button danger-primary" type="submit">Confirmar</button></div>
   </form>
 </dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
