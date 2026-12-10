@@ -125,6 +125,97 @@ def test_init_db_crea_las_columnas_en_una_bd_nueva(tmp_path):
     assert {"steam64", "session_id", "ip"} <= _columns(db)
 
 
+# -- migración concurrente (BRIEF 15) ---------------------------------------
+
+
+def test_migracion_bloquea_la_bd_mientras_corre(tmp_path, monkeypatch):
+    """Inspección, `ALTER` e índices van en un `BEGIN IMMEDIATE`.
+
+    Durante la migración, otra conexión no puede abrir una transacción de
+    escritura: se serializa (antes, los `ALTER` corrían en autocommit y dos
+    procesos podían chocar).
+    """
+    db = tmp_path / "panel.db"
+    _v2_db_with_rows(db)
+    real = audit._add_columns
+    checked: list[bool] = []
+
+    def checking(conn, table, migrations):
+        real(conn, table, migrations)
+        if table == "audit" and not checked:
+            other = sqlite3.connect(str(db), timeout=0.05)
+            try:
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    other.execute("BEGIN IMMEDIATE")
+            finally:
+                other.close()
+            checked.append(True)
+
+    monkeypatch.setattr(audit, "_add_columns", checking)
+    audit.init_db(db)
+
+    assert checked == [True]
+    assert {"steam64", "session_id", "ip"} <= _columns(db)
+
+
+def test_migracion_tolera_columna_duplicada(tmp_path, monkeypatch):
+    """Si otro proceso se adelantó y añadió la columna, no es un fallo.
+
+    La segunda conexión añade `steam64` antes; la inspección de la migración
+    ve el esquema viejo (como si se hubiera leído antes de ese `ALTER`), así
+    que el `ALTER` choca con «duplicate column» y la migración sigue.
+    """
+    db = tmp_path / "panel.db"
+    _v2_db_with_rows(db)
+    other = sqlite3.connect(str(db))
+    try:
+        other.execute("ALTER TABLE audit ADD COLUMN steam64 TEXT NOT NULL DEFAULT ''")
+        other.commit()
+    finally:
+        other.close()
+
+    real_columns = audit._columns
+
+    def stale(conn, table):
+        cols = real_columns(conn, table)
+        if table == "audit":
+            return cols - {"steam64", "session_id", "ip"}
+        return cols
+
+    monkeypatch.setattr(audit, "_columns", stale)
+    audit.init_db(db)  # no lanza
+
+    assert {"steam64", "session_id", "ip"} <= _columns(db)
+    # Las filas V2 siguen ahí y la columna preexistente no se duplica.
+    assert len(audit.query(db)) == 3
+
+
+def test_migracion_es_atomica_si_un_alter_falla(tmp_path, monkeypatch):
+    """Un fallo a mitad de la migración no deja el esquema a medias."""
+    db = tmp_path / "panel.db"
+    _v2_db_with_rows(db)
+    # Una columna de prueba en la primera tabla que se migra (inventory_ops).
+    monkeypatch.setattr(audit, "INVENTORY_OP_MIGRATIONS", {"__prueba": "TEXT"})
+    real_columns = audit._columns
+
+    def failing(conn, table):
+        if table == "incidents":  # la segunda tabla: ya hubo un ALTER
+            raise sqlite3.OperationalError("fallo simulado de migración")
+        return real_columns(conn, table)
+
+    monkeypatch.setattr(audit, "_columns", failing)
+    with pytest.raises(sqlite3.OperationalError):
+        audit.init_db(db)
+
+    conn = sqlite3.connect(str(db))
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(inventory_ops)")}
+    finally:
+        conn.close()
+    assert "__prueba" not in columns, "el ALTER de la primera tabla se deshizo"
+    assert "steam64" not in _columns(db)
+
+
 # -- escritor transaccional --------------------------------------------------
 
 

@@ -198,20 +198,48 @@ def init_db(db_path: str | Path) -> None:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Añade a una BD antigua las columnas nuevas (V2b, V2t y V3). Idempotente."""
-    _add_columns(conn, "inventory_ops", INVENTORY_OP_MIGRATIONS)
-    _add_columns(conn, "incidents", INCIDENT_MIGRATIONS)
-    _add_columns(conn, "audit", AUDIT_MIGRATIONS)
-    # Índices de la consulta de la V3 (`query`) y de la purga por retención.
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_steam64_at ON audit(steam64, at)")
+    """Añade a una BD antigua las columnas nuevas (V2b, V2t y V3). Idempotente.
+
+    La inspección de columnas, los `ALTER` y los índices van en **un mismo
+    `BEGIN IMMEDIATE`** (BRIEF 15): dos procesos que abren la misma BD V2 se
+    serializan y ninguno ve el esquema a medias. `_add_columns` tolera además
+    «duplicate column» por si otro escritor se adelantó entre la inspección y
+    el `ALTER`.
+    """
+    if conn.in_transaction:  # `executescript` ya confirmó; por si acaso
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _add_columns(conn, "inventory_ops", INVENTORY_OP_MIGRATIONS)
+        _add_columns(conn, "incidents", INCIDENT_MIGRATIONS)
+        _add_columns(conn, "audit", AUDIT_MIGRATIONS)
+        # Índices de la consulta de la V3 (`query`) y de la purga por retención.
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_steam64_at ON audit(steam64, at)")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Nombres de columna de `table` (vacío si la tabla no existe)."""
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
 def _add_columns(conn: sqlite3.Connection, table: str, migrations: dict[str, str]) -> None:
-    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    existing = _columns(conn, table)
     for name, ddl in migrations.items():
-        if name not in existing:
+        if name in existing:
+            continue
+        try:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+        except sqlite3.OperationalError as exc:
+            # Otro inicializador pudo añadirla entre la inspección y el ALTER
+            # (BRIEF 15): la columna ya está, la migración sigue.
+            if "duplicate column" not in str(exc).lower():
+                raise
+        existing.add(name)
 
 
 def log(
@@ -753,6 +781,107 @@ def update_order(
         return cursor.rowcount == 1
     finally:
         conn.close()
+
+
+#: Marcador de «no tocar» para `commit_order_result(photo_after=...)`.
+UNSET = object()
+
+
+def commit_order_result(
+    db_path: str | Path,
+    order_id: str,
+    *,
+    status: str,
+    result: str = "",
+    detail: str = "",
+    updated: float | None = None,
+    expected: tuple[str, ...] = ("pending", "unknown"),
+    entry: AuditEntry | None = None,
+    photo: dict[str, Any] | None = None,
+    photo_after: Any = UNSET,
+    op: dict[str, Any] | None = None,
+) -> bool:
+    """Finalizador único de una orden: una transacción y **después** el fichero.
+
+    Confirma en un solo `BEGIN IMMEDIATE` el estado de `admin_orders`, la foto
+    nueva de `inventory_photos`, la foto «de después» de una edición y el cierre
+    de `inventory_ops`, y la entrada de auditoría (`entry`, escrita con
+    `writer`). El llamador consume `outbox/<id>.json` **solo** si esto devuelve
+    True: si la transacción falla, el resultado sigue en el fichero y se
+    reintenta (SPEC-V3 §6, BRIEF 9).
+
+    - `photo`: `{"steam64", "source", "data"}` o None (no hay foto nueva).
+    - `photo_after`: dato de la foto «después»; `UNSET` = no tocar esa columna.
+    - `op`: `{"result", "object_count", "detail"}` o None. Una fila cerrada por
+      plazo (`cancelled`) se reabre al confirmarse el resultado real.
+
+    Devuelve False —sin escribir nada— si otro hilo/proceso ya cerró la orden.
+    """
+    stamp = time.time() if updated is None else float(updated)
+    init_db(db_path)
+    markers = ", ".join("?" for _ in expected) or "''"
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = conn.execute(
+                f"UPDATE admin_orders SET status = ?, result = ?, detail = ?, updated = ? "
+                f"WHERE id = ? AND status IN ({markers})",
+                (status, result, detail, stamp, order_id, *expected),
+            )
+            if cursor.rowcount != 1:  # otro hilo/proceso cerró antes: no duplicar
+                conn.rollback()
+                return False
+            if photo is not None:
+                conn.execute(
+                    "INSERT INTO inventory_photos (steam64, at, source, data) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(steam64) DO UPDATE SET at = excluded.at, source = excluded.source, "
+                    "data = excluded.data",
+                    (
+                        str(photo.get("steam64") or ""),
+                        stamp,
+                        str(photo.get("source") or ""),
+                        pack_photo(photo.get("data")),
+                    ),
+                )
+            if photo_after is not UNSET:
+                conn.execute(
+                    "UPDATE inventory_ops SET photo_after = ? WHERE order_id = ?",
+                    (None if photo_after is None else pack_photo(photo_after), order_id),
+                )
+            if op is not None:
+                _finish_op(conn, order_id, stamp, op)
+            if entry is not None:
+                writer(conn, entry)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
+    return True
+
+
+def _finish_op(
+    conn: sqlite3.Connection, order_id: str, stamp: float, op: dict[str, Any]
+) -> None:
+    """Cierra la fila de `inventory_ops` de la orden (idempotente).
+
+    Misma regla que `finish_inventory_op` (solo la primera vez), ampliada a la
+    fila que el cierre por plazo dejó en `cancelled`: el resultado real que
+    llega después la reabre.
+    """
+    conn.execute(
+        "UPDATE inventory_ops SET result = ?, object_count = ?, detail = ?, finished = ? "
+        "WHERE order_id = ? AND (finished IS NULL OR result = 'cancelled')",
+        (
+            str(op.get("result") or ""),
+            op.get("object_count"),
+            str(op.get("detail") or ""),
+            stamp,
+            order_id,
+        ),
+    )
 
 
 # -- eventos del mod (V2c, SPEC-V2 §3) --------------------------------------
