@@ -12,6 +12,7 @@ Reglas de concesión y revocación (la misma regla para las dos, §4):
 - Hace falta ``perms.grant``; el dueño lo tiene implícito.
 - Solo se concede (o revoca) lo que uno tiene.
 - ``perms.grant`` solo lo concede un dueño.
+- Un permiso que el dueño revocó a esa cuenta (veto, §4) solo lo devuelve un dueño.
 - Permiso desconocido: no.
 """
 
@@ -75,6 +76,7 @@ REASON_TARGET_OWNER = "el objetivo es dueño: sus permisos son irrevocables"
 REASON_NEED_GRANT = f"permiso requerido: {PERM_GRANT}"
 REASON_GRANT_OWNER_ONLY = f"solo un dueño concede {PERM_GRANT}"
 REASON_NOT_HELD = "no puedes conceder un permiso que no tienes"
+REASON_VETO = "el dueño revocó este permiso a esa cuenta (veto): solo un dueño puede volver a concederlo"
 
 
 def effective(granted: Iterable[str], is_owner: bool) -> frozenset[str]:
@@ -95,11 +97,16 @@ def can_grant(
     target_is_owner: bool,
     actor_steam64: str,
     target_steam64: str,
+    *,
+    vetoed: bool = False,
 ) -> tuple[bool, str]:
     """¿Puede ``actor_steam64`` conceder o revocar ``perm`` a ``target_steam64``?
 
     Devuelve ``(ok, motivo)``; el motivo es ``"ok"`` o una descripción corta de la regla que lo
     impide (sin datos personales más allá de los Steam64 que ya recibe).
+
+    ``vetoed`` dice si el dueño revocó antes ese permiso a esa cuenta (§4: veto). Solo se pasa al
+    conceder: revocar no devuelve nada, y un veto vivo y una concesión viva se excluyen.
     """
     if perm not in _PERMISSION_SET:
         return False, f"{REASON_UNKNOWN}: {perm}"
@@ -111,6 +118,8 @@ def can_grant(
         return False, REASON_NEED_GRANT
     if perm == PERM_GRANT and not actor_is_owner:
         return False, REASON_GRANT_OWNER_ONLY
+    if vetoed and not actor_is_owner:
+        return False, REASON_VETO
     if not actor_is_owner and perm not in actor_perms:
         return False, REASON_NOT_HELD
     return True, REASON_OK

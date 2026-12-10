@@ -252,6 +252,140 @@ def test_revocar_solo_el_permiso_pedido(db: Path) -> None:
     assert users.grants_of(db, STEAM64) == frozenset({"players.view"})
 
 
+# -- vetos del dueño (hallazgo 3 de Sol) -------------------------------------
+
+
+def test_init_crea_la_tabla_de_vetos(db: Path) -> None:
+    conn = audit.connect(db)
+    try:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(grant_vetoes)")}
+        pk = [row["name"] for row in conn.execute("PRAGMA table_info(grant_vetoes)") if row["pk"]]
+    finally:
+        conn.close()
+    assert cols == {"steam64", "perm", "by", "at"}
+    assert pk == ["steam64", "perm"]
+
+
+def test_revocar_como_dueno_deja_veto_y_el_dueno_lo_levanta_al_conceder(db: Path) -> None:
+    write, _ = memory_writer()
+    users.grant(db, STEAM64, "audit.view", OWNER, T0, write)
+
+    assert users.revoke(db, STEAM64, "audit.view", OWNER, T0 + 5, write, by_owner=True) is True
+
+    assert users.has_veto(db, STEAM64, "audit.view") is True
+    assert users.has_veto(db, STEAM64, "map.view") is False  # el veto es por permiso
+
+    users.grant(db, STEAM64, "audit.view", OWNER, T0 + 10, write, by_owner=True)
+    assert users.grants_of(db, STEAM64) == frozenset({"audit.view"})
+    assert users.has_veto(db, STEAM64, "audit.view") is False
+
+
+def test_revocar_sin_ser_dueno_no_deja_veto(db: Path) -> None:
+    delegate = Actor(steam64=OTHER64, session_id="fedcba9876543210", ip="192.0.2.20")
+    write, _ = memory_writer()
+    users.grant(db, STEAM64, "map.view", OWNER, T0, write)
+
+    assert users.revoke(db, STEAM64, "map.view", delegate, T0 + 1, write) is True
+
+    assert users.has_veto(db, STEAM64, "map.view") is False
+
+
+def test_conceder_sin_ser_dueno_no_levanta_el_veto(db: Path) -> None:
+    # La regla de §4 no deja llegar aquí (la ruta responde 403); la persistencia no inventa
+    # política: el veto sigue hasta que conceda un dueño.
+    delegate = Actor(steam64=OTHER64, session_id="fedcba9876543210", ip="192.0.2.20")
+    write, _ = memory_writer()
+    users.grant(db, STEAM64, "audit.view", OWNER, T0, write)
+    users.revoke(db, STEAM64, "audit.view", OWNER, T0 + 1, write, by_owner=True)
+
+    users.grant(db, STEAM64, "audit.view", delegate, T0 + 2, write)
+
+    assert users.has_veto(db, STEAM64, "audit.view") is True
+
+
+def test_revocar_lo_que_no_habia_no_deja_veto(db: Path) -> None:
+    write, _ = memory_writer()
+
+    assert users.revoke(db, STEAM64, "map.view", OWNER, T0, write, by_owner=True) is False
+
+    assert users.has_veto(db, STEAM64, "map.view") is False
+
+
+def test_el_veto_no_sobrevive_a_un_rollback(db: Path) -> None:
+    write, _ = memory_writer()
+    users.grant(db, STEAM64, "audit.view", OWNER, T0, write)
+
+    with pytest.raises(RuntimeError, match="auditoría caída"):
+        users.revoke(db, STEAM64, "audit.view", OWNER, T0 + 1, failing_writer(), by_owner=True)
+
+    assert users.grants_of(db, STEAM64) == frozenset({"audit.view"})
+    assert users.has_veto(db, STEAM64, "audit.view") is False
+
+
+# -- la regla se re-evalúa en la transacción (hallazgo 4 de Sol) -------------
+
+
+def test_authorize_corre_dentro_de_la_transaccion_y_un_no_no_deja_nada(db: Path) -> None:
+    write, entries = memory_writer()
+    seen: list[tuple[sqlite3.Connection, str, set[str]]] = []
+
+    def deny(conn: sqlite3.Connection, perm: str) -> tuple[bool, str]:
+        # La conexión es la del escritor: ve la transacción abierta.
+        seen.append((conn, perm, {row["perm"] for row in conn.execute("SELECT perm FROM grants")}))
+        return False, "motivo de prueba"
+
+    with pytest.raises(users.Denied) as caught:
+        users.grant(db, STEAM64, "players.kick", OWNER, T0, write, authorize=deny)
+
+    assert caught.value.reason == "motivo de prueba"
+    assert isinstance(caught.value, PermissionError)
+    assert len(seen) == 1 and seen[0][1] == "players.kick"
+    assert seen[0][2] == set()
+    assert users.grants_of(db, STEAM64) == frozenset()
+    assert entries == []
+
+
+def test_authorize_que_dice_no_no_levanta_el_veto(db: Path) -> None:
+    write, _ = memory_writer()
+    users.grant(db, STEAM64, "audit.view", OWNER, T0, write)
+    users.revoke(db, STEAM64, "audit.view", OWNER, T0 + 1, write, by_owner=True)
+
+    with pytest.raises(users.Denied):
+        users.grant(
+            db, STEAM64, "audit.view", OWNER, T0 + 2, write,
+            by_owner=True,
+            authorize=lambda conn, perm: (False, "no"),
+        )
+
+    assert users.grants_of(db, STEAM64) == frozenset()
+    assert users.has_veto(db, STEAM64, "audit.view") is True
+
+
+def test_authorize_que_dice_no_deja_la_concesion_al_revocar(db: Path) -> None:
+    write, entries = memory_writer()
+    users.grant(db, STEAM64, "players.kick", OWNER, T0, write)
+    entries.clear()
+
+    with pytest.raises(users.Denied):
+        users.revoke(
+            db, STEAM64, "players.kick", OWNER, T0 + 1, write,
+            authorize=lambda conn, perm: (False, "sesión cerrada"),
+        )
+
+    assert users.grants_of(db, STEAM64) == frozenset({"players.kick"})
+    assert entries == []
+
+
+def test_authorize_que_dice_si_no_cambia_el_efecto(db: Path) -> None:
+    write, entries = memory_writer()
+    users.grant(
+        db, STEAM64, "players.kick", OWNER, T0, write,
+        authorize=lambda conn, perm: (True, "ok"),
+    )
+    assert users.grants_of(db, STEAM64) == frozenset({"players.kick"})
+    assert [entry.action for entry in entries] == ["grant"]
+
+
 # -- deshabilitar -------------------------------------------------------------
 
 
