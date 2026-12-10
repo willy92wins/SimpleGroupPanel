@@ -35,6 +35,10 @@ KINDS = {
     "is connecting": "connecting",
 }
 
+# Únicos formatos que se persisten (SPEC-V3 §9): el lote nuevo que expone
+# `poll()` se limita a ellos, igual que hace `admstore.ingest`.
+PERSISTED_KINDS = ("connected", "disconnected")
+
 
 @dataclass(frozen=True)
 class AdmEvent:
@@ -55,6 +59,12 @@ class AdmState:
     last_event: dt.datetime | None = None
     age_seconds: float | None = None
     error: str = ""
+    # V3 §9: lo que necesita el productor persistente para cada sondeo.
+    # `events` sigue siendo el acumulado (reset/reglas lo usan); `new_events`
+    # es solo el lote de este sondeo, limitado a connected/disconnected.
+    file: str = ""
+    header: str = ""
+    new_events: list[AdmEvent] = field(default_factory=list)
 
 
 def _position(raw: str | None) -> tuple[float, float, float] | None:
@@ -73,6 +83,7 @@ class _AdmParser:
     def __init__(self) -> None:
         self.date: dt.date | None = None
         self.prev_time: dt.time | None = None
+        self.header = ""
 
     def feed(self, text: str) -> list[AdmEvent]:
         events: list[AdmEvent] = []
@@ -88,6 +99,7 @@ class _AdmParser:
                 except ValueError:
                     self.date = None
                 self.prev_time = None
+                self.header = header.group(0).strip()
                 continue
             match = LINE_RE.match(line)
             if not match:
@@ -135,6 +147,11 @@ class AdmTailer:
         self.last_event: dt.datetime | None = None
         self.error = ""
 
+    @property
+    def header(self) -> str:
+        """Cabecera «AdminLog started on ...» del fichero que se está siguiendo."""
+        return self._parser.header
+
     def _reset(self, path: Path) -> None:
         self._path = path
         self._offset = 0
@@ -178,7 +195,14 @@ class AdmTailer:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
             self.error = str(exc)
-            return AdmState(status="error", path=path, error=str(exc), latest=dict(self.latest))
+            return AdmState(
+                status="error",
+                path=path,
+                error=str(exc),
+                latest=dict(self.latest),
+                file=path.name,
+                header=self.header,
+            )
 
         if len(text) < self._offset:  # truncado: releer desde el principio
             self._reset(path)
@@ -210,4 +234,7 @@ class AdmTailer:
             latest=dict(self.latest),
             last_event=self.last_event,
             age_seconds=age,
+            file=path.name,
+            header=self.header,
+            new_events=[e for e in new_events if e.kind in PERSISTED_KINDS],
         )
