@@ -217,8 +217,8 @@ Las demás secciones (`[dayz]`, `[rcon]`, `[reset]`, `[map]`, `[incidents]`) se
 quedan como en la V2. `[dayz] adm_timezone` (nueva) dice en qué zona está la
 hora del `.ADM`: `"local"` por defecto (la de la máquina del servidor, que es
 la que DayZ usa al escribir el fichero) o un nombre IANA (`"Europe/Madrid"`) si
-el panel corre en otra zona —en Windows los nombres IANA necesitan el paquete
-`tzdata`—; un nombre desconocido impide arrancar. Arranque
+el panel corre en otra zona —en Windows los nombres IANA salen del paquete
+`tzdata`, que el ejecutable ya incluye—; un nombre desconocido impide arrancar. Arranque
 fail-closed (`sgpanel/config.py:277` y
 `sgpanel/config.py:292`): con `mode = "steam"` el panel **no arranca** sin
 `public_url` https ni sin al menos un `owner_steam64` válido, y con

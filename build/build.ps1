@@ -65,6 +65,7 @@ Step "Compilando sgpanel-server.exe (--onefile --console)"
     --specpath $SpecDir `
     --paths $Root `
     --collect-all uvicorn `
+    --collect-data tzdata `
     --add-data "$Root\sgpanel\static;sgpanel\static" `
     (Join-Path $BuildDir "entry_server.py")
 if ($LASTEXITCODE -ne 0) { Fail "PyInstaller (servidor) falló" }
