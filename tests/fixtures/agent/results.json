@@ -12,7 +12,8 @@
    "ok": true,
    "detail": "",
    "data": {
-    "bans": []
+    "guid_bans": [],
+    "ip_bans": []
    }
   }
  ]
