@@ -11,6 +11,7 @@ import datetime as dt
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -23,11 +24,14 @@ STEAM64 = "76561190000000001"
 OTHER64 = "76561190000000002"
 T0 = 1_800_000_000.0
 
+#: Respuesta real de `?xml=1`, recortada (BRIEF H3): nombre y foto en el mismo XML.
+AVATAR = "https://avatars.akamai.steamstatic.com/c5d5d5d5d5d5d5d5d5d5d5d5d5d5d5426_medium.jpg"
 PROFILE_XML = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     "<profile>\n"
     "  <steamID64>76561190000000001</steamID64>\n"
     "  <steamID><![CDATA[Dev]]></steamID>\n"
+    f"  <avatarMedium><![CDATA[{AVATAR}]]></avatarMedium>\n"
     "  <onlineState>offline</onlineState>\n"
     "</profile>\n"
 )
@@ -50,6 +54,16 @@ class FakeGet:
 
 def xml_with(text: str) -> str:
     return f"<profile><steamID64>{STEAM64}</steamID64><steamID><![CDATA[{text}]]></steamID></profile>"
+
+
+def xml_profile(name: str | None = "Dev", avatar: str | None = AVATAR) -> str:
+    """Perfil XML con (o sin) `<steamID>` y `<avatarMedium>`."""
+    parts = [f"<steamID64>{STEAM64}</steamID64>"]
+    if name is not None:
+        parts.append(f"<steamID><![CDATA[{name}]]></steamID>")
+    if avatar is not None:
+        parts.append(f"<avatarMedium><![CDATA[{avatar}]]></avatarMedium>")
+    return "<profile>" + "".join(parts) + "</profile>"
 
 
 # -- fetch_steam_name --------------------------------------------------------
@@ -134,35 +148,170 @@ def test_fetch_tolera_namespaces_en_el_xml() -> None:
     assert names.fetch_steam_name(STEAM64, http_get=FakeGet(body=body)) == "Nexo"
 
 
+# -- perfil: nombre y foto en la misma petición (BRIEF H3 §1) ----------------
+
+
+def test_fetch_del_perfil_trae_nombre_y_foto_con_una_sola_peticion() -> None:
+    get = FakeGet()
+
+    profile = names.fetch_steam_profile(STEAM64, http_get=get)
+
+    assert profile == names.SteamProfile(name="Dev", avatar_url=AVATAR)
+    assert get.calls == [(f"https://steamcommunity.com/profiles/{STEAM64}/?xml=1", 5.0)]
+
+
+def test_fetch_del_perfil_sin_avatar_da_nombre_si_y_avatar_vacio() -> None:
+    """XML sin `<avatarMedium>`: el nombre vale y la foto queda `""`, no es un fallo."""
+    get = FakeGet(body=xml_profile("Dev", avatar=None))
+
+    profile = names.fetch_steam_profile(STEAM64, http_get=get)
+
+    assert profile is not None
+    assert (profile.name, profile.avatar_url) == ("Dev", "")
+    assert len(get.calls) == 1
+
+
+def test_fetch_del_perfil_sin_nombre_es_un_intento_fallido() -> None:
+    assert names.fetch_steam_profile(STEAM64, http_get=FakeGet(body=xml_profile(None))) is None
+    assert (
+        names.fetch_steam_profile(STEAM64, http_get=FakeGet(body=xml_profile("   "))) is None
+    )
+
+
+def test_fetch_del_perfil_cuenta_los_bytes_igual_que_el_nombre() -> None:
+    huge = xml_profile().encode() + b" " * (names.MAX_RESPONSE_BYTES + 1)
+
+    assert names.fetch_steam_profile(STEAM64, http_get=FakeGet(body=huge)) is None
+
+
+def test_fetch_del_perfil_con_steam64_invalido_no_llama_a_http_get() -> None:
+    get = FakeGet()
+
+    assert names.fetch_steam_profile("123", http_get=get) is None
+    assert get.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://evil.example/a.jpg",
+        "https://steamstatic.com.evil.example/a.jpg",
+        "http://avatars.akamai.steamstatic.com/a.jpg",
+        "https://user@avatars.akamai.steamstatic.com/a.jpg",
+        "https://user:clave@avatars.akamai.steamstatic.com/a.jpg",
+        "https://avatars.akamai.steamstatic.com:8443/a.jpg",
+        "https://steamstatic.com/a.jpg",
+        "//avatars.akamai.steamstatic.com/a.jpg",
+        "https://evil.example/?url=https://avatars.akamai.steamstatic.com/a.jpg",
+        "javascript:alert(1)",
+        "",
+        None,
+    ],
+    ids=[
+        "otro-host",
+        "sufijo-tramposo",
+        "sin-https",
+        "con-usuario",
+        "con-credenciales",
+        "puerto-raro",
+        "host-sin-subdominio",
+        "sin-esquema",
+        "url-en-la-query",
+        "javascript",
+        "vacia",
+        "none",
+    ],
+)
+def test_avatar_rechaza_lo_que_no_es_una_foto_de_steam(bad: object) -> None:
+    """Host ajeno, prefijo tramposo, `http`, credenciales o puerto: según la foto, nada."""
+    assert names.clean_avatar_url(bad) == ""
+    avatar = bad if isinstance(bad, str) else None
+    profile = names.fetch_steam_profile(STEAM64, http_get=FakeGet(body=xml_profile("Dev", avatar)))
+    assert profile is not None
+    assert (profile.name, profile.avatar_url) == ("Dev", "")
+
+
+@pytest.mark.parametrize(
+    "good",
+    [
+        AVATAR,
+        "https://avatars.fastly.steamstatic.com/abc_full.jpg",
+        "https://avatars.akamai.steamstatic.com:443/abc.jpg",
+        "https://AVATARS.AKAMAI.STEAMSTATIC.COM/abc.jpg",
+    ],
+    ids=["akamai", "fastly", "puerto-443", "mayusculas"],
+)
+def test_avatar_acepta_los_hosts_de_steamstatic(good: str) -> None:
+    assert names.clean_avatar_url(good) == good
+
+
+def test_avatar_se_corta_a_512_caracteres() -> None:
+    """Una URL enorme no entra en una columna ni en una cabecera: se descarta."""
+    base = "https://avatars.akamai.steamstatic.com/"
+    fits = base + "a" * (names.MAX_AVATAR_CHARS - len(base))
+    assert len(fits) == names.MAX_AVATAR_CHARS
+    assert names.clean_avatar_url(fits) == fits
+
+    assert names.clean_avatar_url(fits + "a") == ""
+
+
 # -- prioridad del nombre (BRIEF H1 §4) --------------------------------------
 
 
 def test_resolve_prioridad_dayz_steam_y_nada() -> None:
-    assert names.resolve("Dev", "SteamDev") == {
+    assert names.resolve("Dev", "SteamDev", AVATAR) == {
         "name": "Dev",
         "dayz_name": "Dev",
         "steam_name": "SteamDev",
+        "avatar_url": AVATAR,
     }
     assert names.resolve("", "SteamDev") == {
         "name": "SteamDev",
         "dayz_name": "",
         "steam_name": "SteamDev",
+        "avatar_url": "",
     }
-    assert names.resolve(None, None) == {"name": "", "dayz_name": "", "steam_name": ""}
+    assert names.resolve(None, None) == {
+        "name": "",
+        "dayz_name": "",
+        "steam_name": "",
+        "avatar_url": "",
+    }
+
+
+def test_resolve_no_deja_pasar_una_foto_que_la_csp_no_admitiria() -> None:
+    """Defensa en profundidad: lo guardado ya se validó, pero la respuesta lo repite."""
+    assert names.resolve("Dev", "SteamDev", "https://evil.example/a.jpg")["avatar_url"] == ""
+    assert names.resolve("Dev", "SteamDev", AVATAR)["avatar_url"] == AVATAR
 
 
 # -- cuándo se pregunta a Steam ---------------------------------------------
 
 
-def test_due_for_attempt_solo_sin_nombre_y_pasadas_24_horas() -> None:
+def test_due_for_attempt_un_fallo_toca_a_la_hora_y_un_exito_a_las_24() -> None:
+    hour = names.FAILED_ATTEMPT_INTERVAL_SECONDS
     day = names.ATTEMPT_INTERVAL_SECONDS
-    # Con nombre de Steam no se pregunta nunca.
-    assert names.due_for_attempt("Dev", None, T0) is False
-    # Sin nombre y sin intento previo, toca.
-    assert names.due_for_attempt("", None, T0) is True
-    assert names.due_for_attempt("", T0 - 60, T0) is False  # recién intentado
-    assert names.due_for_attempt("", T0 - day + 1, T0) is False  # menos de 24 h
-    assert names.due_for_attempt("", T0 - day - 1, T0) is True  # más de 24 h
+    assert (hour, day) == (3600.0, 24 * 3600.0)
+
+    # Sin intento previo, toca.
+    assert names.due_for_attempt(None, T0) is True
+    assert names.due_for_attempt(None, T0, ok=True) is True
+
+    # Fallo: se reintenta a la hora, no antes y no a las 24 h.
+    assert names.due_for_attempt(T0 - hour + 1, T0) is False
+    assert names.due_for_attempt(T0 - hour, T0) is False
+    assert names.due_for_attempt(T0 - hour - 1, T0) is True
+    assert names.due_for_attempt(T0 - 2 * hour, T0) is True
+
+    # Éxito: a las 24 h, aunque la ficha ya tenga nombre (así se refresca la foto).
+    assert names.due_for_attempt(T0 - day + 1, T0, ok=True) is False
+    assert names.due_for_attempt(T0 - 23 * hour, T0, ok=True) is False
+    assert names.due_for_attempt(T0 - day - 1, T0, ok=True) is True
+
+
+def test_due_for_attempt_con_hora_que_no_es_numero_vuelve_a_intentar() -> None:
+    bogus: Any = "ayer"
+    assert names.due_for_attempt(bogus, T0) is True
 
 
 def test_due_records_filtra_las_fichas_que_tocan() -> None:
@@ -171,9 +320,17 @@ def test_due_records_filtra_las_fichas_que_tocan() -> None:
         {"steam64": OTHER64, "name": "Ya tiene"},
         {"steam64": "no-es-steam64", "name": ""},
     ]
-    attempts = {OTHER64: 0.0}
 
-    assert names.due_records(records, attempts, T0) == [STEAM64]
+    # OTHER64 acertó hace un momento: no toca. STEAM64 nunca se intentó: sí.
+    assert names.due_records(records, {OTHER64: (T0, True)}, T0) == [STEAM64]
+
+    # OTHER64 falló hace dos horas: entra en el lote (a la hora ya tocaba).
+    failed = {OTHER64: (T0 - 2 * names.FAILED_ATTEMPT_INTERVAL_SECONDS, False)}
+    assert names.due_records(records, failed, T0) == [STEAM64, OTHER64]
+
+    # OTHER64 acertó hace dos horas: sigue sin tocar (su plazo son 24 h).
+    fresh = {OTHER64: (T0 - 2 * names.FAILED_ATTEMPT_INTERVAL_SECONDS, True)}
+    assert names.due_records(records, fresh, T0) == [STEAM64]
 
 
 # -- refresco en segundo plano ----------------------------------------------
@@ -194,49 +351,95 @@ def db(tmp_path: Path) -> Path:
     return path
 
 
-def test_refresher_guarda_el_nombre_de_steam_y_la_hora_del_intento(db: Path) -> None:
+def test_refresher_guarda_el_nombre_la_foto_y_la_hora_del_intento(db: Path) -> None:
     get = FakeGet()
     refresher = names.SteamNameRefresher(db, state=state_for(get, lambda job: job()))
 
     assert refresher.refresh([STEAM64], T0) == [STEAM64]
 
-    assert users.get(db, STEAM64)["name"] == "Dev"
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert (user["name"], user["avatar_url"]) == ("Dev", AVATAR)
     assert users.name_attempts(db) == {STEAM64: T0}
+    assert users.name_attempt_states(db) == {STEAM64: (T0, True)}
     assert len(get.calls) == 1
 
 
 def test_refresher_sin_nombre_no_borra_el_que_hubiera(db: Path) -> None:
     users.record_login(db, STEAM64, "Viejo", T0)
+    users.record_name_attempt(db, STEAM64, "Viejo", T0 - 7200, avatar_url=AVATAR, ok=True)
     refresher = names.SteamNameRefresher(
         db, state=state_for(FakeGet(error=OSError("sin red")), lambda job: job())
     )
+    assert users.get(db, STEAM64)["avatar_url"] == AVATAR
 
     refresher.refresh([STEAM64], T0)
 
-    assert users.get(db, STEAM64)["name"] == "Viejo"
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert user["avatar_url"] == AVATAR  # el fallo no borra la última foto buena
+    assert user["name"] == "Viejo"
     assert users.name_attempts(db) == {STEAM64: T0}
+    assert users.name_attempt_states(db) == {STEAM64: (T0, False)}
 
 
-def test_refresher_no_repite_antes_de_24_horas(db: Path) -> None:
-    """La segunda lectura de `/api/users` no vuelve a preguntar dentro de 24 h."""
+def test_refresher_tras_un_fallo_reintenta_a_la_hora_y_no_antes(db: Path) -> None:
+    """BRIEF H3 §2: un 429 o una red caída no dejan la foto un día entero sin nombre."""
     get = FakeGet(error=OSError("sin red"))
     refresher = names.SteamNameRefresher(db, state=state_for(get, lambda job: job()))
     records = users.list_users(db)
 
-    first = names.due_records(records, users.name_attempts(db), T0)
+    first = names.due_records(records, users.name_attempt_states(db), T0)
     refresher.refresh(first, T0)
-
-    later = T0 + 3600
-    second = names.due_records(users.list_users(db), users.name_attempts(db), later)
-    refresher.refresh(second, later)
-
     assert first == [STEAM64]
+    assert users.name_attempt_states(db) == {STEAM64: (T0, False)}
+
+    # Antes de la hora no se repite.
+    soon = T0 + names.FAILED_ATTEMPT_INTERVAL_SECONDS
+    second = names.due_records(users.list_users(db), users.name_attempt_states(db), soon)
+    refresher.refresh(second, soon)
     assert second == []
     assert len(get.calls) == 1
 
-    # Pasadas 24 h vuelve a tocar.
-    after = T0 + names.ATTEMPT_INTERVAL_SECONDS + 1
-    assert names.due_records(users.list_users(db), users.name_attempts(db), after) == [STEAM64]
+    # Pasada la hora sí (y no hace falta esperar 24 h).
+    after = soon + 1
+    third = names.due_records(users.list_users(db), users.name_attempt_states(db), after)
+    refresher.refresh(third, after)
+    assert third == [STEAM64]
+    assert len(get.calls) == 2
+
+
+def test_refresher_tras_un_exito_vuelve_a_las_24_horas(db: Path) -> None:
+    """Y así se refresca también la foto, aunque el nombre ya estuviera."""
+    get = FakeGet()
+    refresher = names.SteamNameRefresher(db, state=state_for(get, lambda job: job()))
+    records = users.list_users(db)
+
+    first = names.due_records(records, users.name_attempt_states(db), T0)
+    refresher.refresh(first, T0)
+    assert first == [STEAM64]
+    user = users.get(db, STEAM64)
+    assert user is not None and user["name"] == "Dev"
+
+    within = T0 + names.ATTEMPT_INTERVAL_SECONDS
+    assert names.due_records(users.list_users(db), users.name_attempt_states(db), within) == []
+
+    after = within + 1
+    assert names.due_records(users.list_users(db), users.name_attempt_states(db), after) == [STEAM64]
+
+
+def test_refresher_pide_una_sola_vez_cada_perfil(db: Path) -> None:
+    """Dos fichas pendientes, dos GET (uno por perfil: el nombre y la foto van juntos)."""
+    users.record_login(db, OTHER64, "", T0)
+    get = FakeGet()
+    refresher = names.SteamNameRefresher(db, state=state_for(get, lambda job: job()))
+
+    assert refresher.refresh([STEAM64, OTHER64, STEAM64], T0) == [STEAM64, OTHER64]
+
+    assert [url for url, _timeout in get.calls] == [
+        f"https://steamcommunity.com/profiles/{STEAM64}/?xml=1",
+        f"https://steamcommunity.com/profiles/{OTHER64}/?xml=1",
+    ]
 
 
 def test_refresher_ignora_un_steam64_invalido(db: Path) -> None:

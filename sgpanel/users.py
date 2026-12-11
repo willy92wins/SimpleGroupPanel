@@ -22,10 +22,15 @@ conexión abierta, antes de tocar nada (hallazgo 4: entre que la ruta obtiene el
 ``Principal`` y escribe puede haber cambiado la sesión, el ``disabled`` o los
 permisos del concedente).
 
-``users.name`` es **el nombre de Steam** (lo que el login sabe de la cuenta) y
-``steam_name_attempts`` guarda cuándo se preguntó a Steam por última vez, para no
-repetir el intento antes de 24 h (BRIEF H1). El nombre de DayZ no se guarda
-aquí: sale de ``groups.json`` y del ADM (``Panel.dayz_names``).
+``users.name`` es **el nombre de Steam** (lo que el login sabe de la cuenta),
+``users.avatar_url`` su **foto** (BRIEF H3, validada por ``names.clean_avatar_url``
+antes de llegar aquí) y ``steam_name_attempts`` guarda cuándo se preguntó a Steam
+por última vez y si el intento **acertó** (``ok``), para no repetirlo antes de
+24 h tras un éxito ni antes de 1 h tras un fallo (BRIEF H1 §3, H3 §2). Los dos
+añadidos son columnas nuevas con ``ALTER TABLE`` sobre una BD existente
+(``init()``); la tabla `users` conserva el resto de su forma de §4. El nombre de
+DayZ no se guarda aquí: sale de ``groups.json`` y del ADM
+(``Panel.dayz_names``).
 """
 
 from __future__ import annotations
@@ -54,7 +59,8 @@ CREATE TABLE IF NOT EXISTS users (
     name       TEXT NOT NULL DEFAULT '',
     first_seen REAL NOT NULL,
     last_login REAL NOT NULL,
-    disabled   INTEGER NOT NULL DEFAULT 0
+    disabled   INTEGER NOT NULL DEFAULT 0,
+    avatar_url TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS grants (
@@ -73,15 +79,26 @@ CREATE TABLE IF NOT EXISTS grant_vetoes (
     PRIMARY KEY (steam64, perm)
 );
 
--- Último intento de nombre de Steam por cuenta (BRIEF H1 §3). Tabla aparte para
--- no tocar la forma de `users` (§4 la fija): `users.name` sigue siendo el
--- nombre de Steam y esta guarda cuándo se preguntó, para no repetirlo antes de
--- 24 h. Se crea con el mismo `init()` (idempotente sobre BD existente).
+-- Último intento de perfil de Steam por cuenta (BRIEF H1 §3, H3 §2). Tabla
+-- aparte para no tocar el resto de la forma de `users` (§4 la fija):
+-- `users.name`/`users.avatar_url` son lo último que dijo Steam y esta guarda
+-- cuándo se preguntó y si acertó (`ok`), para no repetirlo antes de 24 h tras
+-- un éxito ni antes de 1 h tras un fallo. Se crea con el mismo `init()`
+-- (idempotente sobre BD existente).
 CREATE TABLE IF NOT EXISTS steam_name_attempts (
     steam64      TEXT PRIMARY KEY,
-    attempted_at REAL NOT NULL
+    attempted_at REAL NOT NULL,
+    ok           INTEGER NOT NULL DEFAULT 0
 );
 """
+
+#: Columnas añadidas después de la primera versión de cada tabla (BRIEF H3).
+#: `init()` las añade con `ALTER TABLE` sobre una BD ya existente: los perfiles
+#: de antes se quedan sin foto (y con `ok = 0`, que se reintenta a la hora).
+MIGRATED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("users", "avatar_url", "TEXT NOT NULL DEFAULT ''"),
+    ("steam_name_attempts", "ok", "INTEGER NOT NULL DEFAULT 0"),
+)
 
 
 class Denied(PermissionError):
@@ -117,12 +134,30 @@ def _begin(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Añade las columnas de ``MIGRATED_COLUMNS`` que falten (BD de antes de H3).
+
+    ``ALTER TABLE ... ADD COLUMN`` con ``NOT NULL DEFAULT`` es lo único que
+    SQLite deja hacer sin reconstruir la tabla, y basta: las filas existentes
+    se quedan con el valor por defecto (sin foto; intento fallido).
+    """
+    for table, column, declaration in MIGRATED_COLUMNS:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
 def init(db: Path) -> None:
-    """Crea ``users``, ``grants`` y ``grant_vetoes`` si faltan. Idempotente sobre BD nueva, de V2 o de V3 sin vetos."""
+    """Crea ``users``, ``grants``, ``grant_vetoes`` y ``steam_name_attempts`` si faltan.
+
+    Idempotente sobre BD nueva, de V2, de V3 sin vetos y de V3 sin la foto ni el
+    resultado del intento (``_migrate``).
+    """
     Path(db).parent.mkdir(parents=True, exist_ok=True)
     conn = audit.connect(db)
     try:
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
@@ -143,7 +178,8 @@ def get(db: Path, steam64: str) -> dict | None:
     conn = audit.connect(db)
     try:
         row = conn.execute(
-            "SELECT steam64, name, first_seen, last_login, disabled FROM users WHERE steam64 = ?",
+            "SELECT steam64, name, first_seen, last_login, disabled, avatar_url "
+            "FROM users WHERE steam64 = ?",
             (steam64,),
         ).fetchone()
     finally:
@@ -156,6 +192,7 @@ def get(db: Path, steam64: str) -> dict | None:
         "first_seen": row["first_seen"],
         "last_login": row["last_login"],
         "disabled": bool(row["disabled"]),
+        "avatar_url": row["avatar_url"],
     }
 
 
@@ -164,7 +201,7 @@ def list_users(db: Path) -> list[dict]:
     conn = audit.connect(db)
     try:
         rows = conn.execute(
-            "SELECT steam64, name, first_seen, last_login, disabled FROM users "
+            "SELECT steam64, name, first_seen, last_login, disabled, avatar_url FROM users "
             "ORDER BY name COLLATE NOCASE, steam64"
         ).fetchall()
     finally:
@@ -176,42 +213,72 @@ def list_users(db: Path) -> list[dict]:
             "first_seen": row["first_seen"],
             "last_login": row["last_login"],
             "disabled": bool(row["disabled"]),
+            "avatar_url": row["avatar_url"],
         }
         for row in rows
     ]
 
 
-def record_name_attempt(db: Path, steam64: str, name: str, now: float) -> None:
-    """Anota el intento de nombre de Steam y guarda el nombre **solo si llegó uno**.
+def record_name_attempt(
+    db: Path,
+    steam64: str,
+    name: str,
+    now: float,
+    *,
+    avatar_url: str = "",
+    ok: bool,
+) -> None:
+    """Anota el intento de perfil de Steam y guarda lo que llegó **solo si acertó**.
 
-    ``name`` vacío (``fetch_steam_name`` devolvió ``None``) no borra el último
-    nombre conocido ni la ficha: solo mueve la hora del intento, que es lo que
-    espacia los reintentos a 24 h (BRIEF H1 §3). Sin fila en ``users`` no hay
-    nada que renombrar, pero el intento se registra igual.
+    ``ok=False`` (``fetch_steam_profile`` devolvió ``None``: red, 429, XML sin
+    nombre) no borra el último nombre ni la última foto conocidos: solo mueve
+    la hora del intento y lo marca como fallido, que es lo que lo reintenta a
+    la hora (BRIEF H3 §2). ``ok=True`` guarda el nombre si llegó no vacío y la
+    foto tal cual la dio Steam (``""`` si el perfil no trae ``<avatarMedium>``),
+    de forma que un cambio de foto o su retirada se ven en el panel. Sin fila en
+    ``users`` no hay nada que renombrar, pero el intento se registra igual.
     """
     conn = audit.connect(db)
     try:
         conn.execute(
-            "INSERT INTO steam_name_attempts (steam64, attempted_at) VALUES (?, ?) "
-            "ON CONFLICT(steam64) DO UPDATE SET attempted_at = excluded.attempted_at",
-            (steam64, float(now)),
+            "INSERT INTO steam_name_attempts (steam64, attempted_at, ok) VALUES (?, ?, ?) "
+            "ON CONFLICT(steam64) DO UPDATE SET "
+            "attempted_at = excluded.attempted_at, ok = excluded.ok",
+            (steam64, float(now), 1 if ok else 0),
         )
-        cleaned = (name or "").strip()
-        if cleaned:
-            conn.execute("UPDATE users SET name = ? WHERE steam64 = ?", (cleaned, steam64))
+        if ok:
+            cleaned = (name or "").strip()
+            if cleaned:
+                conn.execute("UPDATE users SET name = ? WHERE steam64 = ?", (cleaned, steam64))
+            conn.execute(
+                "UPDATE users SET avatar_url = ? WHERE steam64 = ?",
+                ((avatar_url or "").strip(), steam64),
+            )
         conn.commit()
     finally:
         conn.close()
 
 
-def name_attempts(db: Path) -> dict[str, float]:
-    """``steam64 -> hora del último intento`` de nombre de Steam (vacío si nunca)."""
+def name_attempt_states(db: Path) -> dict[str, tuple[float, bool]]:
+    """``steam64 -> (hora del último intento, acertó)``; vacío si nunca.
+
+    ``names.due_records`` decide con esto el plazo (24 h tras un éxito, 1 h tras
+    un fallo). ``name_attempts`` es la vista de solo horas que ya usaban otros
+    consumidores.
+    """
     conn = audit.connect(db)
     try:
-        rows = conn.execute("SELECT steam64, attempted_at FROM steam_name_attempts").fetchall()
+        rows = conn.execute(
+            "SELECT steam64, attempted_at, ok FROM steam_name_attempts"
+        ).fetchall()
     finally:
         conn.close()
-    return {row["steam64"]: float(row["attempted_at"]) for row in rows}
+    return {row["steam64"]: (float(row["attempted_at"]), bool(row["ok"])) for row in rows}
+
+
+def name_attempts(db: Path) -> dict[str, float]:
+    """``steam64 -> hora del último intento`` de perfil de Steam (vacío si nunca)."""
+    return {steam64: at for steam64, (at, _ok) in name_attempt_states(db).items()}
 
 
 def grants_of(db: Path, steam64: str) -> frozenset[str]:

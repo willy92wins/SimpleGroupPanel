@@ -102,8 +102,9 @@ def test_init_crea_tablas_de_la_spec(db: Path) -> None:
     finally:
         conn.close()
     assert {"users", "grants"} <= tables
-    assert set(user_cols) == {"steam64", "name", "first_seen", "last_login", "disabled"}
+    assert set(user_cols) == {"steam64", "name", "first_seen", "last_login", "disabled", "avatar_url"}
     assert user_cols["steam64"]["pk"] == 1
+    assert user_cols["avatar_url"]["dflt_value"] == "''"
     assert set(grant_cols) == {"steam64", "perm", "granted_by", "granted_at"}
     assert grant_pk == ["steam64", "perm"]
 
@@ -117,6 +118,7 @@ def test_alta_en_el_primer_login(db: Path) -> None:
         "first_seen": T0,
         "last_login": T0,
         "disabled": False,
+        "avatar_url": "",
     }
     assert [item["steam64"] for item in users.list_users(db)] == [STEAM64]
 
@@ -160,7 +162,9 @@ def test_get_desconocido_y_listado_ordenado(db: Path) -> None:
     assert [item["name"] for item in users.list_users(db)] == ["alpha", "Bravo", "zeta"]
 
 
-# -- nombre de Steam e intentos (BRIEF H1) -----------------------------------
+# -- nombre y foto de Steam, e intentos (BRIEF H1, H3) -----------------------
+
+AVATAR = "https://avatars.akamai.steamstatic.com/c5d5d5d5d5d5d5d5d5d5d5d5d5d5d5426_medium.jpg"
 
 
 def test_init_crea_la_tabla_de_intentos_de_nombre(db: Path) -> None:
@@ -170,36 +174,57 @@ def test_init_crea_la_tabla_de_intentos_de_nombre(db: Path) -> None:
         pk = [row["name"] for row in conn.execute("PRAGMA table_info(steam_name_attempts)") if row["pk"]]
     finally:
         conn.close()
-    assert cols == {"steam64", "attempted_at"}
+    assert cols == {"steam64", "attempted_at", "ok"}
     assert pk == ["steam64"]
 
 
-def test_record_name_attempt_guarda_el_nombre_y_la_hora(db: Path) -> None:
+def test_record_name_attempt_guarda_el_nombre_la_foto_y_la_hora(db: Path) -> None:
     users.record_login(db, STEAM64, "", T0)
 
-    users.record_name_attempt(db, STEAM64, "SteamDev", T0 + 30)
+    users.record_name_attempt(db, STEAM64, "SteamDev", T0 + 30, avatar_url=AVATAR, ok=True)
 
-    assert users.get(db, STEAM64)["name"] == "SteamDev"
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert (user["name"], user["avatar_url"]) == ("SteamDev", AVATAR)
     assert users.name_attempts(db) == {STEAM64: T0 + 30}
+    assert users.name_attempt_states(db) == {STEAM64: (T0 + 30, True)}
 
 
-def test_record_name_attempt_sin_nombre_solo_mueve_la_hora(db: Path) -> None:
+def test_record_name_attempt_sin_foto_guarda_el_nombre_y_deja_la_foto_vacia(db: Path) -> None:
+    """El perfil sin `<avatarMedium>` es un éxito: nombre sí, foto `""`."""
+    users.record_login(db, STEAM64, "", T0)
+
+    users.record_name_attempt(db, STEAM64, "SteamDev", T0 + 30, ok=True)
+
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert (user["name"], user["avatar_url"]) == ("SteamDev", "")
+
+
+def test_record_name_attempt_fallido_solo_mueve_la_hora_y_marca_el_fallo(db: Path) -> None:
     users.record_login(db, STEAM64, "SteamDev", T0)
-    users.record_name_attempt(db, STEAM64, "", T0 + 60)
+    users.record_name_attempt(db, STEAM64, "SteamDev", T0 - 10, avatar_url=AVATAR, ok=True)
 
-    assert users.get(db, STEAM64)["name"] == "SteamDev"
+    users.record_name_attempt(db, STEAM64, "", T0 + 60, ok=False)
+
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert (user["name"], user["avatar_url"]) == ("SteamDev", AVATAR)
     assert users.name_attempts(db) == {STEAM64: T0 + 60}
+    assert users.name_attempt_states(db) == {STEAM64: (T0 + 60, False)}
 
     # Un segundo intento pisa la hora (upsert), no acumula filas.
-    users.record_name_attempt(db, STEAM64, "", T0 + 120)
+    users.record_name_attempt(db, STEAM64, "", T0 + 120, ok=False)
     assert users.name_attempts(db) == {STEAM64: T0 + 120}
+    assert len(users.name_attempt_states(db)) == 1
 
 
 def test_record_name_attempt_sin_ficha_en_users_no_falla(db: Path) -> None:
-    users.record_name_attempt(db, OTHER64, "Fantasma", T0)
+    users.record_name_attempt(db, OTHER64, "Fantasma", T0, ok=True)
 
     assert users.get(db, OTHER64) is None
     assert users.name_attempts(db) == {OTHER64: T0}
+    assert users.name_attempt_states(db) == {OTHER64: (T0, True)}
 
 
 def test_init_anade_la_tabla_de_intentos_a_una_bd_existente(tmp_path: Path) -> None:
@@ -219,8 +244,45 @@ def test_init_anade_la_tabla_de_intentos_a_una_bd_existente(tmp_path: Path) -> N
     users.init(db)
 
     assert users.name_attempts(db) == {}
-    users.record_name_attempt(db, STEAM64, "SteamDev", T0 + 5)
-    assert users.get(db, STEAM64)["name"] == "SteamDev"
+    users.record_name_attempt(db, STEAM64, "SteamDev", T0 + 5, avatar_url=AVATAR, ok=True)
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert (user["name"], user["avatar_url"]) == ("SteamDev", AVATAR)
+
+
+def test_init_migra_la_foto_y_el_resultado_del_intento_en_una_bd_existente(tmp_path: Path) -> None:
+    """BD de la versión de H1 (sin `users.avatar_url` ni `steam_name_attempts.ok`).
+
+    `init` añade las dos columnas sin perder filas: la foto queda `""` y el
+    intento viejo se trata como fallido (se reintenta a la hora, H3 §2).
+    """
+    db = tmp_path / "panel.db"
+    conn = audit.connect(db)
+    try:
+        conn.execute(
+            "CREATE TABLE users (steam64 TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', "
+            "first_seen REAL NOT NULL, last_login REAL NOT NULL, disabled INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute(
+            "CREATE TABLE steam_name_attempts (steam64 TEXT PRIMARY KEY, attempted_at REAL NOT NULL)"
+        )
+        conn.execute("INSERT INTO users VALUES (?, 'Dev', ?, ?, 0)", (STEAM64, T0, T0))
+        conn.execute("INSERT INTO steam_name_attempts VALUES (?, ?)", (STEAM64, T0))
+        conn.commit()
+    finally:
+        conn.close()
+
+    users.init(db)
+
+    user = users.get(db, STEAM64)
+    assert user is not None
+    assert (user["name"], user["avatar_url"]) == ("Dev", "")
+    assert users.name_attempt_states(db) == {STEAM64: (T0, False)}
+
+    # La migración es idempotente y no duplica columnas ni pisa datos.
+    users.init(db)
+    user = users.get(db, STEAM64)
+    assert user is not None and user["last_login"] == T0
 
 
 # -- concesiones --------------------------------------------------------------

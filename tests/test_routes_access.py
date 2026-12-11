@@ -14,7 +14,7 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from sgpanel import audit, perms, sessions, users
+from sgpanel import audit, names, perms, sessions, users
 from sgpanel.app import create_app
 from sgpanel.auditmodel import Actor, null_writer
 from sgpanel.config import Config
@@ -103,6 +103,12 @@ def env_for(
         for steam, name in SEED_USERS:
             users.record_login(cfg.db_path, steam, name, T0)
     app = create_app(cfg, queued_poll_interval=None, incidents_interval=0, clock=clock)
+    # BRIEF H3: el plazo del intento ya no depende de tener nombre (se refresca
+    # la foto cada 24 h), así que cualquier `/api/users` de estos tests pediría
+    # perfiles a Steam. Se inyecta un GET que falla y el lanzamiento en línea:
+    # sin red y determinista. Los tests que miran el refresco lo sustituyen.
+    app.state.steam_get = FakeSteamGet(error=OSError("sin red en los tests"))
+    app.state.name_spawn = lambda job: job()
     holder: dict | None = None
     if who is not None:
         holder = {"principal": who}
@@ -172,6 +178,7 @@ def test_me_sin_permisos_devuelve_el_json_exacto_de_la_spec(tmp_path):
         "name",
         "dayz_name",
         "steam_name",
+        "avatar_url",
         "owner",
         "perms",
         "session",
@@ -182,6 +189,7 @@ def test_me_sin_permisos_devuelve_el_json_exacto_de_la_spec(tmp_path):
     assert body["name"] == "Dev"
     assert body["dayz_name"] == "Dev"
     assert body["steam_name"] == "Uno"
+    assert body["avatar_url"] == ""  # nadie ha pasado por el refresco todavía
     assert body["owner"] is False
     assert body["perms"] == []
     assert body["session"]["session_id"] == info.session_id
@@ -306,16 +314,26 @@ def test_users_lo_ve_tambien_el_dueno(tmp_path):
 
 PROFILE_XML = (
     "<profile><steamID64>{steam64}</steamID64>"
-    "<steamID><![CDATA[{name}]]></steamID></profile>"
+    "<steamID><![CDATA[{name}]]></steamID>"
+    "<avatarMedium><![CDATA[{avatar}]]></avatarMedium></profile>"
 )
+
+#: Foto del fixture (BRIEF H3): host real de Steam, sintética.
+AVATAR = "https://avatars.akamai.steamstatic.com/c5d5d5d5d5d5d5d5d5d5d5d5d5d5d5426_medium.jpg"
 
 
 class FakeSteamGet:
     """Doble del GET del perfil público: apunta cuántas veces se le llamó."""
 
-    def __init__(self, name: str = "SteamGhost", error: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        name: str = "SteamGhost",
+        error: BaseException | None = None,
+        avatar: str = AVATAR,
+    ) -> None:
         self.name = name
         self.error = error
+        self.avatar = avatar
         self.calls: list[str] = []
 
     def __call__(self, url: str, timeout: float = 5.0) -> str:
@@ -323,7 +341,7 @@ class FakeSteamGet:
         if self.error is not None:
             raise self.error
         steam64 = url.split("/profiles/", 1)[1].split("/", 1)[0]
-        return PROFILE_XML.format(steam64=steam64, name=self.name)
+        return PROFILE_XML.format(steam64=steam64, name=self.name, avatar=self.avatar)
 
 
 def name_env(tmp_path, get: FakeSteamGet, clock) -> Env:
@@ -350,6 +368,11 @@ def test_users_devuelve_name_dayz_name_y_steam_name(tmp_path):
     assert by_steam[NOBODY]["steam_name"] == "Nadie"
 
 
+def calls_for(get: FakeSteamGet, steam64: str) -> list[str]:
+    """GET del perfil de un Steam64 concreto (`get.calls` lleva todos los del lote)."""
+    return [url for url in get.calls if f"/{steam64}/" in url]
+
+
 def test_users_pide_el_nombre_de_steam_que_falta_y_la_siguiente_lectura_lo_trae(tmp_path):
     clock = {"now": T0}
     get = FakeSteamGet("Fantasma")
@@ -362,58 +385,90 @@ def test_users_pide_el_nombre_de_steam_que_falta_y_la_siguiente_lectura_lo_trae(
     # Esta respuesta se armó antes del intento (en producción va en un hilo): la
     # ficha aún no tiene nombre. Lo que importa es que el intento se hizo y quedó.
     assert by_steam[GHOST]["name"] == ""
-    assert get.calls == [f"https://steamcommunity.com/profiles/{GHOST}/?xml=1"]
-    assert users.name_attempts(env.db) == {GHOST: T0}
-    assert users.get(env.db, GHOST)["name"] == "Fantasma"
+    assert by_steam[GHOST]["avatar_url"] == ""
+    assert calls_for(get, GHOST) == [f"https://steamcommunity.com/profiles/{GHOST}/?xml=1"]
+    # Un GET por perfil, sin repetir el mismo Steam64 en el lote.
+    assert len(get.calls) == len(set(get.calls))
+    assert users.name_attempts(env.db)[GHOST] == T0
+    assert users.name_attempt_states(env.db)[GHOST] == (T0, True)
+    user = users.get(env.db, GHOST)
+    assert user is not None
+    assert (user["name"], user["avatar_url"]) == ("Fantasma", AVATAR)
 
-    # La siguiente lectura ya lo trae.
+    # La siguiente lectura ya lo trae, nombre y foto de la misma petición.
     clock["now"] = T0 + 60
     by_steam = {row["steam64"]: row for row in env.client.get("/api/users").json()["users"]}
     assert by_steam[GHOST]["name"] == "Fantasma"
     assert by_steam[GHOST]["steam_name"] == "Fantasma"
     assert by_steam[GHOST]["dayz_name"] == ""
-    assert len(get.calls) == 1
+    assert by_steam[GHOST]["avatar_url"] == AVATAR
+    assert len(calls_for(get, GHOST)) == 1
 
 
-def test_users_no_repite_el_intento_antes_de_24_horas(tmp_path):
-    """Sin nombre (Steam falló), el intento se espacia: 1 ahora, 0 dentro de 24 h, 1 después."""
+def test_users_tras_un_fallo_reintenta_a_la_hora_y_no_antes(tmp_path):
+    """BRIEF H3 §2: sin nombre (Steam falló), el siguiente intento toca a 1 h."""
     clock = {"now": T0}
-    get = FakeSteamGet(error=OSError("sin red"))
+    get = FakeSteamGet(error=OSError("429 Too Many Requests"))
     env = name_env(tmp_path, get, lambda: clock["now"])
     users.record_login(env.db, GHOST, "", T0)
 
     assert env.client.get("/api/users").status_code == 200
-    assert len(get.calls) == 1
+    assert len(calls_for(get, GHOST)) == 1
     assert users.get(env.db, GHOST)["name"] == ""
-    assert users.name_attempts(env.db) == {GHOST: T0}
+    assert users.name_attempt_states(env.db)[GHOST] == (T0, False)
 
-    # Dentro de las 24 h no se vuelve a preguntar.
-    clock["now"] = T0 + 24 * 3600
+    # Dentro de la hora no se vuelve a preguntar.
+    clock["now"] = T0 + names.FAILED_ATTEMPT_INTERVAL_SECONDS
     assert env.client.get("/api/users").status_code == 200
-    assert len(get.calls) == 1
+    assert len(calls_for(get, GHOST)) == 1
 
-    # Pasadas las 24 h, sí.
-    clock["now"] = T0 + 24 * 3600 + 1
+    # Pasada la hora, sí (no hace falta esperar 24 h).
+    clock["now"] = T0 + names.FAILED_ATTEMPT_INTERVAL_SECONDS + 1
     assert env.client.get("/api/users").status_code == 200
-    assert len(get.calls) == 2
-    assert users.name_attempts(env.db) == {GHOST: T0 + 24 * 3600 + 1}
+    assert len(calls_for(get, GHOST)) == 2
+    assert users.name_attempts(env.db)[GHOST] == T0 + names.FAILED_ATTEMPT_INTERVAL_SECONDS + 1
+
+
+def test_users_tras_un_exito_vuelve_a_preguntar_a_las_24_horas(tmp_path):
+    """Y así se refresca la foto: un éxito ya tiene nombre y aun así se repite."""
+    clock = {"now": T0}
+    get = FakeSteamGet("Fantasma")
+    env = name_env(tmp_path, get, lambda: clock["now"])
+    users.record_login(env.db, GHOST, "", T0)
+
+    assert env.client.get("/api/users").status_code == 200
+    assert len(calls_for(get, GHOST)) == 1
+    assert users.name_attempt_states(env.db)[GHOST] == (T0, True)
+
+    clock["now"] = T0 + names.ATTEMPT_INTERVAL_SECONDS
+    assert env.client.get("/api/users").status_code == 200
+    assert len(calls_for(get, GHOST)) == 1
+
+    clock["now"] = T0 + names.ATTEMPT_INTERVAL_SECONDS + 1
+    assert env.client.get("/api/users").status_code == 200
+    assert len(calls_for(get, GHOST)) == 2
 
 
 # -- BRIEF H1 en /api/state --------------------------------------------------
 
 
-def test_state_players_llevan_los_tres_nombres(tmp_path):
+def test_state_players_llevan_los_tres_nombres_y_la_foto(tmp_path):
     env = env_for(tmp_path, principal(OWNER, ("players.view",), owner=True))
+    users.record_name_attempt(env.db, USER, "", T0, avatar_url=AVATAR, ok=True)
 
     body = env.client.get("/api/state").json()
 
     assert body["players"], "el fixture tiene que traer jugadores"
-    assert all({"name", "dayz_name", "steam_name"} <= set(row) for row in body["players"])
+    assert all(
+        {"name", "dayz_name", "steam_name", "avatar_url"} <= set(row)
+        for row in body["players"]
+    )
     rows = {row["steam64"]: row for row in body["players"] if row.get("steam64")}
     # `76561190000000001`: «Dev» en groups.json y «Uno» en users.name.
     assert rows[USER]["name"] == "Dev"
     assert rows[USER]["dayz_name"] == "Dev"
     assert rows[USER]["steam_name"] == "Uno"
+    assert rows[USER]["avatar_url"] == AVATAR
 
 
 def test_state_sin_players_view_trae_los_tres_nombres_del_principal(tmp_path):
@@ -425,6 +480,7 @@ def test_state_sin_players_view_trae_los_tres_nombres_del_principal(tmp_path):
     assert body["me"]["name"] == "Dev"
     assert body["me"]["dayz_name"] == "Dev"
     assert body["me"]["steam_name"] == "Uno"
+    assert body["me"]["avatar_url"] == ""
 
 
 # -- regla de §4 de punta a punta -------------------------------------------
@@ -901,7 +957,7 @@ def test_sessions_con_audit_view_ve_historial_y_activas(tmp_path):
     active = env.client.get("/api/sessions", params={"active": 1}).json()
     assert active["active"] is True
     assert [row["session_id"] for row in active["sessions"]] == [open_id]
-    # BRIEF H1 §4: los tres campos de nombre, siempre.
+    # BRIEF H1 §4 y H3 §1: los tres campos de nombre y la foto, siempre.
     assert set(active["sessions"][0]) == {
         "session_id",
         "steam64",
@@ -912,6 +968,7 @@ def test_sessions_con_audit_view_ve_historial_y_activas(tmp_path):
         "name",
         "dayz_name",
         "steam_name",
+        "avatar_url",
     }
     assert active["sessions"][0]["steam_name"] == "Uno"  # `users.name` de USER
     assert active["sessions"][0]["dayz_name"] == "Dev"  # groups.json del fixture
@@ -1004,3 +1061,62 @@ def test_rutas_de_usuarios_y_sesiones_son_404_en_modo_password(tmp_path):
     assert users.grants_of(cfg.db_path, USER) == frozenset()
     for action in ("grant", "revoke", "disable", "enable", "session_end"):
         assert audit_rows(cfg.db_path, action) == []
+
+
+# -- BRIEF H3: la foto (avatar_url) y la CSP --------------------------------
+
+
+def test_avatar_url_esta_en_users_me_sessions_y_state(tmp_path):
+    """La misma foto en todas las respuestas que ya llevaban `steam_name` (§1)."""
+    env = env_for(tmp_path, principal(OWNER, ("players.view", "audit.view"), owner=True))
+    users.record_name_attempt(env.db, USER, "", T0, avatar_url=AVATAR, ok=True)
+
+    by_steam = {row["steam64"]: row for row in env.client.get("/api/users").json()["users"]}
+    assert by_steam[USER]["avatar_url"] == AVATAR
+
+    env.be(principal(USER, (), name="Uno"))
+    assert env.client.get("/api/me").json()["avatar_url"] == AVATAR
+    assert env.client.get("/api/state").json()["me"]["avatar_url"] == AVATAR
+
+    env.be(principal(OWNER, ("players.view", "audit.view"), owner=True))
+    open_for(env, USER)
+    active = env.client.get("/api/sessions", params={"active": 1}).json()["sessions"]
+    assert [(row["steam64"], row["avatar_url"]) for row in active] == [(USER, AVATAR)]
+    history = env.client.get("/api/sessions").json()["sessions"]
+    assert [(row["steam64"], row["avatar_url"]) for row in history] == [(USER, AVATAR)]
+
+    rows = {
+        row["steam64"]: row
+        for row in env.client.get("/api/state").json()["players"]
+        if row.get("steam64")
+    }
+    assert rows[USER]["avatar_url"] == AVATAR
+
+
+def test_avatar_url_sale_vacia_cuando_no_hay_foto(tmp_path):
+    """Sin refresco (o con una URL rechazada) el campo va `""`, nunca `None`."""
+    env = env_for(tmp_path, principal(OWNER, ("players.view",), owner=True))
+    users.record_name_attempt(
+        env.db, USER, "", T0, avatar_url="https://evil.example/a.jpg", ok=True
+    )
+
+    by_steam = {row["steam64"]: row for row in env.client.get("/api/users").json()["users"]}
+    assert by_steam[USER]["avatar_url"] == ""
+    rows = {
+        row["steam64"]: row
+        for row in env.client.get("/api/state").json()["players"]
+        if row.get("steam64")
+    }
+    assert rows[USER]["avatar_url"] == ""
+
+
+def test_la_csp_permite_solo_las_fotos_de_steamstatic(tmp_path):
+    """BRIEF H3 §3: la cabecera exacta, sin scripts ni otros orígenes."""
+    env = env_for(tmp_path, principal(USER, ()))
+
+    response = env.client.get("/api/me")
+
+    assert response.status_code == 200
+    assert response.headers["content-security-policy"] == (
+        "default-src 'self'; img-src 'self' https://*.steamstatic.com"
+    )

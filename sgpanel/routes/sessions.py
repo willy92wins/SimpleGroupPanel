@@ -38,21 +38,28 @@ STEAM_ONLY = "solo en modo steam"
 
 
 def with_names(request: Request, rows: list[dict]) -> list[dict]:
-    """Añade `name`/`dayz_name`/`steam_name` a cada fila con `steam64` (BRIEF H1 §4).
+    """Añade `name`/`dayz_name`/`steam_name`/`avatar_url` a cada fila con `steam64`.
 
-    Los nombres DayZ se leen una vez (`Panel.dayz_names`, con su caché) y los de
-    Steam, de `users.name`. Una fila sin Steam64 (sesión de emergencia) queda con
-    los tres vacíos.
+    BRIEF H1 §4 y H3 §1. Los nombres DayZ se leen una vez (`Panel.dayz_names`, con
+    su caché) y los de Steam y la foto, de `users` (`users.name`,
+    `users.avatar_url`). Una fila sin Steam64 (sesión de emergencia) queda con los
+    nombres vacíos y `avatar_url` `""`.
     """
+    db_path = get_config(request).db_path
     dayz_by_steam = names.dayz_names_of(request.app.state)
-    steam_by_steam = names.steam_names_of(get_config(request).db_path)
+    steam_by_steam = names.steam_names_of(db_path)
+    avatar_by_steam = names.avatars_of(db_path)
     out = []
     for row in rows:
         steam64 = str(row.get("steam64") or "")
         out.append(
             {
                 **row,
-                **names.resolve(dayz_by_steam.get(steam64), steam_by_steam.get(steam64)),
+                **names.resolve(
+                    dayz_by_steam.get(steam64),
+                    steam_by_steam.get(steam64),
+                    avatar_by_steam.get(steam64),
+                ),
             }
         )
     return out
