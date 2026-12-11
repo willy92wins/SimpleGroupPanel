@@ -324,3 +324,16 @@ def test_service_account_script_dry_run_prints_the_plan_without_touching_anythin
     assert list(install.iterdir()) == []
     assert list(profile.iterdir()) == []
     assert players_db.read_bytes() == b""
+
+
+def test_install_agent_script_is_bundled_and_parses_on_windows_powershell():
+    """install-agent.ps1 va en el zip y lleva BOM: PowerShell 5.1 lee como ANSI un UTF-8 sin BOM
+    y una raya «—» (0x94 en cp1252 es una comilla tipográfica) rompe las cadenas."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    script = root / "deploy" / "install-agent.ps1"
+    assert script.read_bytes().startswith(b"\xef\xbb\xbf")
+    build = (root / "build" / "build.ps1").read_text(encoding="utf-8")
+    assert "deploy\\install-agent.ps1" in build
+    assert "docs\\INSTALAR-2.0.md" in build

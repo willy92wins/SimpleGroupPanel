@@ -76,9 +76,68 @@ sgpanel-server.exe check-config --config panel.toml
 
 ## 2. Un agente por servidor DayZ
 
-Repite estos pasos en la máquina de **cada** servidor.
+Repite esto en la máquina de **cada** servidor. Requisitos: el panel local ya instalado o no (da igual, el
+agente va aparte), StorageLogger cargado con `-servermod` (sin su latido el central verá el servidor como
+«caído») y la URL del central.
 
-### 2.1 Token
+### 2.1 Instalación en un comando
+
+1. Descarga el zip `SGPanel-Server-<versión>.zip` de la release y descomprímelo (por ejemplo en
+   `C:\SGPanel-Install\`).
+2. En una PowerShell **de administrador**, desde la carpeta `SGPanel-Server` descomprimida:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 `
+  -DayZDir "C:\DayZServer" -ProfileDir "C:\DayZServer\profiles" `
+  -Mission "dayzOffline.chernarusplus" `
+  -CentralUrl "https://panel.example.duckdns.org" `
+  -ServerId "nexo-1" -ServerName "Nexo Chernarus"
+```
+
+El script:
+- copia el exe a `C:\SGPanel-Agent\` (aparte del panel local, que no se toca);
+- lee el RCon de la config de BattlEye del servidor;
+- genera el token del agente en `C:\SGPanel-Agent\agent.token` (solo Administradores y SYSTEM) y **no lo
+  imprime nunca**;
+- escribe y valida el `panel.toml` del agente (puerto 8444 en loopback);
+- registra y arranca la tarea programada `SimpleGroupPanel-Agent` (con Windows, como SYSTEM, se reinicia si
+  cae) y comprueba `/healthz`;
+- al terminar **imprime los bloques `[[servers]]` y `[[agents]]`** para el central.
+
+No abre ningún puerto de entrada. Reejecutarlo actualiza el exe y la config y conserva el token
+(`-RotateToken` para cambiarlo). `-Uninstall` quita la tarea.
+
+| Parámetro | Para qué | Por defecto |
+|---|---|---|
+| `-DayZDir`, `-ProfileDir` | Carpeta del servidor y su `-profiles=` | obligatorios |
+| `-CentralUrl` | URL del central (https) | obligatorio |
+| `-ServerId` | Id corto y único del servidor (minúsculas, cifras, `-`, `_`) | obligatorio |
+| `-ServerName` | Nombre que se ve en el central | `-ServerId` |
+| `-Mission` | Misión, para encontrar `players.db` y el mapa | `dayzOffline.chernarusplus` |
+| `-AgentId` | Id del agente | `agent-<nombre del equipo>` |
+| `-Port` | Puerto de `/healthz` en loopback | `8444` |
+| `-BattlEyeCfg` | Ruta del `BEServer_x64*.cfg` si no la encuentra | búsqueda automática |
+
+### 2.2 Si lo hace una sesión de Claude en el servidor
+
+Pásale esto (con tus valores):
+
+> Instala el agente del Panel 2.0 de SimpleGroup en esta máquina siguiendo
+> `docs/INSTALAR-2.0.md` §2.1 del repo `willy92wins/SimpleGroupPanel`: descarga el zip `SGPanel-Server` de la
+> última release, descomprímelo y ejecuta `install-agent.ps1` como administrador con `-DayZDir`, `-ProfileDir`
+> y `-Mission` de este servidor, `-CentralUrl <URL del central>`, `-ServerId <id>` y `-ServerName <nombre>`.
+> No imprimas ni copies `agent.token`. Al terminar, dame la salida de `/healthz` y los bloques `[[servers]]` y
+> `[[agents]]` que imprime el script.
+
+Comprobaciones que debe hacer la sesión antes de ejecutar el script: que la ruta de `-ProfileDir` es la del
+`-profiles=` con el que arranca el servidor (ahí están los `.ADM` y `SimpleGroup\`), y que existe
+`<ProfileDir>\StorageLogger\status.json`.
+
+### 2.3 Instalación manual (sin el script)
+
+Solo si no puedes usar `install-agent.ps1`.
+
+#### Token
 
 En cualquier máquina con el panel:
 
@@ -92,7 +151,7 @@ Imprime dos líneas:
 
 El token no se pega en ningún `panel.toml`.
 
-### 2.2 Carpeta del agente
+#### Carpeta del agente
 
 Usa una carpeta **aparte** del panel local, por ejemplo `C:\SGPanel-Agent\`, con su propio `data\`:
 
@@ -100,7 +159,7 @@ Usa una carpeta **aparte** del panel local, por ejemplo `C:\SGPanel-Agent\`, con
 C:\SGPanel-Agent\
   sgpanel-server.exe     (el mismo exe del zip SGPanel-Server)
   panel.toml
-  agent.token            (una línea: el token del paso 2.1)
+  agent.token            (una línea: el token del apartado «Token»)
   data\
 ```
 
@@ -113,7 +172,7 @@ icacls C:\SGPanel-Agent\agent.token /inheritance:r /grant:r "*S-1-5-18:R" "*S-1-
 > **Alternativa al fichero:** la variable de entorno `SGPANEL_AGENT_TOKEN`, que tiene preferencia sobre el
 > fichero.
 
-### 2.3 `panel.toml` del agente
+#### `panel.toml` del agente
 
 ```toml
 [role]
@@ -149,7 +208,7 @@ cd C:\SGPanel-Agent
 .\sgpanel-server.exe check-config --config panel.toml
 ```
 
-### 2.4 Arrancarlo con Windows
+#### Arrancarlo con Windows
 
 Usa una tarea programada como la del panel local, con otro nombre. En una PowerShell de administrador:
 
@@ -166,9 +225,9 @@ Start-ScheduledTask -TaskName "SimpleGroupPanel-Agent"
 
 No hace falta ninguna regla de firewall de entrada.
 
-### 2.5 Darlo de alta en el central
+### 2.4 Darlo de alta en el central
 
-1. Añade sus bloques `[[servers]]` y `[[agents]]` (con el `sha256` del paso 2.1) al `panel.toml` del central.
+1. Añade sus bloques `[[servers]]` y `[[agents]]` (los imprime `install-agent.ps1` al terminar) al `panel.toml` del central.
 2. Reinicia el central.
 
 El central no arranca si:

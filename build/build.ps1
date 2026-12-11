@@ -89,6 +89,9 @@ New-Item -ItemType Directory -Force -Path $ClientStage | Out-Null
 
 Copy-Item -LiteralPath (Join-Path $PyiDist "sgpanel-server.exe") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\install-windows.ps1") -Destination $ServerStage -Force
+# 2.0: agente por servidor (docs/INSTALAR-2.0.md).
+Copy-Item -LiteralPath (Join-Path $Root "deploy\install-agent.ps1") -Destination $ServerStage -Force
+Copy-Item -LiteralPath (Join-Path $Root "docs\INSTALAR-2.0.md") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\install.cmd") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\uninstall.cmd") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\LEEME.txt") -Destination $ServerStage -Force
