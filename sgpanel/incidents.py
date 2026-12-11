@@ -239,6 +239,30 @@ def _already_serialized(row: dict[str, Any]) -> bool:
     return "entity" in row and "entity_kind" not in row
 
 
+#: Un Steam64 dentro de un texto libre (título de incidencia).
+_STEAM64_IN_TEXT_RE = re.compile(r"(?<!\d)7656119\d{10}(?!\d)")
+
+
+def _redacted_conflict_title(item: dict[str, Any]) -> str:
+    """Título de una regla de conflicto sin Steam64 ajenos a la entidad.
+
+    La proyección de §7 quita `evidence` sin `audit.view`, pero el título se
+    servía tal cual: una fila escrita por una versión anterior del panel (o a
+    mano) podía nombrar la alternativa, y el historial o un `seen`/`close` la
+    devolvían (revisión de Sol R2). Se sustituyen por «otra cuenta» los Steam64
+    del texto que no sean el de la entidad (lo único que una incidencia de
+    `player` ya revela); el resto del título se conserva tal cual.
+    """
+    entity = item.get("entity")
+    own = str(entity.get("steam64") or "") if isinstance(entity, dict) else ""
+    title = str(item.get("title") or "")
+
+    def _keep_own(match: re.Match[str]) -> str:
+        return match.group(0) if match.group(0) == own else "otra cuenta"
+
+    return _STEAM64_IN_TEXT_RE.sub(_keep_own, title)
+
+
 def project(
     row: dict[str, Any],
     principal: Any = None,
@@ -252,6 +276,9 @@ def project(
 
     - `evidence` de las reglas de `EVIDENCE_RULES` solo con `audit.view`; sin él
       el bloque no aparece y el resto de la incidencia se sirve igual.
+    - `title` de esas reglas sin `audit.view` se recompone con la cuenta del
+      panel (`_redacted_conflict_title`): el título guardado no es una vía para
+      ver otra cuenta (revisión de Sol R2).
     - `closed_by` sin `audit.view` se reduce a `operator_label`: nombre del
       operador o `system`, nunca IP, ID de sesión ni Steam64.
 
@@ -263,6 +290,7 @@ def project(
     if not can_audit:
         if item.get("rule") in EVIDENCE_RULES:
             item.pop("evidence", None)
+            item["title"] = _redacted_conflict_title(item)
         item["closed_by"] = operator_label(db, str(item.get("closed_by") or ""))
     return item
 
@@ -903,6 +931,10 @@ class ConflictInputs:
     - `owners`: Steam64 de los dueños (`[auth] owner_steam64`).
     - `health`: salud de cada fuente por nombre (`rcon`, `adm`): `ok`, `missing`,
       `stale`, `error`... Vacía = se deduce de `online_*`.
+    - `linked`: cuentas alternativas de juego (BRIEF H5 §3): dado un Steam64,
+      las **demás** cuentas de su grupo (las que declaró como alternativa y la
+      que lo declaró a él). La sesión del panel de A cuenta como todo su grupo.
+      `None` = sin alternativas declaradas.
     - `recent_logouts` / `game_joins`: solo para el aviso menor; vacías si
       `recent_logout_minutes = 0`.
     """
@@ -915,6 +947,7 @@ class ConflictInputs:
     health: Mapping[str, str] = field(default_factory=dict)
     recent_logouts: Sequence[PanelLogout] = ()
     game_joins: Sequence[GameJoin] = ()
+    linked: Callable[[str], frozenset[str]] | None = None
 
 
 def scope_filter(
@@ -1176,6 +1209,11 @@ def _conflict_evidence(
     )
     return {
         "steam64": overlap.steam64,
+        # BRIEF H5 §3: con qué cuentas del grupo está jugando. `steam64` es la
+        # cuenta del panel (a la que se asocia la incidencia); `playing` dice qué
+        # cuenta del grupo está online y `playing_alts`, cuáles son alternativas.
+        "playing": list(overlap.accounts) or [overlap.steam64],
+        "playing_alts": [item for item in overlap.accounts if item != overlap.steam64],
         "sources": list(overlap.sources),
         "health": dict(health),
         "ips": sorted({item["ip"] for item in sessions if item["ip"]}),
@@ -1231,11 +1269,17 @@ def _open_once(
     return True
 
 
-def _recent_logout_evidence(logout: PanelLogout, joined_at: float, window_s: float, now: float) -> dict[str, Any]:
+def _recent_logout_evidence(
+    logout: PanelLogout, joined_at: float, window_s: float, now: float, playing: str = ""
+) -> dict[str, Any]:
     delay = float(joined_at) - float(logout.ended_at)
     return {
         "steam64": logout.steam64,
         "session_id": logout.session_id,
+        # BRIEF H5 §3: con qué cuenta del grupo entró al juego (la del panel o
+        # una alternativa declarada por ella).
+        "playing": playing or logout.steam64,
+        "playing_alt": bool(playing) and playing != logout.steam64,
         "logout_at": float(logout.ended_at),
         "logout_iso": iso(logout.ended_at),
         "joined_at": float(joined_at),
@@ -1245,6 +1289,17 @@ def _recent_logout_evidence(logout: PanelLogout, joined_at: float, window_s: flo
         "checked_at": float(now),
         "checked_iso": iso(now),
     }
+
+
+def _conflict_title(overlap: conflict.Overlap) -> str:
+    """Título de la incidencia: solo la cuenta del panel (`incidents.view`).
+
+    Qué cuenta del grupo está jugando es dato de la evidencia, que §7 reserva a
+    `audit.view`: el título no debe enseñarlo a quien solo ve la bandeja
+    (revisión de Sol R1). Tampoco depende de la alternativa, así que el título de
+    un episodio no cambia cuando cambia la cuenta que juega.
+    """
+    return f"Conectado al panel y jugando: {overlap.steam64}"
 
 
 def evaluate_conflict(cfg: Config, now: float, inputs: ConflictInputs) -> dict[str, Any]:
@@ -1258,6 +1313,10 @@ def evaluate_conflict(cfg: Config, now: float, inputs: ConflictInputs) -> dict[s
     - Un `Overlap` por Steam64: se abre tras `grace_seconds` de solape
       observado continuo, se actualiza mientras dure y se resuelve cuando la
       sesión deja de estar viva o el jugador ya no consta online.
+    - Las cuentas alternativas (`inputs.linked`, BRIEF H5 §3) forman un grupo en
+      los dos sentidos: la sesión del panel de A salta con A o con cualquier
+      cuenta de su grupo online. La incidencia queda asociada a A (la cuenta del
+      panel) y su evidencia dice con qué cuenta se está jugando.
     - Si las dos fuentes están caídas (`overlaps` devuelve `None`) la regla no
       se evalúa: no abre, no cierra y **no** reinicia los episodios en curso.
     - `recent_logout_minutes > 0`: aviso menor de severidad `warning` cuando
@@ -1267,7 +1326,7 @@ def evaluate_conflict(cfg: Config, now: float, inputs: ConflictInputs) -> dict[s
     now = float(now)
     in_scope = scope_filter(cfg.conflict, inputs.perms_of, inputs.owners)
     found = conflict.overlaps(
-        inputs.sessions, inputs.online_rcon, inputs.online_adm, in_scope
+        inputs.sessions, inputs.online_rcon, inputs.online_adm, in_scope, inputs.linked
     )
     health = _source_health(inputs)
     states = _default_conflict_rules(cfg)
@@ -1317,6 +1376,7 @@ def evaluate_conflict(cfg: Config, now: float, inputs: ConflictInputs) -> dict[s
                 "steam64": overlap.steam64,
                 "session_ids": list(overlap.session_ids),
                 "sources": list(overlap.sources),
+                "playing": list(overlap.accounts),
                 "start_at": float(start),
                 "start_iso": iso(start),
                 "alerted": alerted,
@@ -1330,7 +1390,7 @@ def evaluate_conflict(cfg: Config, now: float, inputs: ConflictInputs) -> dict[s
             rule=RULE_PANEL_WHILE_PLAYING,
             kind="player",
             key=key,
-            title=f"Conectado al panel y jugando: {overlap.steam64}",
+            title=_conflict_title(overlap),
             evidence=evidence,
             now=now,
             first_event_at=start,
@@ -1388,28 +1448,40 @@ def _evaluate_recent_logout(
         if not steam64 or not in_scope(steam64):
             continue
         ended = float(logout.ended_at)
+        # BRIEF H5 §3: el grupo de la cuenta del panel, en los dos sentidos. El
+        # aviso queda asociado a la cuenta del panel (la de la sesión cerrada) y
+        # la evidencia dice con qué cuenta del grupo se entró al juego.
         candidates = sorted(
-            at for at in joins_by_steam.get(steam64, ()) if 0.0 <= at - ended < window_s
+            (at, account)
+            for account in conflict.account_group(steam64, inputs.linked)
+            for at in joins_by_steam.get(account, ())
+            if 0.0 <= at - ended < window_s
         )
         if not candidates:
             continue
-        joined_at = candidates[0]
+        joined_at, playing = candidates[0]
         key = entity_key("player", steam64, suffix=f"logout:{logout.session_id}")
-        evidence = _recent_logout_evidence(logout, joined_at, window_s, now)
+        evidence = _recent_logout_evidence(logout, joined_at, window_s, now, playing)
         summary["minor"].append(
             {
                 "steam64": steam64,
                 "session_id": logout.session_id,
+                "playing": playing,
                 "joined_at": joined_at,
                 "delay_s": evidence["delay_s"],
             }
         )
+        title = (
+            f"Salió del panel y entró al juego {evidence['delay_s']:.0f} s después: {steam64}"
+        )
+        # Sin la cuenta que jugó en el título (revisión de Sol R1): eso va en la
+        # evidencia, que solo se sirve con `audit.view`.
         if _open_once(
             cfg.db_path,
             rule=RULE_PANEL_WHILE_PLAYING_RECENT,
             kind="player",
             key=key,
-            title=f"Salió del panel y entró al juego {evidence['delay_s']:.0f} s después: {steam64}",
+            title=title,
             evidence=evidence,
             now=now,
             first_event_at=joined_at,
