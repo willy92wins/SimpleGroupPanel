@@ -699,3 +699,169 @@ def test_init_es_idempotente_y_conserva_datos(db: Path) -> None:
     user = users.get(db, STEAM64)
     assert user is not None and user["last_login"] == T0
     assert users.grants_of(db, STEAM64) == frozenset({"map.view"})
+
+
+# -- cuentas alternativas de juego (BRIEF H5) --------------------------------
+
+ALT64 = "76561190000000011"
+ALT2_64 = "76561190000000012"
+
+
+def test_init_crea_la_tabla_de_alternativas_y_es_idempotente(db: Path) -> None:
+    conn = audit.connect(db)
+    try:
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_alts)")}
+        unique = {
+            tuple(row["name"] for row in conn.execute(f"PRAGMA index_info({index['name']})"))
+            for index in conn.execute("PRAGMA index_list(user_alts)")
+            if index["unique"]
+        }
+    finally:
+        conn.close()
+    assert cols == {"steam64", "alt_steam64", "declared_by", "declared_at"}
+    assert ("alt_steam64",) in unique  # una alternativa, una sola cuenta del panel
+
+    write, _ = memory_writer()
+    users.add_alt(db, STEAM64, ALT64, OWNER, T0, write)
+    users.init(db)  # idempotente sobre una BD que ya tiene la tabla y una fila
+    assert users.alts_of(db, STEAM64) == (ALT64,)
+
+
+def test_alta_y_baja_de_una_alternativa_auditadas(db: Path) -> None:
+    write, entries = memory_writer()
+    users.record_login(db, STEAM64, "Dev", T0)
+
+    assert users.add_alt(db, STEAM64, ALT64, OWNER, T0, write) is True
+    assert users.alts_of(db, STEAM64) == (ALT64,)
+    assert (entries[0].action, entries[0].target, entries[0].actor) == ("alt_add", STEAM64, OWNER)
+    assert entries[0].detail == f"alt={ALT64}"
+
+    assert users.remove_alt(db, STEAM64, ALT64, OWNER, T0 + 5, write) is True
+    assert users.alts_of(db, STEAM64) == ()
+    assert (entries[1].action, entries[1].target) == ("alt_remove", STEAM64)
+    assert entries[1].detail == f"alt={ALT64}"
+
+
+def test_baja_de_lo_que_no_habia_no_audita(db: Path) -> None:
+    write, entries = memory_writer()
+    assert users.remove_alt(db, STEAM64, ALT64, OWNER, T0, write) is False
+    assert entries == []
+
+
+def test_una_alternativa_solo_la_declara_una_cuenta(db: Path) -> None:
+    write, entries = memory_writer()
+    users.add_alt(db, STEAM64, ALT64, OWNER, T0, write)
+
+    with pytest.raises(users.AltTaken) as raised:
+        users.add_alt(db, OTHER64, ALT64, OWNER, T0 + 5, write)
+    assert raised.value.owner == STEAM64
+    assert users.alts_of(db, OTHER64) == ()
+    assert users.alt_owner(db, ALT64) == STEAM64
+    assert len(entries) == 1  # el alta rechazada no audita
+
+
+def test_altas_repetidas_son_idempotentes_y_conservan_el_origen(db: Path) -> None:
+    write, entries = memory_writer()
+    users.add_alt(db, STEAM64, ALT64, OWNER, T0, write)
+    conn = audit.connect(db)
+    try:
+        first = dict(conn.execute("SELECT declared_by, declared_at FROM user_alts").fetchone())
+    finally:
+        conn.close()
+
+    assert users.add_alt(db, STEAM64, ALT64, OWNER, T0 + 99, write) is False
+    conn = audit.connect(db)
+    try:
+        rows = [dict(row) for row in conn.execute("SELECT declared_by, declared_at FROM user_alts")]
+    finally:
+        conn.close()
+    assert rows == [first]
+    assert entries[1].detail == f"alt={ALT64} already=1"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",  # vacío
+        "abc",  # no numérico
+        "12345",  # fuera del rango de cuentas
+        "76561197960265728x",  # 17 dígitos y basura
+        "7656119000000001",  # 16 dígitos
+        "not-a-steam64",
+    ],
+)
+def test_una_alternativa_invalida_es_400(db: Path, value: str) -> None:
+    write, entries = memory_writer()
+    with pytest.raises(users.AltInvalid):
+        users.add_alt(db, STEAM64, value, OWNER, T0, write)
+    assert entries == []
+    assert users.alts_of(db, STEAM64) == ()
+
+
+def test_la_propia_cuenta_no_puede_ser_su_alternativa(db: Path) -> None:
+    write, entries = memory_writer()
+    with pytest.raises(users.AltInvalid, match="su propia alternativa"):
+        users.add_alt(db, STEAM64, STEAM64, OWNER, T0, write)
+    assert entries == []
+
+
+def test_un_escritor_que_lanza_no_deja_la_alternativa(db: Path) -> None:
+    with pytest.raises(RuntimeError):
+        users.add_alt(db, STEAM64, ALT64, OWNER, T0, failing_writer())
+    assert users.alts_of(db, STEAM64) == ()
+    assert users.alt_owner(db, ALT64) is None
+
+
+def test_una_cuenta_del_panel_puede_ser_alternativa_de_otra(db: Path) -> None:
+    """El admin que entra al panel con su alternativa: sí (§1 del encargo)."""
+    write, _ = memory_writer()
+    users.record_login(db, OTHER64, "Otro", T0)
+    assert users.add_alt(db, STEAM64, OTHER64, OWNER, T0, write) is True
+    assert users.alts_of(db, STEAM64) == (OTHER64,)
+    assert users.alts_of(db, OTHER64) == ()  # la inversa no es un alta
+
+
+def test_el_grupo_va_en_los_dos_sentidos_y_es_simetrico(db: Path) -> None:
+    write, _ = memory_writer()
+    users.add_alt(db, STEAM64, ALT64, OWNER, T0, write)
+    users.add_alt(db, STEAM64, ALT2_64, OWNER, T0, write)
+    # OTHER64 no declaró nada, pero declaró a STEAM64 como su alternativa.
+    users.add_alt(db, OTHER64, STEAM64, OWNER, T0, write)
+
+    assert users.linked_accounts(db, STEAM64) == frozenset({ALT64, ALT2_64, OTHER64})
+    assert users.linked_accounts(db, ALT64) == frozenset({STEAM64})
+    assert users.linked_accounts(db, ALT2_64) == frozenset({STEAM64})
+    assert users.linked_accounts(db, OTHER64) == frozenset({STEAM64})
+    # La propia cuenta nunca va en su grupo.
+    assert STEAM64 not in users.linked_accounts(db, STEAM64)
+    assert users.linked_accounts(db, "") == frozenset()
+
+    assert users.link_map(db) == {
+        STEAM64: frozenset({ALT64, ALT2_64, OTHER64}),
+        ALT64: frozenset({STEAM64}),
+        ALT2_64: frozenset({STEAM64}),
+        OTHER64: frozenset({STEAM64}),
+    }
+    assert users.alt_map(db) == {STEAM64: (ALT64, ALT2_64), OTHER64: (STEAM64,)}
+
+
+def test_lecturas_sin_tabla_no_revientan(tmp_path: Path) -> None:
+    """Las lecturas de la API sin tabla (BD anterior a `init`) no revientan."""
+    db = tmp_path / "panel.db"
+    audit.init_db(db)
+    assert users.alts_of(db, STEAM64) == ()
+    assert users.alt_map(db) == {}
+    assert users.alt_owner(db, ALT64) is None
+    assert users.linked_accounts(db, STEAM64) == frozenset()
+
+
+def test_link_map_no_se_traga_el_error_de_lectura(db: Path) -> None:
+    """Sin tabla, `link_map` lanza: el ciclo de la regla no se evalúa (Sol R1).
+
+    Un mapa vacío silencioso cerraría incidencias en curso como si las
+    alternativas ya no existieran, y «no se sabe» no es «no hay» (§10).
+    """
+    empty = db.parent / "sin-tabla.db"
+    audit.init_db(empty)
+    with pytest.raises(sqlite3.OperationalError, match="user_alts"):
+        users.link_map(empty)

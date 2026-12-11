@@ -97,6 +97,7 @@ def test_short_overlap_below_the_grace_window_is_silent(tmp_path: Path):
             "steam64": STEAM_A,
             "session_ids": ["aaaa000000000001"],
             "sources": ["rcon"],
+            "playing": [STEAM_A],
             "start_at": NOW,
             "start_iso": incidents.iso(NOW),
             "alerted": False,
@@ -467,7 +468,13 @@ def test_recent_logout_minor_alert(tmp_path: Path):
     )
     assert out["opened"] == 1
     assert out["minor"] == [
-        {"steam64": STEAM_A, "session_id": "aaaa000000000001", "joined_at": NOW + 90, "delay_s": 90.0}
+        {
+            "steam64": STEAM_A,
+            "session_id": "aaaa000000000001",
+            "playing": STEAM_A,
+            "joined_at": NOW + 90,
+            "delay_s": 90.0,
+        }
     ]
 
     found = active(cfg, incidents.RULE_PANEL_WHILE_PLAYING_RECENT)
@@ -643,3 +650,267 @@ def test_engine_counts_the_close_of_the_episode(tmp_path: Path):
     assert summary["closed"] == 1
     assert summary["conflict"]["closed"] == 1
     assert active(cfg) == []
+
+
+# -- cuentas alternativas de juego (BRIEF H5 §3) -----------------------------
+
+ALT_A = "76561190000000011"  # nunca entra al panel: no tiene fila en `users`
+ALT_A2 = "76561190000000012"
+
+
+def linked_pairs(*pairs: tuple[str, str]):
+    """`inputs.linked` simétrico, como lo arma `users.link_map` en `app.py`."""
+
+    def linked(steam64: str) -> frozenset[str]:
+        others = {
+            alt if account == steam64 else account
+            for account, alt in pairs
+            if steam64 in (account, alt)
+        }
+        return frozenset(others - {steam64})
+
+    return linked
+
+
+def playing_alt(steam64: str, alt: str, *, session_id: str = "aaaa000000000001", **kwargs) -> ConflictInputs:
+    """Sesión viva en el panel de `steam64` y la **alternativa** `alt` online por RCon."""
+    return ConflictInputs(
+        sessions=[Session(session_id, steam64, **kwargs)],
+        online_rcon={alt},
+        online_adm=set(),
+        perms_of=lambda candidate: frozenset({"players.view"}),
+        linked=linked_pairs((steam64, alt)),
+    )
+
+
+def test_panel_with_the_main_and_playing_with_the_alt_opens_the_alert(tmp_path: Path):
+    """El caso que motivaba el encargo: la alternativa no tiene cuenta en el panel."""
+    cfg = config(tmp_path, grace_seconds=0)
+    out = evaluate_conflict(cfg, NOW, playing_alt(STEAM_A, ALT_A))
+    assert out["opened"] == 1
+    assert [item["steam64"] for item in out["overlaps"]] == [STEAM_A]
+    assert out["overlaps"][0]["playing"] == [ALT_A]
+
+    incident = of_player(cfg, STEAM_A)  # asociada a la cuenta del panel
+    assert incident is not None
+    assert incident["rule"] == incidents.RULE_PANEL_WHILE_PLAYING
+    body = incidents.incident_json(incident)
+    assert body["entity"] == {"kind": "player", "steam64": STEAM_A}
+    # El título no nombra la alternativa: eso es evidencia (`audit.view`, Sol R1).
+    assert ALT_A not in body["title"]
+    evidence = incident["evidence"]
+    assert evidence["steam64"] == STEAM_A
+    assert evidence["playing"] == [ALT_A]
+    assert evidence["playing_alts"] == [ALT_A]
+    assert evidence["sources"] == ["rcon"]
+    assert [item["session_id"] for item in evidence["sessions"]] == ["aaaa000000000001"]
+
+
+def test_panel_with_the_alt_and_playing_with_the_main_opens_the_alert(tmp_path: Path):
+    """El otro sentido: la alternativa entra al panel y la principal juega."""
+    cfg = config(tmp_path, scope="all", grace_seconds=0)
+    inputs = ConflictInputs(
+        sessions=[Session("ffff000000000001", ALT_A)],
+        online_rcon={STEAM_A},
+        online_adm=set(),
+        linked=linked_pairs((STEAM_A, ALT_A)),
+    )
+    out = evaluate_conflict(cfg, NOW, inputs)
+    assert out["opened"] == 1
+    incident = of_player(cfg, ALT_A)  # la incidencia sigue a la sesión del panel
+    assert incident is not None
+    evidence = incident["evidence"]
+    assert evidence["steam64"] == ALT_A
+    assert evidence["playing"] == [STEAM_A]
+    assert evidence["playing_alts"] == [STEAM_A]
+
+
+def test_a_foreign_account_online_with_the_group_does_not_open_the_alert(tmp_path: Path):
+    cfg = config(tmp_path, grace_seconds=0)
+    inputs = ConflictInputs(
+        sessions=[Session("aaaa000000000001", STEAM_A)],
+        online_rcon={STEAM_B},  # ni la principal ni su alternativa
+        online_adm=set(),
+        perms_of=perms({STEAM_A: frozenset({"players.view"})}),
+        linked=linked_pairs((STEAM_A, ALT_A)),
+    )
+    out = evaluate_conflict(cfg, NOW, inputs)
+    assert out["opened"] == 0
+    assert active(cfg) == []
+
+
+def test_main_and_alt_both_online_is_one_incident_with_both_accounts(tmp_path: Path):
+    cfg = config(tmp_path, grace_seconds=0)
+    inputs = ConflictInputs(
+        sessions=[Session("aaaa000000000001", STEAM_A)],
+        online_rcon={STEAM_A, ALT_A, ALT_A2},
+        online_adm=set(),
+        perms_of=perms({STEAM_A: frozenset({"players.view"})}),
+        linked=linked_pairs((STEAM_A, ALT_A), (STEAM_A, ALT_A2)),
+    )
+    out = evaluate_conflict(cfg, NOW, inputs)
+    assert out["opened"] == 1
+    assert len(active(cfg)) == 1
+    evidence = active(cfg)[0]["evidence"]
+    assert evidence["playing"] == [STEAM_A, ALT_A, ALT_A2]
+    assert evidence["playing_alts"] == [ALT_A, ALT_A2]
+
+
+def test_deleting_the_alt_resolves_the_running_episode(tmp_path: Path):
+    """Si la alternativa se borra, el episodio en curso termina en el siguiente ciclo."""
+    cfg = config(tmp_path, grace_seconds=0)
+    evaluate_conflict(cfg, NOW, playing_alt(STEAM_A, ALT_A))
+    assert of_player(cfg, STEAM_A) is not None
+
+    # La alternativa ya no está declarada: el grupo es solo la principal, que no
+    # está online. Nadie más juega.
+    unlinked = ConflictInputs(
+        sessions=[Session("aaaa000000000001", STEAM_A)],
+        online_rcon={ALT_A},
+        online_adm=set(),
+        perms_of=perms({STEAM_A: frozenset({"players.view"})}),
+        linked=linked_pairs(),
+    )
+    out = evaluate_conflict(cfg, NOW + 60, unlinked)
+    assert out["closed"] == 1
+    assert active(cfg) == []
+    assert incidents._episode_starts(cfg.db_path) == {}
+
+
+def test_recent_logout_warning_with_an_alt(tmp_path: Path):
+    """El aviso menor también cruza el grupo; queda asociado a la cuenta del panel."""
+    cfg = config(tmp_path, scope="all", recent_logout_minutes=5)
+    out = evaluate_conflict(
+        cfg,
+        NOW + 180,
+        ConflictInputs(
+            recent_logouts=[PanelLogout("aaaa000000000001", STEAM_A, NOW)],
+            game_joins=[GameJoin(ALT_A, NOW + 90)],
+            linked=linked_pairs((STEAM_A, ALT_A)),
+        ),
+    )
+    assert out["opened"] == 1
+    assert out["minor"] == [
+        {
+            "steam64": STEAM_A,
+            "session_id": "aaaa000000000001",
+            "playing": ALT_A,
+            "joined_at": NOW + 90,
+            "delay_s": 90.0,
+        }
+    ]
+    found = active(cfg, incidents.RULE_PANEL_WHILE_PLAYING_RECENT)
+    assert [row["entity_key"] for row in found] == [f"player:{STEAM_A}@logout:aaaa000000000001"]
+    evidence = found[0]["evidence"]
+    assert evidence["steam64"] == STEAM_A  # la cuenta del panel
+    assert evidence["playing"] == ALT_A
+    assert evidence["playing_alt"] is True
+    assert evidence["delay_s"] == 90.0
+    assert ALT_A not in found[0]["title"]  # la cuenta que jugó va en la evidencia
+
+
+def test_recent_logout_warning_ignores_joins_outside_the_group(tmp_path: Path):
+    cfg = config(tmp_path, scope="all", recent_logout_minutes=5)
+    out = evaluate_conflict(
+        cfg,
+        NOW + 120,
+        ConflictInputs(
+            recent_logouts=[PanelLogout("aaaa000000000001", STEAM_A, NOW)],
+            game_joins=[GameJoin(STEAM_B, NOW + 60)],
+            linked=linked_pairs((STEAM_A, ALT_A)),
+        ),
+    )
+    assert out["opened"] == 0
+    assert out["minor"] == []
+    assert active(cfg, incidents.RULE_PANEL_WHILE_PLAYING_RECENT) == []
+
+
+# -- lo que se ve sin `audit.view` (revisión de Sol R1) ----------------------
+
+
+class Viewer:
+    """Principal mínimo para `incidents.project`: solo lo que esa función mira."""
+
+    def __init__(self, *granted: str) -> None:
+        self.perms = frozenset(granted)
+
+    def has(self, perm: str) -> bool:
+        return perm in self.perms
+
+
+def test_the_projection_does_not_leak_the_alternative_without_audit_view(tmp_path: Path):
+    """Con `incidents.view` y sin `audit.view`, ni el título ni nada dicen qué cuenta juega."""
+    import json
+
+    cfg = config(tmp_path, grace_seconds=0)
+    evaluate_conflict(cfg, NOW, playing_alt(STEAM_A, ALT_A))
+    incident = of_player(cfg, STEAM_A)
+    assert incident is not None
+
+    viewer = Viewer("incidents.view")
+    view = incidents.project(incident, viewer, db=cfg.db_path)
+
+    assert "evidence" not in view  # sigue oculta sin `audit.view`
+    assert ALT_A not in json.dumps(view)
+    assert STEAM_A in json.dumps(view)  # la cuenta del panel sí: es la incidencia
+
+    # Con `audit.view` la evidencia (y la cuenta que juega) sí está.
+    privileged = incidents.project(incident, Viewer("incidents.view", "audit.view"), db=cfg.db_path)
+    assert privileged["evidence"]["playing"] == [ALT_A]
+
+
+def test_the_recent_title_does_not_leak_the_alternative_either(tmp_path: Path):
+    import json
+
+    cfg = config(tmp_path, scope="all", recent_logout_minutes=5)
+    evaluate_conflict(
+        cfg,
+        NOW + 180,
+        ConflictInputs(
+            recent_logouts=[PanelLogout("aaaa000000000001", STEAM_A, NOW)],
+            game_joins=[GameJoin(ALT_A, NOW + 90)],
+            linked=linked_pairs((STEAM_A, ALT_A)),
+        ),
+    )
+    incident = active(cfg, incidents.RULE_PANEL_WHILE_PLAYING_RECENT)[0]
+
+    view = incidents.project(incident, Viewer("incidents.view"), db=cfg.db_path)
+
+    assert ALT_A not in json.dumps(view)
+    assert STEAM_A in json.dumps(view)
+
+
+def test_the_projection_redacts_a_persisted_title_that_names_an_alternative(tmp_path: Path):
+    """Una fila ya escrita con la alternativa en el título tampoco se sirve sin `audit.view`.
+
+    Es lo que pasa con una incidencia creada por una versión anterior del panel (o
+    guardada a mano): `project` quita `evidence` pero conserva `title`, así que la
+    redacción tiene que cubrir el título de las reglas de conflicto (Sol R2).
+    """
+    import json
+
+    cfg = config(tmp_path, grace_seconds=0)
+    incident_id = audit.create_incident(
+        cfg.db_path,
+        rule=incidents.RULE_PANEL_WHILE_PLAYING,
+        severity="critical",
+        entity_kind="player",
+        entity_key=f"player:{STEAM_A}",
+        title=f"Conectado al panel y jugando: {STEAM_A} (con la alternativa {ALT_A})",
+        evidence={"steam64": STEAM_A, "playing": [ALT_A]},
+        at=NOW,
+        first_event_at=NOW,
+        last_event_at=NOW,
+    )
+    stored = audit.get_incident(cfg.db_path, incident_id)
+    assert stored is not None
+
+    view = incidents.project(stored, Viewer("incidents.view"), db=cfg.db_path)
+
+    assert ALT_A not in json.dumps(view)
+    assert STEAM_A in view["title"]  # la entidad de la incidencia sí se ve
+    assert view["entity"]["steam64"] == STEAM_A
+
+    # Con `audit.view` se sirve tal cual (la evidencia lo dice de todos modos).
+    privileged = incidents.project(stored, Viewer("incidents.view", "audit.view"), db=cfg.db_path)
+    assert ALT_A in privileged["title"]

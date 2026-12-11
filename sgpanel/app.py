@@ -328,6 +328,17 @@ class Panel:
             pass  # la identidad es un extra: no tumba la regla
         live = incidents.live_panel_sessions(cfg, now)
         steam64s = {s.steam64 for s in live if getattr(s, "steam64", "")}
+        # BRIEF H5 §3: las alternativas declaradas cuentan como la cuenta del
+        # panel. Sus GUID/UID también hay que traducirlos, o la fuente no las
+        # vería jugando; `link_map` va en una sola lectura para todo el ciclo.
+        # Si esa lectura falla, la excepción sube y el ciclo no se evalúa (una
+        # lectura rota no es «sin alternativas»: no se cierran episodios a ciegas).
+        links = users.link_map(db)
+
+        def linked(steam64: str) -> frozenset[str]:
+            return links.get(str(steam64), frozenset())
+
+        steam64s |= {alt for account in steam64s for alt in linked(account)}
         players, rcon_error = self.rcon_snapshot()
         online_rcon = incidents.rcon_online_steam64(
             steam64s, None if rcon_error else [player.guid for player in players]
@@ -344,6 +355,7 @@ class Panel:
             perms_of=lambda steam64: users.grants_of(db, steam64),
             owners=frozenset(cfg.auth.owner_steam64),
             health={"rcon": "error" if rcon_error else "ok", "adm": str(health.get("status") or "error")},
+            linked=linked,
         )
 
     def _fingerprint(self) -> str:
@@ -795,6 +807,12 @@ def create_app(
         if queued_poll_interval is not None and queued_poll_interval > 0:
             queued_task = asyncio.create_task(inventory.queued_poller(cfg, queued_poll_interval))
             tasks.append(queued_task)
+        # El ciclo de la regla de §10 lee `user_alts` (BRIEF H5): su tabla y las de
+        # V3 tienen que existir **antes** del primer sondeo; si no, ese ciclo se
+        # saltaría y un solape corto del arranque no quedaría registrado (revisión
+        # de Sol R2). `users.init` es idempotente y el bucle de abajo lo repite.
+        if cfg.auth_mode == "steam":
+            users.init(cfg.db_path)
         interval = cfg.incidents.interval_seconds if incidents_interval is None else incidents_interval
         incidents_task: asyncio.Task[None] | None = None
         if interval is not None and interval > 0:

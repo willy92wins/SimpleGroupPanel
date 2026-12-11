@@ -181,6 +181,7 @@ def test_me_sin_permisos_devuelve_el_json_exacto_de_la_spec(tmp_path):
         "avatar_url",
         "owner",
         "perms",
+        "alts",
         "session",
     }
     assert set(body["session"]) == {"session_id", "created_at", "idle_minutes", "absolute_hours"}

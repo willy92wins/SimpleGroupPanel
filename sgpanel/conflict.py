@@ -43,6 +43,18 @@ en `sessions`; `session_ids`, en orden de aparición y sin repetidos (una
 entrada duplicada en `sessions` no duplica el id); `sources`, siempre en el
 orden fijo de `SOURCES` (`rcon` antes que `adm`), sin depender del orden de
 iteración de un `set`.
+
+Cuentas alternativas (BRIEF H5 §3)
+----------------------------------
+`linked(steam64)` da las **demás** cuentas del grupo de esa cuenta (las
+alternativas que declaró y la cuenta que la declaró; ver
+`users.linked_accounts`). Con él, la sesión del panel de A cuenta como A o como
+cualquiera de su grupo: el solape salta tanto con «panel con la principal y
+juego con la alternativa» como al revés. `Overlap.steam64` sigue siendo la
+cuenta de la sesión del panel (a la que se asocia la incidencia) y
+`Overlap.accounts` dice qué cuenta del grupo está online, en orden
+determinista: primero la del panel, luego las demás ordenadas. Sin `linked`, el
+grupo es la propia cuenta y `accounts` es `(steam64,)`.
 """
 
 from __future__ import annotations
@@ -81,16 +93,39 @@ class SessionInfoLike(Protocol):
 class Overlap:
     """Un Steam64 conectado al panel y jugando a la vez (§10).
 
-    - `steam64`: cuenta afectada.
+    - `steam64`: cuenta de la sesión del panel; es la que identifica la
+      incidencia, aunque quien esté jugando sea una alternativa (BRIEF H5 §3).
     - `session_ids`: sesiones del panel implicadas (puede haber varias abiertas
       a la vez, p. ej. dos navegadores).
     - `sources`: fuentes que lo ven jugando, en el orden de `SOURCES`; al menos
       una.
+    - `accounts`: cuentas del grupo que están online, con la del panel primero y
+      el resto ordenadas. Con `(steam64,)` es el caso de siempre; con más de
+      una, o con un elemento distinto de `steam64`, está jugando una alternativa.
     """
 
     steam64: str
     session_ids: tuple[str, ...]
     sources: tuple[str, ...]
+    accounts: tuple[str, ...] = ()
+
+
+def account_group(
+    steam64: str, linked: Callable[[str], frozenset[str]] | None
+) -> tuple[str, ...]:
+    """Cuenta del panel y su grupo de alternativas, en orden determinista.
+
+    El orden es la cuenta primero y el resto ordenadas: de ahí sale el orden de
+    `Overlap.accounts`. `linked is None` = sin alternativas: el grupo es la
+    cuenta sola.
+    """
+    if linked is None:
+        return (steam64,)
+    try:
+        others = {str(item) for item in linked(steam64) if str(item)}
+    except Exception:  # noqa: BLE001 - un lector roto no debe tumbar la regla
+        return (steam64,)
+    return (steam64, *sorted(others - {steam64}))
 
 
 def overlaps(
@@ -98,11 +133,14 @@ def overlaps(
     online_rcon: set[str] | None,
     online_adm: set[str] | None,
     in_scope: Callable[[str], bool],
+    linked: Callable[[str], frozenset[str]] | None = None,
 ) -> list[Overlap] | None:
     """Solapes de §10; `None` si ninguna fuente está disponible.
 
     `sessions` ya viene filtrado (ver el docstring del módulo). El resultado
     nunca contiene a la sesión de emergencia, ni cuentas fuera de alcance.
+    `linked` (opcional) amplía cada sesión a su grupo de alternativas (BRIEF
+    H5 §3): `in_scope` se consulta con la cuenta del panel, no con la que juega.
     """
     if online_rcon is None and online_adm is None:
         return None
@@ -110,28 +148,47 @@ def overlaps(
     # dict conserva el orden de inserción: da el orden de la lista de salida.
     ids: dict[str, list[str]] = {}
     sources_by: dict[str, tuple[str, ...]] = {}
+    accounts_by: dict[str, list[str]] = {}
 
     for session in sessions:
         steam64 = session.steam64
         if not steam64:
             # Sesión de emergencia (§12): sin persona detrás, no hay solape.
             continue
-        sources = tuple(
-            name
-            for name, online in ((SOURCE_RCON, online_rcon), (SOURCE_ADM, online_adm))
-            if online is not None and steam64 in online
-        )
+        group = account_group(steam64, linked)
+        sources: list[str] = []
+        matched: set[str] = set()
+        for name, source in ((SOURCE_RCON, online_rcon), (SOURCE_ADM, online_adm)):
+            if source is None:
+                continue
+            hit = {account for account in group if account in source}
+            if not hit:
+                continue
+            sources.append(name)
+            matched |= hit
         if not sources:
             continue
+        # Orden del grupo (la cuenta del panel primero), no el de las fuentes:
+        # RCon y ADM pueden ver cuentas distintas del mismo grupo.
+        online = [account for account in group if account in matched]
         if steam64 not in ids:
             if not in_scope(steam64):
                 continue
             ids[steam64] = []
-            sources_by[steam64] = sources
+            sources_by[steam64] = tuple(sources)
+            accounts_by[steam64] = []
         if session.session_id not in ids[steam64]:
             ids[steam64].append(session.session_id)
+        for account in online:
+            if account not in accounts_by[steam64]:
+                accounts_by[steam64].append(account)
 
     return [
-        Overlap(steam64=steam64, session_ids=tuple(session_ids), sources=sources_by[steam64])
+        Overlap(
+            steam64=steam64,
+            session_ids=tuple(session_ids),
+            sources=sources_by[steam64],
+            accounts=tuple(accounts_by[steam64]),
+        )
         for steam64, session_ids in ids.items()
     ]

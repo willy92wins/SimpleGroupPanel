@@ -31,15 +31,27 @@ añadidos son columnas nuevas con ``ALTER TABLE`` sobre una BD existente
 (``init()``); la tabla `users` conserva el resto de su forma de §4. El nombre de
 DayZ no se guarda aquí: sale de ``groups.json`` y del ADM
 (``Panel.dayz_names``).
+
+Cuentas alternativas de juego (BRIEF H5)
+----------------------------------------
+``user_alts(steam64, alt_steam64, declared_by, declared_at)`` asocia una cuenta
+del panel con sus cuentas de juego secundarias. ``alt_steam64`` es único en toda
+la tabla: una cuenta alternativa solo puede estar declarada por una cuenta del
+panel. ``add_alt``/``remove_alt`` siguen el mismo contrato transaccional que
+``grant``/``revoke`` (una ``BEGIN IMMEDIATE`` con la entrada de auditoría dentro).
+``linked_accounts`` devuelve el grupo en los dos sentidos que usa la regla
+``panel_while_playing`` (§10): las alternativas declaradas por una cuenta y la
+cuenta que la declaró como alternativa.
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import Callable
 
-from . import audit, perms
+from . import audit, identity, perms
 from .auditmodel import Actor, AuditEntry, AuditWriter
 
 # Catálogo cerrado de permisos: la fuente de verdad es ``perms.PERMISSIONS`` (SPEC-V3 §4).
@@ -47,11 +59,13 @@ PERMISSIONS = perms.PERMISSIONS
 
 # Nombres de auditoría. El vocabulario del resto del panel son verbos sueltos
 # («kick», «ban», «reset»), así que aquí van «grant», «revoke», «disable» y
-# «enable».
+# «enable»; las cuentas alternativas, «alt_add» y «alt_remove».
 ACTION_GRANT = "grant"
 ACTION_REVOKE = "revoke"
 ACTION_DISABLE = "disable"
 ACTION_ENABLE = "enable"
+ACTION_ALT_ADD = "alt_add"
+ACTION_ALT_REMOVE = "alt_remove"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -90,6 +104,18 @@ CREATE TABLE IF NOT EXISTS steam_name_attempts (
     attempted_at REAL NOT NULL,
     ok           INTEGER NOT NULL DEFAULT 0
 );
+
+-- Cuentas alternativas de juego (BRIEF H5). `alt_steam64` es único: una misma
+-- cuenta alternativa solo puede estar declarada por una cuenta del panel.
+-- `declared_by` es quien hizo el alta (puede ser otro admin con `perms.grant`).
+CREATE TABLE IF NOT EXISTS user_alts (
+    steam64     TEXT NOT NULL,
+    alt_steam64 TEXT NOT NULL,
+    declared_by TEXT NOT NULL,
+    declared_at REAL NOT NULL,
+    PRIMARY KEY (steam64, alt_steam64),
+    UNIQUE (alt_steam64)
+);
 """
 
 #: Columnas añadidas después de la primera versión de cada tabla (BRIEF H3).
@@ -111,6 +137,58 @@ class Denied(PermissionError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class AltInvalid(ValueError):
+    """La cuenta alternativa no es válida (Steam64 malo o igual a la propia)."""
+
+
+class AltTaken(ValueError):
+    """La cuenta alternativa ya la declaró otra cuenta del panel (409).
+
+    ``owner`` es la cuenta del panel que la tiene; la ruta solo lo revela a
+    quien tenga ``users.view``.
+    """
+
+    def __init__(self, owner: str) -> None:
+        super().__init__("esa cuenta ya está declarada como alternativa")
+        self.owner = owner
+
+
+def canonical_steam64(value: str | int) -> str:
+    """Texto canónico de un Steam64 (``identity.normalize_steam64``, §15).
+
+    Lanza ``identity.IdentityError`` (subclase de ``ValueError``) si no vale.
+    """
+    return str(identity.normalize_steam64(value))
+
+
+#: Forma de una cuenta de Steam individual: 17 dígitos y el prefijo de las
+#: cuentas de usuario (el mismo patrón que §2 usa para ``owner_steam64``).
+ALT_STEAM64_RE = re.compile(r"^7656119[0-9]{10}$")
+
+#: Re-evaluación de «quién puede tocar a quién» con la transacción del llamador
+#: abierta: ``authorize(conn) -> (ok, motivo)``. Igual que ``Authorizer`` pero sin
+#: permiso en juego: las alternativas no conceden nada, solo enlazan cuentas.
+Toucher = Callable[[sqlite3.Connection], tuple[bool, str]]
+
+
+def check_alt_steam64(value: str | int, own: str = "") -> str:
+    """Valida una cuenta alternativa y la devuelve canónica (BRIEF H5 §1).
+
+    Tiene que ser un Steam64 de cuenta individual (``7656119XXXXXXXXXX``) y no
+    puede ser la propia cuenta del panel. ``AltInvalid`` (400) en otro caso.
+    """
+    text = str(value if value is not None else "").strip()
+    if not ALT_STEAM64_RE.match(text):
+        raise AltInvalid("Steam64 inválido")
+    try:
+        canonical = canonical_steam64(text)
+    except ValueError:
+        raise AltInvalid("Steam64 inválido")
+    if own and canonical == str(own).strip():
+        raise AltInvalid("una cuenta no puede ser su propia alternativa")
+    return canonical
 
 
 #: Re-evaluación de §4 con la conexión de la transacción abierta:
@@ -448,6 +526,222 @@ def set_disabled(
         action = ACTION_DISABLE if disabled else ACTION_ENABLE
         write(conn, AuditEntry(action, actor, target=steam64, detail=detail))
         conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+# -- cuentas alternativas de juego (BRIEF H5) --------------------------------
+#
+# Lecturas: `alts_of`/`alt_map` (lo que una cuenta declaró), `alt_owner` (quién
+# declaró una alternativa), `linked_accounts`/`link_map` (el grupo en los dos
+# sentidos que usa `panel_while_playing`, §10). Mutaciones: `add_alt` y
+# `remove_alt`, con el mismo contrato transaccional que `grant`/`revoke`.
+
+
+def alts_of(db: Path, steam64: str) -> tuple[str, ...]:
+    """Alternativas que declaró esa cuenta del panel, ordenadas (sin repetidos).
+
+    Sin tabla `user_alts` (BD anterior a ``init``) no hay alternativas: vacío.
+    """
+    own = str(steam64 or "").strip()
+    if not own:
+        return ()
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute(
+            "SELECT alt_steam64 FROM user_alts WHERE steam64 = ? ORDER BY alt_steam64", (own,)
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return ()
+    finally:
+        conn.close()
+    return tuple(str(row["alt_steam64"]) for row in rows)
+
+
+def alt_map(db: Path) -> dict[str, tuple[str, ...]]:
+    """``steam64 -> alternativas declaradas`` de todas las cuentas, en una lectura."""
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute(
+            "SELECT steam64, alt_steam64 FROM user_alts ORDER BY steam64, alt_steam64"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+    finally:
+        conn.close()
+    out: dict[str, list[str]] = {}
+    for row in rows:
+        out.setdefault(str(row["steam64"]), []).append(str(row["alt_steam64"]))
+    return {steam64: tuple(alts) for steam64, alts in out.items()}
+
+
+def alt_owner(db: Path, alt_steam64: str) -> str | None:
+    """Cuenta del panel que declaró esa alternativa, o ``None`` si no está declarada."""
+    conn = audit.connect(db)
+    try:
+        row = conn.execute(
+            "SELECT steam64 FROM user_alts WHERE alt_steam64 = ?", (str(alt_steam64),)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()
+    return None if row is None else str(row["steam64"])
+
+
+def linked_accounts(db: Path, steam64: str) -> frozenset[str]:
+    """Grupo de §10 en los dos sentidos: alternativas declaradas y quien la declaró.
+
+    Devuelve las **demás** cuentas del grupo (la propia no va): con la sesión del
+    panel de A, el grupo es ``{A} | linked_accounts(A)``. Una cuenta que declaró a
+    A como alternativa también juega «como A» (BRIEF H5 §3).
+    """
+    own = str(steam64 or "").strip()
+    if not own:
+        return frozenset()
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute(
+            "SELECT alt_steam64 AS other FROM user_alts WHERE steam64 = ? "
+            "UNION SELECT steam64 AS other FROM user_alts WHERE alt_steam64 = ?",
+            (own, own),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return frozenset()
+    finally:
+        conn.close()
+    return frozenset(
+        str(row["other"]) for row in rows if str(row["other"]) and str(row["other"]) != own
+    )
+
+
+def link_map(db: Path) -> dict[str, frozenset[str]]:
+    """Grupo de §10 para **todas** las cuentas de una sola lectura (sin la propia).
+
+    Lo usa el ciclo de la regla. Si la lectura falla (`OperationalError`), la
+    excepción sube y el ciclo **no se evalúa**: un mapa vacío silencioso cerraría
+    incidencias en curso como si las alternativas ya no existieran, y «no se
+    sabe» no es «no hay» (§10; revisión de Sol R1). El sondeo de reglas ya
+    ignora un ciclo con error de SQLite y lo reintenta en el siguiente.
+    """
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute("SELECT steam64, alt_steam64 FROM user_alts").fetchall()
+    finally:
+        conn.close()
+    links: dict[str, set[str]] = {}
+    for row in rows:
+        account = str(row["steam64"])
+        alt = str(row["alt_steam64"])
+        if not account or not alt or account == alt:
+            continue
+        links.setdefault(account, set()).add(alt)
+        links.setdefault(alt, set()).add(account)
+    return {steam64: frozenset(alts) for steam64, alts in links.items()}
+
+
+def _check_touch(authorize: Toucher | None, conn: sqlite3.Connection) -> None:
+    """Re-evaluación de «quién puede tocar a quién» dentro de la transacción."""
+    if authorize is None:
+        return
+    ok, reason = authorize(conn)
+    if not ok:
+        raise Denied(reason)
+
+
+def add_alt(
+    db: Path,
+    steam64: str,
+    alt_steam64: str,
+    actor: Actor,
+    now: float,
+    write: AuditWriter,
+    *,
+    authorize: Toucher | None = None,
+) -> bool:
+    """Declara una cuenta alternativa. ``True`` solo si la insertó ahora.
+
+    Reglas de §1 del encargo: Steam64 válido (``AltInvalid`` → 400), nunca la
+    propia cuenta, y una alternativa solo puede estar declarada por una cuenta
+    del panel (``AltTaken`` → 409; la ruta decide si revela de quién es). Repetir
+    el alta de la misma pareja es idempotente: se conserva ``declared_by``/
+    ``declared_at`` del primero y la auditoría lo dice (``already=1``), igual que
+    ``grant``. ``UNIQUE(alt_steam64)`` es la última palabra ante una carrera: dos
+    ``BEGIN IMMEDIATE`` van en serie, y si aun así choca, se convierte en
+    ``AltTaken``.
+    """
+    own = str(steam64 or "").strip()
+    if not ALT_STEAM64_RE.match(own):
+        raise AltInvalid("cuenta del panel inválida")
+    alt = check_alt_steam64(alt_steam64, own)
+    conn = audit.connect(db)
+    try:
+        _begin(conn)
+        _check_touch(authorize, conn)
+        existing = conn.execute(
+            "SELECT steam64 FROM user_alts WHERE alt_steam64 = ?", (alt,)
+        ).fetchone()
+        if existing is not None and str(existing["steam64"]) != own:
+            raise AltTaken(str(existing["steam64"]))
+        added = existing is None
+        if added:
+            try:
+                conn.execute(
+                    "INSERT INTO user_alts (steam64, alt_steam64, declared_by, declared_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (own, alt, actor.steam64, float(now)),
+                )
+            except sqlite3.IntegrityError:
+                row = conn.execute(
+                    "SELECT steam64 FROM user_alts WHERE alt_steam64 = ?", (alt,)
+                ).fetchone()
+                raise AltTaken("" if row is None else str(row["steam64"]))
+        detail = f"alt={alt}" + ("" if added else " already=1")
+        write(conn, AuditEntry(ACTION_ALT_ADD, actor, target=own, detail=detail))
+        conn.commit()
+        return added
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def remove_alt(
+    db: Path,
+    steam64: str,
+    alt_steam64: str,
+    actor: Actor,
+    now: float,
+    write: AuditWriter,
+    *,
+    authorize: Toucher | None = None,
+) -> bool:
+    """Da de baja una cuenta alternativa. ``True`` solo si había algo que quitar.
+
+    Como ``revoke`` con una concesión inexistente: si no estaba declarada, no se
+    audita nada (no hay baja). La baja solo puede quitarla la cuenta que la
+    declaró: el ``DELETE`` va por ``(steam64, alt_steam64)``.
+    """
+    own = str(steam64 or "").strip()
+    alt = str(alt_steam64 or "").strip()
+    if not own or not alt:
+        return False
+    conn = audit.connect(db)
+    try:
+        _begin(conn)
+        _check_touch(authorize, conn)
+        cursor = conn.execute(
+            "DELETE FROM user_alts WHERE steam64 = ? AND alt_steam64 = ?", (own, alt)
+        )
+        removed = cursor.rowcount > 0
+        if removed:
+            write(conn, AuditEntry(ACTION_ALT_REMOVE, actor, target=own, detail=f"alt={alt}"))
+        conn.commit()
+        return removed
     except BaseException:
         conn.rollback()
         raise
