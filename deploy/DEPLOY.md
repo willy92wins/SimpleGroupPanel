@@ -213,6 +213,22 @@ recent_logout_minutes = 0
 retention_days = 180
 ```
 
+La sección nueva `[storage.categories]` (BRIEF H7) agrupa por categoría los
+classnames que escribe `SimpleGroup/admin/storage_counts.json`; el panel no toca
+ese fichero, solo lo lee. Patrones con `*` (distingue mayúsculas); la **primera**
+categoría que casa gana, así que el orden importa, y lo que no casa va a «Otros»:
+
+```toml
+[storage.categories]
+"Bidones" = ["Barrel_*"]
+"Cajas" = ["WoodenCrate", "*Crate*"]
+"Cofres" = ["SeaChest", "*Chest*"]
+```
+
+Sin la sección se usa esa misma tabla por defecto. Si está mal formada (no es
+una tabla, una categoría sin patrones o `"Otros"` declarado), `check-config` y el
+arranque fallan con el mensaje de la sección; no se agrupa a medias.
+
 Las demás secciones (`[dayz]`, `[rcon]`, `[reset]`, `[map]`, `[incidents]`) se
 quedan como en la V2. `[dayz] adm_timezone` (nueva) dice en qué zona está la
 hora del `.ADM`: `"local"` por defecto (la de la máquina del servidor, que es

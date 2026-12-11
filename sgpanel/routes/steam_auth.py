@@ -55,44 +55,62 @@ VERIFY_TIMEOUT_S = 12.0
 #: Serializa la creación perezosa del semáforo en `app.state`.
 _LIMITER_LOCK = threading.Lock()
 
+
+def _page(title: str, body: str, *, refresh: str | None = None) -> str:
+    """Página intermedia con el tema de la entrada (`login.css`, BRIEF H7 §5).
+
+    Sin JavaScript: la CSP prohíbe scripts en línea. `refresh` conserva el
+    refresco automático de las páginas que ya lo tenían.
+    """
+    meta_refresh = (
+        f'<meta http-equiv="refresh" content="{refresh}">' if refresh is not None else ""
+    )
+    return (
+        "<!doctype html>\n"
+        '<html lang="es"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"{meta_refresh}"
+        f"<title>{title} · Nexo</title>"
+        '<link rel="stylesheet" href="/static/login.css"></head>\n'
+        '<body><main class="login">'
+        '<header class="brand"><h1>Panel de control <span>·</span> Nexo</h1></header>'
+        f'<section class="card"><div class="form-area">{body}</div></section>'
+        "</main></body></html>\n"
+    )
+
+
 #: Página de éxito: sin JavaScript (la CSP prohíbe scripts en línea), solo un
 #: refresco inmediato a `/` y un enlace por si el automático no ocurre.
-SUCCESS_PAGE = (
-    "<!doctype html>\n"
-    '<html lang="es"><head><meta charset="utf-8">'
-    '<meta http-equiv="refresh" content="0;url=/">'
-    "<title>Sesión iniciada</title></head>\n"
-    '<body><p>Sesión iniciada. <a href="/">Entrar al panel</a>.</p></body></html>\n'
+SUCCESS_PAGE = _page(
+    "Sesión iniciada",
+    '<p class="intro">Sesión iniciada.</p>'
+    '<a class="steam-button" href="/">Entrar al panel</a>',
+    refresh="0;url=/",
 )
 
 #: Página de fallo: sin detalles (ni motivos, ni Steam64, ni trazas).
-ERROR_PAGE = (
-    "<!doctype html>\n"
-    '<html lang="es"><head><meta charset="utf-8">'
-    "<title>Acceso denegado</title></head>\n"
-    '<body><p>No se pudo completar el acceso. '
-    '<a href="/login">Volver a intentarlo</a>.</p></body></html>\n'
+ERROR_PAGE = _page(
+    "Acceso denegado",
+    '<p class="intro">No se pudo completar el acceso.</p>'
+    '<a class="steam-button" href="/login">Volver a intentarlo</a>',
 )
 
 
 #: Cupo de verificaciones lleno (503): el `state` sigue valiendo, así que la página se
 #: recarga sola a los 2 s (misma URL, sin repetirla en el HTML) y ofrece reintentar a mano.
-BUSY_PAGE = (
-    "<!doctype html>\n"
-    '<html lang="es"><head><meta charset="utf-8">'
-    '<meta http-equiv="refresh" content="2">'
-    "<title>Acceso ocupado</title></head>\n"
-    "<body><p>Hay muchos accesos a la vez. Se reintentará en unos segundos; "
-    'si no ocurre, recarga la página o <a href="/login">vuelve a empezar</a>.</p></body></html>\n'
+BUSY_PAGE = _page(
+    "Acceso ocupado",
+    '<p class="intro">Hay muchos accesos a la vez. Se reintentará en unos segundos; '
+    "si no ocurre, recarga la página.</p>"
+    '<a class="steam-button" href="/login">Volver a empezar</a>',
+    refresh="2",
 )
 
 #: Steam no respondió a tiempo: es un fallo de red, no de la cuenta; se dice sin más detalle.
-TIMEOUT_PAGE = (
-    "<!doctype html>\n"
-    '<html lang="es"><head><meta charset="utf-8">'
-    "<title>Steam no respondió</title></head>\n"
-    "<body><p>Steam tardó demasiado en confirmar el acceso. "
-    '<a href="/login">Volver a intentarlo</a>.</p></body></html>\n'
+TIMEOUT_PAGE = _page(
+    "Steam no respondió",
+    '<p class="intro">Steam tardó demasiado en confirmar el acceso.</p>'
+    '<a class="steam-button" href="/login">Volver a intentarlo</a>',
 )
 
 

@@ -3,7 +3,7 @@
 const POLL_MS = 15000;
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { me: null, data: null, error: "", tab: "", filter: "", selected: null, bans: null, bansRcon: null, map: null };
+const state = { me: null, data: null, health: null, error: "", tab: "", filter: "", selected: null, bans: null, bansRcon: null, map: null };
 const views = [
   ["self", "Mi personaje", "user", "", "Cuenta"],
   ["players", "Jugadores", "users", "players.view", "Servidor"],
@@ -48,7 +48,7 @@ function configureAccount(me) {
   $("#account-role").hidden = !me.owner;
   $("#account-role").textContent = me.steam64 || isPassword() ? "Dueño" : "Emergencia";
   $("#my-sessions").hidden = false;
-  $(".rail-foot").hidden = !has("players.view");
+  $(".header-health").hidden = false;
   $("#open-incidents").hidden = !has("incidents.view");
   $("#startup-status").hidden = true;
   switchTab(allowedView("players") ? "players" : "self", false);
@@ -226,24 +226,22 @@ function showDialog(dialog, opener) {
   dialog.opener = opener || document.activeElement;
   dialog.showModal();
 }
-function renderHealth() {
-  const health = state.data?.health;
-  const online = state.tab === "bans" && state.bansRcon !== null ? state.bansRcon : health?.rcon.ok;
-  const node = $("#rcon-status");
-  node.className = "badge" + (online == null ? "" : online ? " good" : " bad");
-  node.textContent = online == null ? "RCon sin datos" : online ? "RCon conectado" : "RCon sin conexión";
-  const dot = $("#health-dot");
-  dot.className = "signal";
-  if (!health) {
-    $("#open-health").title = "Estado sin actualizar";
-    put($("#health"), '<p class="notice error">Estado del servidor sin actualizar.</p>');
-    $("#clock").textContent = "—";
-    return;
+function reading(value, format = number.format) {
+  return Number.isFinite(value) && value >= 0 ? format(value) : "—";
+}
+function heartbeatStatus(status) {
+  switch (status) {
+    case "online": return ["En línea", "good"];
+    case "stale": return ["Sin latido — posible caída", "bad"];
+    case "stopped": return ["Detenido", "warn"];
+    default: return ["Sin latido", ""];
   }
+}
+function sourceHealthRows(health, online) {
   const channel = state.data.admin_channel;
   const groups = health.groups, rcon = health.rcon, db = health.players_db, adm = health.adm;
   const resetModes = { pending: "Pendiente de verificar", queued: "En cola", delete: "Borrado con copia", alive0: "Alive = 0 con copia" };
-  const rows = [
+  return [
     ["RCon", online ? (rcon.ok ? rcon.players + " en línea" : "Conectado") : "Sin conexión", online ? "good" : "bad", online ? "" : rcon.error],
     ["Grupos", groupStatusNames[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
     ["Vehículos", groupStatusNames[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
@@ -254,11 +252,45 @@ function renderHealth() {
     ["Canal de admin", channel.alive ? "Activo" : "Inactivo", channel.alive ? "good" : "warn", channel.alive ? "Latido hace " + age(channel.age_seconds) : channel.reason],
     ["Hora del servidor", dateTime(health.server_time), "", ""],
   ];
-  const overall = rows.some((row) => row[2] === "bad") ? "bad" : rows.some((row) => row[2] === "warn") ? "warn" : "good";
-  dot.classList.add(overall);
-  $("#open-health").title = { bad: "Hay fuentes con errores", warn: "Hay avisos", good: "Fuentes operativas" }[overall];
+}
+function renderHealth() {
+  const health = state.health;
+  const online = state.tab === "bans" && state.bansRcon !== null ? state.bansRcon : health?.rcon?.ok;
+  const node = $("#rcon-status");
+  node.className = "badge" + (online == null ? "" : online ? " good" : " bad");
+  node.textContent = online == null ? "RCon sin datos" : online ? "RCon conectado" : "RCon sin conexión";
+  const dot = $("#health-dot");
+  dot.className = "signal";
+  const pill = $("#server-heartbeat");
+  pill.hidden = !health;
+  if (!health) {
+    $("#open-health").title = "Estado sin actualizar";
+    put($("#health"), '<p class="notice error">Estado del servidor sin actualizar.</p>');
+    $("#clock").textContent = "—";
+    return;
+  }
+
+  const server = health.server;
+  const [label, tone] = heartbeatStatus(server?.status);
+  const fps = reading(server?.fps_avg), uptime = reading(server?.uptime_s, age);
+  pill.className = "badge heartbeat" + (tone ? " " + tone : "");
+  const status = $("#heartbeat-status");
+  if (status.textContent !== label) status.textContent = label;
+  const metrics = $("#heartbeat-metrics");
+  metrics.hidden = server?.status !== "online";
+  metrics.textContent = metrics.hidden ? "" : fps + " FPS · " + uptime;
+
+  const details = facts([["FPS medio", fps], ["FPS mínimo", reading(server?.fps_min)],
+    ["Jugadores en línea", reading(server?.identities)], ["Mapa", server?.world || "—"],
+    ["Tiempo activo", uptime], ["Antigüedad del latido", reading(server?.age_s, age)]]);
+  const serverRow = '<div class="health-row server-row"><dt>Servidor</dt><dd>' + badge(label, tone) + details + "</dd></div>";
+  const rows = state.data ? sourceHealthRows(health, online) : [];
+  const tones = [tone, ...rows.map((row) => row[2])];
+  const overall = ["bad", "warn", "good"].find((severity) => tones.includes(severity));
+  if (overall) dot.classList.add(overall);
+  $("#open-health").title = { bad: "Hay fuentes con errores", warn: "Hay avisos", good: "Fuentes operativas" }[overall] || "Estado sin confirmar";
   $("#clock").textContent = dateTime(health.server_time);
-  put($("#health"), "<dl>" + rows.map(([name, value, tone, note]) =>
+  put($("#health"), "<dl>" + serverRow + rows.map(([name, value, tone, note]) =>
     `<div class="health-row"><dt>${esc(name)}</dt><dd>${badge(value, tone)}${note ? '<span class="secondary">' + esc(note) + "</span>" : ""}</dd></div>`).join("") + "</dl>");
 }
 
@@ -290,17 +322,25 @@ const configLabels = {
   m_InviteDurationSeconds: "Duración de la invitación (s)", m_MaxGardenPlotsPerFlag: "Parcelas por bandera",
   m_ConfigVersion: "Versión de configuración", m_TierDeployLimits: "Desplegables por nivel",
 };
+const noStorage = '<span class="storage-missing">Sin recuento del mod</span>';
+function groupStorage(group) {
+  return state.data?.storage_meta?.available === true ? group.storage : null;
+}
 function renderGroups() {
   const groups = state.data?.groups;
   setCount("#groups-count", groups?.length);
-  const rows = groups?.map((g) => `<tr data-group="${esc(g.id)}">
+  const rows = groups?.map((g) => {
+    const storage = groupStorage(g);
+    return `<tr data-group="${esc(g.id)}">
     <td><button class="row-link" data-focus="group:${esc(g.id)}">${esc(g.name || g.id)}</button><span class="secondary">${g.leader_uid ? playerLink(g.leader_uid, g.leader_name, "leader:" + g.id) : esc(g.leader_name || "Sin líder")}</span></td>
+    <td class="num">${storage ? reading(storage.deployed_total) : noStorage}</td>
     <td class="num">${esc(g.member_count)}</td><td class="num">${state.data.health.rcon.ok ? esc(g.members_online) : "—"}</td>
     <td class="num">${esc(g.tier)}</td><td class="num">${esc(g.deployed_count)} / ${esc(g.deploy_limit ?? "—")}</td>
-    <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(position(g.flag_position))}</td></tr>`).join("");
+    <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(position(g.flag_position))}</td></tr>`;
+  }).join("");
   const groupState = state.data?.health.groups;
   const unreadable = groupState && ["unreadable", "missing"].includes(groupState.status);
-  put($("#groups-body"), rows || empty(8, state.error || unreadable ? "No se pudieron leer los grupos." : groups ? "Sin grupos registrados." : "Cargando grupos…", !!state.error || unreadable));
+  put($("#groups-body"), rows || empty(9, state.error || unreadable ? "No se pudieron leer los grupos." : groups ? "Sin grupos registrados." : "Cargando grupos…", !!state.error || unreadable));
   const cfg = state.data?.config;
   put($("#modconfig"), cfg?.available ? Object.entries(configLabels).filter(([key]) => key in cfg).map(([key, label]) =>
     `<div><dt>${label}</dt><dd>${esc(Array.isArray(cfg[key]) ? cfg[key].join(" / ") : cfg[key])}</dd></div>`).join("") : "");
@@ -495,6 +535,34 @@ function rconGate(steam) {
   return "";
 }
 const channelOff = "Canal de admin inactivo. Activa m_AdminQueueEnabled en config.json del mod.";
+function storageBreakdown(counts, emptyText) {
+  const entries = Object.entries(counts ?? {});
+  return entries.length ? facts(entries.map(([name, count]) => [name, reading(count)])) : '<p class="secondary">' + esc(emptyText) + "</p>";
+}
+function storageDetail(group) {
+  const storage = groupStorage(group);
+  const title = '<h3 id="storage-title">Almacenes</h3>';
+  if (!storage) return title + "<p>" + noStorage + "</p>";
+
+  const stamp = Date.parse(storage.scanned_at);
+  const scan = Number.isFinite(stamp)
+    ? `<time datetime="${esc(storage.scanned_at)}" title="${esc(storage.scanned_at)}">Escaneado hace ${age(Math.max(0, (Date.now() - stamp) / 1000))}</time>`
+    : "Sin fecha de escaneo";
+  const classes = $("#storage-classes");
+  const keepOpen = classes?.open && classes.dataset.group === group.id;
+  const unbound = storage.vehicles_unbound;
+  return `<div class="storage-heading">${title}<span class="meta">${scan}</span></div>
+    <dl class="storage-totals">
+      <div><dt>Desplegados</dt><dd>${reading(storage.deployed_total)}</dd></div>
+      <div><dt>Huertos</dt><dd>${reading(storage.garden_total)}</dd></div>
+      <div><dt>Vehículos</dt><dd>${reading(storage.vehicles_total)}</dd></div>
+    </dl>
+    <h4>Por categoría</h4>${storageBreakdown(storage.by_category, "Sin categorías.")}
+    <details id="storage-classes" data-group="${esc(group.id)}"${keepOpen ? " open" : ""}><summary id="storage-classes-toggle">Ver por clase</summary>
+      ${storageBreakdown(storage.by_type, "Sin clases desplegadas.")}</details>
+    <h4>Vehículos por tipo</h4>${storageBreakdown(storage.vehicles_by_type, "Sin vehículos por tipo.")}
+    ${unbound > 0 ? '<p class="notice warn">' + icon("alert") + reading(unbound) + (unbound === 1 ? " vehículo sin vincular" : " vehículos sin vincular") + "</p>" : ""}`;
+}
 function groupDetail(g) {
   const gate = state.data.admin_channel.alive ? "" : channelOff;
   const members = g.members.map((m) => {
@@ -510,6 +578,7 @@ function groupDetail(g) {
       ["Miembros", g.member_count], ["En línea", state.data.health.rcon.ok ? g.members_online : "Sin confirmar"],
       ["Nivel", g.tier], ["Desplegables", g.deployed_count + " / " + (g.deploy_limit ?? "—")], ["Parcelas", g.garden_plot_count],
       ["Vehículos protegidos", g.vehicles], ["Bandera (X, altura, Z)", position(g.flag_position), true]]) +
+    '<section class="group-storage" aria-labelledby="storage-title">' + storageDetail(g) + "</section>" +
     `<h3>Miembros del grupo</h3><ul class="member-list">${members || '<li class="muted">Sin miembros.</li>'}</ul>
       ${has("groups.manage") ? '<h3>Administración del grupo</h3><div class="actions">' + actionButton("dissolve", "Disolver grupo", g.id, gate) + "</div>" : ""}
       ${has("groups.manage") && gate ? '<p class="secondary">' + esc(gate) + "</p>" : ""}`;
@@ -2511,13 +2580,17 @@ async function refresh(retryImage = false) {
           state.me = me;
           renderAccountIdentity(me);
         }
-        state.data = has("players.view") ? await request("/api/state") : null;
-        if (state.data?.me) { reloadAccount(); return; }
+        const snapshot = await request("/api/state");
+        const fullState = !Object.hasOwn(snapshot, "me");
+        if (fullState !== has("players.view")) { reloadAccount(); return; }
+        state.data = fullState ? snapshot : null;
+        state.health = snapshot.health;
         state.error = "";
-      } catch (error) { state.data = null; state.error = error.message; }
+      } catch (error) { state.data = null; state.health = null; state.error = error.message; }
       notice($("#state-error"), state.error);
       if (!state.me) { $("#startup-status").hidden = true; return; }
-      if (has("players.view")) { renderHealth(); renderPlayers(); renderGroups(); }
+      renderHealth();
+      if (has("players.view")) { renderPlayers(); renderGroups(); }
       renderIncidentCounts(); renderDetail();
       await refreshInventoryOrders();
       await loadView(state.tab, retryMissingImage);

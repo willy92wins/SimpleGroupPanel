@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from .. import names
 from ..deps import Principal, current_principal, get_config, get_panel
 from ..sources import groups as groups_source
+from ..sources import heartbeat
 
 router = APIRouter()
 
@@ -68,6 +69,9 @@ def minimal_health(request: Request) -> dict[str, Any]:
             "age_seconds": round(adm_state.age_seconds, 1) if adm_state.age_seconds is not None else None,
             "error": adm_state.error,
         },
+        # BRIEF H7: FPS y jugadores no son datos personales; el latido va también
+        # en la vista propia para que la cabecera pueda enseñar «servidor vivo».
+        "server": heartbeat.read_heartbeat(cfg.dayz.profile_dir).to_json(),
         "rcon": {"ok": None, "error": ""},
         "players_db": {"ok": None, "error": ""},
         "server_time": dt.datetime.now().isoformat(timespec="seconds"),

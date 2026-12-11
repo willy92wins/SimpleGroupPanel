@@ -66,3 +66,13 @@ recent_logout_minutes = 0     # >0: aviso menor «salió del panel y entró al j
 [audit]
 # V3: retención de la auditoría de sesiones y acciones (purga diaria).
 retention_days = 180
+
+[storage.categories]
+# BRIEF H7: agrupa los classnames de storage_counts.json (mod SimpleGroup) en
+# categorías. Patrones con * (fnmatch, distingue mayúsculas); la PRIMERA
+# categoría que casa gana, así que el orden de aquí importa. Lo que no casa con
+# ninguna va a «Otros», que no se declara. Sin esta sección se usa esta misma
+# tabla por defecto; una sección mal formada impide arrancar.
+"Bidones" = ["Barrel_*"]
+"Cajas" = ["WoodenCrate", "*Crate*"]
+"Cofres" = ["SeaChest", "*Chest*"]

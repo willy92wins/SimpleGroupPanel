@@ -45,7 +45,9 @@ from .sources import adm as adm_source
 from .sources import admstore
 from .sources import events as events_source
 from .sources import groups as groups_source
+from .sources import heartbeat
 from .sources import serverlog as serverlog_source
+from .sources import storagecounts
 from .sources import adminqueue, modconfig, playersdb, vehicles
 
 
@@ -514,6 +516,11 @@ class Panel:
         gstate = groups_source.read_groups(cfg.dayz.profile_dir)
         vstate = vehicles.read_vehicles(cfg.vehicles_path)
         modcfg = modconfig.read_mod_config(cfg.mod_config_path)
+        hstate = heartbeat.read_heartbeat(cfg.dayz.profile_dir)
+        sstate = storagecounts.read_storage_counts(
+            cfg.dayz.profile_dir,
+            known_groups={group.id: group.name for group in gstate.groups},
+        )
         adm_state = self.tailer.poll()
         rcon_players, rcon_error = self.rcon_snapshot()
 
@@ -671,6 +678,9 @@ class Panel:
                     "deploy_limit": self._deploy_limit(group.tier, tiers),
                     "garden_plot_count": group.garden_plot_count,
                     "vehicles": vstate.counts.get(group.id, 0),
+                    "storage": storagecounts.group_json(
+                        sstate.groups.get(group.id), cfg.storage.categories
+                    ),
                     "flag_position": group.flag_position,
                     "flag_expires_at": group.flag_expires_at,
                 }
@@ -695,6 +705,7 @@ class Panel:
                 "error": adm_state.error,
             },
             "identities": {"ok": identity_ok, "matched": matched, "checked": len(rcon_players), "text": identity_text},
+            "server": hstate.to_json(),
             "reset_mode": cfg.reset.mode,
             "server_time": dt.datetime.now().isoformat(timespec="seconds"),
         }
@@ -704,6 +715,7 @@ class Panel:
             "players": players_json,
             "groups": groups_json,
             "config": modcfg,
+            "storage_meta": storagecounts.meta_json(sstate),
             "admin_channel": adminqueue.channel_status(cfg.dayz.profile_dir),
             "incidents": audit.incident_counts(cfg.db_path),
             "counts": {

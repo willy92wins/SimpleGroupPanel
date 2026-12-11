@@ -92,6 +92,25 @@ class AuditConfig:
     retention_days: int = 180
 
 
+#: Tabla por defecto de `[storage.categories]` (BRIEF H7): patrones con `*`,
+#: primera coincidencia gana y lo que no casa va a «Otros» (implícito).
+DEFAULT_STORAGE_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "Bidones": ("Barrel_*",),
+    "Cajas": ("WoodenCrate", "*Crate*"),
+    "Cofres": ("SeaChest", "*Chest*"),
+}
+STORAGE_OTHERS = "Otros"
+
+
+@dataclass
+class StorageConfig:
+    """Agrupación de classnames del recuento de almacenes de SimpleGroup."""
+
+    categories: dict[str, tuple[str, ...]] = field(
+        default_factory=lambda: dict(DEFAULT_STORAGE_CATEGORIES)
+    )
+
+
 @dataclass
 class DayzConfig:
     profile_dir: Path | None = None
@@ -153,6 +172,7 @@ class Config:
     ratelimit: RateLimitConfig = field(default_factory=RateLimitConfig)
     conflict: ConflictConfig = field(default_factory=ConflictConfig)
     audit: AuditConfig = field(default_factory=AuditConfig)
+    storage: StorageConfig = field(default_factory=StorageConfig)
 
     @property
     def auth_mode(self) -> str:
@@ -366,6 +386,26 @@ class Config:
         if self.audit.retention_days < 1:
             problems.append(f"audit.retention_days debe ser >= 1: {self.audit.retention_days}")
 
+        # -- H7: agrupación del recuento de almacenes ------------------------
+        for name, patterns in self.storage.categories.items():
+            if not isinstance(name, str) or not name.strip():
+                problems.append("storage.categories tiene una categoría sin nombre")
+                continue
+            if name.strip().lower() == STORAGE_OTHERS.lower():
+                problems.append(
+                    f"storage.categories no puede declarar «{STORAGE_OTHERS}»: "
+                    "es el cajón de lo que no casa con ninguna categoría"
+                )
+            if (
+                not isinstance(patterns, (list, tuple))
+                or not patterns
+                or any(not isinstance(p, str) or not p.strip() for p in patterns)
+            ):
+                problems.append(
+                    f"storage.categories.{name.strip()} debe ser una lista de "
+                    "patrones (*) no vacíos"
+                )
+
         if problems:
             raise ConfigError("\n".join(problems))
 
@@ -423,6 +463,48 @@ def _as_str_list(value: Any, where: str, default: tuple[str, ...]) -> tuple[str,
         if item:
             out.append(item)
     return tuple(out)
+
+
+def _as_category_table(value: Any, where: str) -> dict[str, tuple[str, ...]]:
+    """`[storage.categories]`: nombre → lista de patrones con `*`.
+
+    Ausente = tabla por defecto. Presente y mal formada = `ConfigError` (el
+    panel no arranca): una tabla a medias agruparía el recuento en silencio.
+    """
+    if value is None:
+        return dict(DEFAULT_STORAGE_CATEGORIES)
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} debe ser una tabla TOML (nombre = [\"patrón\", ...])")
+
+    out: dict[str, tuple[str, ...]] = {}
+    for raw_name, raw_patterns in value.items():
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if not name:
+            raise ConfigError(f"{where} tiene una categoría con el nombre vacío")
+        if name.lower() == STORAGE_OTHERS.lower():
+            raise ConfigError(
+                f"{where} no puede declarar «{STORAGE_OTHERS}»: "
+                "es el cajón de lo que no casa con ninguna categoría"
+            )
+        if name in out:
+            raise ConfigError(f"{where} repite la categoría {name!r}")
+        if not isinstance(raw_patterns, (list, tuple)) or not raw_patterns:
+            raise ConfigError(
+                f"{where}.{name} debe ser una lista de patrones con al menos uno"
+            )
+        patterns: list[str] = []
+        for item in raw_patterns:
+            if not isinstance(item, str):
+                raise ConfigError(
+                    f"{where}.{name} debe ser una lista de textos "
+                    f"(hay un {type(item).__name__})"
+                )
+            pattern = item.strip()
+            if not pattern:
+                raise ConfigError(f"{where}.{name} tiene un patrón vacío")
+            patterns.append(pattern)
+        out[name] = tuple(patterns)
+    return out
 
 
 def _is_loopback(bind: str) -> bool:
@@ -493,6 +575,7 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     ratelimit = _section(doc, "ratelimit")
     conflict = _section(doc, "conflict")
     audit = _section(doc, "audit")
+    storage = _section(doc, "storage")
 
     # §2: el modo se lee antes que `[server]` porque cambia sus valores por
     # defecto. `password` reproduce V2 tal cual (0.0.0.0, TLS propio); `steam`
@@ -578,6 +661,11 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     )
     cfg.audit = AuditConfig(
         retention_days=_as_int(audit.get("retention_days"), "audit.retention_days", 180)
+    )
+    cfg.storage = StorageConfig(
+        categories=_as_category_table(
+            storage.get("categories"), "storage.categories"
+        )
     )
 
     # El env gana sobre el fichero (SPEC §2).

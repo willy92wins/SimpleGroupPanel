@@ -78,14 +78,17 @@
     <div><strong>Panel de control</strong><small>Nexo</small></div>
   </div>
   <nav class="tabs" role="tablist" aria-label="Vistas del panel" aria-orientation="vertical"></nav>
-  <div class="rail-foot" hidden>
-    <button id="open-health" aria-haspopup="dialog"><span data-icon="pulse"></span>Salud del servidor<i id="health-dot" class="signal" aria-hidden="true"></i></button>
-  </div>
 </aside>
 <div class="shell">
   <header class="topbar">
     <div class="account" hidden><span id="account-avatar"></span><div><strong id="account-name"></strong><small id="account-steam" class="mono"></small></div><span id="account-role" class="badge warn" hidden></span></div>
-    <div class="top-actions"><button id="open-incidents" class="button" aria-controls="tab-incidents" aria-label="Abrir incidencias" hidden><span data-icon="alert"></span><span id="header-incidents-count">— abiertas</span><span id="header-critical" class="badge bad" hidden></span></button><button id="refresh" class="icon-button" aria-label="Actualizar vista" title="Actualizar vista"><span data-icon="refresh"></span></button><button id="my-sessions" class="button" aria-haspopup="dialog" hidden><span data-icon="user"></span>Mi perfil</button><button id="logout" class="button"><span data-icon="logout"></span>Salir</button></div>
+    <div class="top-actions">
+      <div class="header-health" hidden>
+        <button id="open-health" class="button" aria-label="Salud del servidor" aria-haspopup="dialog" aria-controls="health-dialog"><span data-icon="pulse"></span>Salud<i id="health-dot" class="signal" aria-hidden="true"></i></button>
+        <span id="server-heartbeat" class="badge heartbeat" hidden><span role="status"><span class="sr-only">Servidor </span><span id="heartbeat-status"></span></span><span id="heartbeat-metrics" title="FPS medios y tiempo activo" hidden></span></span>
+      </div>
+      <button id="open-incidents" class="button" aria-controls="tab-incidents" aria-label="Abrir incidencias" hidden><span data-icon="alert"></span><span id="header-incidents-count">— abiertas</span><span id="header-critical" class="badge bad" hidden></span></button><button id="refresh" class="icon-button" aria-label="Actualizar vista" title="Actualizar vista"><span data-icon="refresh"></span></button><button id="my-sessions" class="button" aria-haspopup="dialog" hidden><span data-icon="user"></span>Mi perfil</button><button id="logout" class="button"><span data-icon="logout"></span>Salir</button>
+    </div>
   </header>
   <main id="workspace" tabindex="-1">
     <div id="state-error" class="notice error" role="status" hidden></div>
@@ -116,9 +119,9 @@
     <section id="tab-groups" class="view" role="tabpanel" aria-labelledby="nav-groups" hidden>
       <div class="view-title"><h1>Grupos</h1></div>
       <article class="card"><div class="card-bar"><h2>Grupos registrados <span id="groups-count" class="count">—</span></h2></div>
-        <div class="table-wrap"><table aria-label="Grupos registrados">
-          <thead><tr><th>Grupo / Líder</th><th class="num">Miembros</th><th class="num">En línea</th><th class="num">Nivel</th><th class="num">Desplegables</th><th class="num">Parcelas</th><th class="num">Vehículos</th><th>Bandera</th></tr></thead>
-          <tbody id="groups-body"><tr><td class="empty" colspan="8">Cargando grupos…</td></tr></tbody>
+        <div class="table-wrap" role="region" aria-label="Tabla de grupos" tabindex="0"><table aria-label="Grupos registrados">
+          <thead><tr><th>Grupo / Líder</th><th class="num">Almacenes</th><th class="num">Miembros</th><th class="num">En línea</th><th class="num">Nivel</th><th class="num">Desplegables</th><th class="num">Parcelas</th><th class="num">Vehículos</th><th>Bandera</th></tr></thead>
+          <tbody id="groups-body"><tr><td class="empty" colspan="9">Cargando grupos…</td></tr></tbody>
         </table></div>
       </article>
       <article class="card"><div class="card-bar"><h2><span data-icon="sliders"></span>Configuración del mod</h2></div><dl class="config-grid" id="modconfig"></dl><p id="config-note" class="card-note">Cargando configuración…</p></article>
