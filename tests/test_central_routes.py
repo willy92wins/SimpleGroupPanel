@@ -265,3 +265,17 @@ def test_legacy_routes_are_not_public(tmp_path: Path):
     with central_client(cfg, None) as client:
         assert client.get("/api/state").status_code == 401
         assert client.get("/api/servers").status_code == 401
+
+
+def test_sessions_show_the_dayz_name_reported_by_the_agents(tmp_path: Path):
+    """En el central, la tabla de sesiones pone el nombre de DayZ que traen las fotos
+    de los agentes (antes `Central.dayz_names` devolvía siempre `{}` y salía el Steam64)."""
+    cfg = make_central_config(tmp_path)
+    with central_client(cfg, principal("audit.view")) as client:
+        _send(client, "nexo-1", "tok-machine-a", players=[online_player(PLAYER, name="Superviviente")])
+        sessions.open_session(cfg.db_path, PLAYER, "steam", IP, "pytest", T0, audit.writer)
+        response = client.get("/api/sessions")
+    assert response.status_code == 200, response.text
+    row = next(item for item in response.json()["sessions"] if item["steam64"] == PLAYER)
+    assert row["dayz_name"] == "Superviviente"
+    assert row["name"] == "Superviviente"

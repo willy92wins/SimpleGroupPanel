@@ -44,6 +44,8 @@ function fpsTrend(id) {
       <circle cx="61" cy="${points.at(-1)[1]}" r="2.5" fill="currentColor"/>
     </svg>${reading(values.at(-1))} FPS<span class="sr-only"> · ${label}</span></span>`;
 }
+// El cliente portable solo sabe montar Chernarus (worlds_chernarusplus_data.pbo, gamemap.py:72).
+function portableWorld() { return !server || !server.map || /^chernarus/i.test(server.map); }
 function serverPath(resource, id = server?.id) {
   return (id ? "/api/servers/" + encodeURIComponent(id) : "/api") + "/" + resource;
 }
@@ -196,7 +198,7 @@ function configureAccount(me) {
     const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
     section = category;
     const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' : "";
-    return heading + `<button id="nav-${id}" class="tab" data-tab="${id}" role="tab" aria-selected="false" aria-controls="tab-${id}" tabindex="-1">${icon(glyph)}${label}${count}<kbd aria-hidden="true">g ${viewKeys[id]}</kbd></button>`;
+    return heading + `<button id="nav-${id}" class="tab" data-tab="${id}" role="tab" aria-selected="false" aria-controls="tab-${id}" tabindex="-1">${icon(glyph)}${label}${count}</button>`;
   }).join("");
   put($(".tabs"), nav);
   bindTabs($$(".tab"), (button) => switchTab(button.dataset.tab));
@@ -399,6 +401,7 @@ function age(seconds) {
 function position(coords) { return coords?.length ? coords.map(Math.round).join(", ") : "—"; }
 function whenJoined(ms) { return ms == null ? "—" : age(ms / 1000) + " desde el arranque"; }
 function badge(label, tone = "") { return `<span class="badge ${tone}">${esc(label)}</span>`; }
+const unidentifiedHint = "Está en players.db, pero aún no se ha visto en línea, en un grupo ni en el ADM, así que el panel no sabe de qué cuenta de Steam es.";
 function connection(online) { return online == null ? badge("Sin confirmar", "warn") : online ? badge("En línea", "good") : badge("Desconectado"); }
 function onlineOf(player) { return state.data?.health.rcon.ok && player.steam64 ? player.online : null; }
 function empty(columns, message, error = false) { return `<tr><td class="empty${error ? " error-text" : ""}" colspan="${columns}">${icon(error ? "alert" : "inbox")}${esc(message)}</td></tr>`; }
@@ -543,8 +546,10 @@ function renderPlayers() {
   const rows = players?.map((p) => {
     const key = esc(playerKey(p)), event = p.last_event;
     return `<tr data-player="${key}">
-      <td class="identity">${playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p))}</td>
-      <td class="mono steam-id">${steamProfileLink(p.steam64 || "No disponible", "player-steam:" + playerKey(p))}</td>
+      <td class="identity">${p.steam64 || p.name ? playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p)) :
+        '<span title="' + esc(unidentifiedHint) + '">Personaje sin identificar</span>'}</td>
+      <td class="mono steam-id">${p.steam64 ? steamProfileLink(p.steam64, "player-steam:" + playerKey(p)) :
+        '<span title="' + esc(unidentifiedHint) + '">Pendiente</span>'}</td>
       <td>${connection(onlineOf(p))}</td>
       <td data-label="Grupo">${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
       <td data-label="Personaje">${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
@@ -889,7 +894,7 @@ function disconnectBlock(card) {
   return `<p class="disconnect-date">${esc(cardDate(last.at))}<span class="secondary">${esc(source)}</span></p>${map}` +
     '<p class="secondary">Posición · <span class="mono">' + (point ? esc("X " + number.format(point.x) + " · Z " + number.format(point.z)) : unavailable) + "</span></p>";
 }
-let cardTerrain = null;
+let cardTerrain = null, cardTerrainFor = "";
 async function drawCardMap(card) {
   const canvas = $("#card-map"), point = disconnectPoint(card);
   if (!canvas || !point) return;
@@ -918,12 +923,13 @@ async function drawCardMap(card) {
   }
   draw(null);
   if (!has("map.view")) return;
-  if (!cardTerrain) {
+  if (!cardTerrain || cardTerrainFor !== (server?.id || "")) {
+    cardTerrainFor = server?.id || "";
     cardTerrain = (async () => {
-      const meta = state.map || await request("/api/map");
-      if (!meta.has_image) return null;
-      const image = await readBitmap("/api/map/image");
-      return { size: meta.world_size, bitmap: image.bitmap };
+      const meta = state.map || await request(serverPath("map"));
+      let image = meta.has_image ? await readBitmap(serverPath("map/image")) : {};
+      if (!image.bitmap && portableWorld()) image = await readBitmap("/__client/map.png");
+      return image.bitmap ? { size: meta.world_size, bitmap: image.bitmap } : null;
     })().catch(() => { cardTerrain = null; return null; });
   }
   const terrain = await cardTerrain;
@@ -2269,7 +2275,8 @@ function renderImageStatus() {
   const labels = { idle: "Sin datos", loading: "Cargando fondo…", server: "Imagen del servidor", portable: "Imagen de DayZ", waiting: "Rejilla", missing: "Rejilla" };
   $("#map-source").textContent = labels[phase];
   const note = phase === "waiting" ? "Generando mapa desde tu DayZ…" : phase === "missing" ?
-    server ? "Para añadir el fondo, configura la imagen del terreno en [central.maps] del panel.toml del central." :
+    server ? "Para añadir el fondo, configura la imagen del terreno en [central.maps] del panel.toml del central" +
+      (portableWorld() ? " o abre el panel con el cliente portable y DayZ instalado." : ".") :
     "Para añadir el fondo, configura [map].image en panel.toml o abre el panel con el cliente portable y DayZ instalado." : "";
   notice($("#map-image-note"), note);
 }
@@ -2329,9 +2336,8 @@ async function prepareImage(configured, retryMissing) {
       if (result.bitmap) { useBitmap(result.bitmap, "server", version); return; }
     } catch { /* El cliente portable es el siguiente origen. */ }
   }
-  if (server) {
-    if (version === background.version) imagePhase("missing");
-  } else await portableImage(version);
+  if (portableWorld()) await portableImage(version);
+  else if (version === background.version) imagePhase("missing");
 }
 function drawGrid(ctx, view) {
   const { w, h, left, top, scale } = view;
@@ -2762,7 +2768,7 @@ function sessionList(key, rows) {
     const name = s.name ?? self?.name;
     const profile = steamProfileLink(s.steam64, key + ":" + s.session_id);
     const who = s.steam64 ? esc(name) || profile : s.kind === "emergency" ? "Emergencia" : "Acceso local";
-    const detail = (s.steam64 && name ? profile + " · " : "") + esc(s.session_id);
+    const detail = s.steam64 && name ? profile : "";
     const account = accountCell(s.avatar_url ?? self?.avatar_url, who + (current ? " " + badge("Esta sesión") : ""), detail);
     const status = open ? badge("Activa", "good") : badge(endReasons[s.end_reason] || s.end_reason || unavailable);
     const end = open ? "En curso" : cardDate(s.ended_at);
@@ -2771,7 +2777,7 @@ function sessionList(key, rows) {
       <td>${esc(cardDate(s.created_at))}</td><td>${esc(end)}</td><td>${status}</td>${!own && me.owner ? "<td>" + close + "</td>" : ""}</tr>`;
   }).join("");
   const emptyLabel = own && isPassword() ? "El modo contraseña no registra un historial personal." : "Sin sesiones para esta consulta.";
-  put($("#" + key + "-list"), html ? `<div class="table-wrap"><table aria-label="${own ? "Mis sesiones" : "Sesiones del panel"}"><thead><tr><th>Cuenta / Sesión</th><th>IP</th><th>Inicio (UTC)</th><th>Fin (UTC)</th><th>Estado o motivo</th>${!own && me.owner ? '<th><span class="sr-only">Gestión de sesión</span></th>' : ""}</tr></thead><tbody>${html}</tbody></table></div>` : '<p class="empty">' + emptyLabel + "</p>");
+  put($("#" + key + "-list"), html ? `<div class="table-wrap"><table aria-label="${own ? "Mis sesiones" : "Sesiones del panel"}"><thead><tr><th>Cuenta / Nombre</th><th>IP</th><th>Inicio (UTC)</th><th>Fin (UTC)</th><th>Estado o motivo</th>${!own && me.owner ? '<th><span class="sr-only">Gestión de sesión</span></th>' : ""}</tr></thead><tbody>${html}</tbody></table></div>` : '<p class="empty">' + emptyLabel + "</p>");
 }
 let mineSequence = 0;
 async function loadMySessions() {

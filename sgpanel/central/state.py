@@ -127,8 +127,25 @@ class Central:
 
     # -- nombres (lo que consumen las rutas globales) ---------------------
     def dayz_names(self) -> dict[str, str]:
-        """El central no lee `groups.json` ni el ADM: no hay nombre de DayZ."""
-        return {}
+        """`steam64 -> nombre DayZ` de las últimas fotos de los agentes.
+
+        El central no lee `groups.json` ni el ADM: el nombre lo calculó cada agente
+        (`state.players[].dayz_name`, `Panel.build_state`). Si dos servidores dan
+        nombres distintos, gana el del primero en el orden de `[[servers]]`.
+        """
+        out: dict[str, str] = {}
+        for server in self.spec.servers:
+            snap = self.store.latest(server.id) or {}
+            state = snap.get("state") if isinstance(snap, dict) else None
+            players = state.get("players") if isinstance(state, dict) else None
+            for player in players or []:
+                if not isinstance(player, dict):
+                    continue
+                steam64 = str(player.get("steam64") or "")
+                name = str(player.get("dayz_name") or "")
+                if steam64 and name and steam64 not in out:
+                    out[steam64] = name
+        return out
 
     def steam_profiles(self) -> dict[str, dict[str, str]]:
         """`steam64 -> {"name", "avatar_url"}` de `users` (BRIEF H1/H3)."""

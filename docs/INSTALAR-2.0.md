@@ -68,6 +68,27 @@ token_sha256 = "<sha256 del token del agente>"
 servers = ["nexo-1"]
 ```
 
+### Fondo del mapa
+
+El central no tiene DayZ, así que la imagen del terreno sale de uno de estos dos sitios:
+
+- **Cliente portable** (`SGPanel-Client`): si abres el central con él y tienes DayZ instalado, genera la imagen
+  de Chernarus desde tu juego, como en la 1.x. Solo vale para servidores con `map = "chernarusplus"`.
+- **Imagen en el central**, para quien entre con un navegador normal o para otros mapas. Copia la imagen que ya
+  usa el panel local (su `[map] image`) a la máquina del central y asóciala al nombre de mapa de `[[servers]]`:
+
+```toml
+[central.maps]
+chernarusplus = "C:/SGPanel-Central/maps/chernarus.png"   # png, jpg o webp
+```
+
+Si no tienes esa imagen, la genera `map-from-game` en un equipo con el juego DayZ instalado (el servidor
+dedicado no trae las teselas):
+
+```powershell
+sgpanel-server.exe map-from-game --out chernarus.png --max-size 4096
+```
+
 En modo central no hace falta `[dayz]` ni `[rcon]`. Comprueba la configuración antes de arrancar:
 
 ```powershell

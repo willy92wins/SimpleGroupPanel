@@ -50,6 +50,8 @@ kbd { background: var(--inset); border: 1px solid var(--line); }
 .console .brand, .rail, .operator {
   position: fixed; left: 0; width: var(--rail-width); z-index: 4; background: var(--rail); border-right: 1px solid var(--line);
 }
+/* Logo X de Nexo (trazado de la 1.1.1): tamaño fijo, el SVG trae width/height grandes. */
+.brand-mark { display: block; flex: none; width: 26px; height: auto; }
 .console .brand { top: 0; height: var(--bar); padding: 0 var(--s4); border-bottom: 1px solid var(--line); }
 .brand small { margin-left: auto; font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; border: 1px solid var(--line); }
 .rail { top: var(--bar); bottom: var(--operator); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
