@@ -219,3 +219,23 @@ def test_map_image_resolves_relative_to_the_config(tmp_path: Path):
 def test_hash_helper_matches_contract_hash():
     # El helper de tests usa exactamente sha256 hex minúsculas, como el central.
     assert len(_hash("tok")) == 64 and _hash("tok") == _hash("tok").lower()
+
+
+def test_check_config_validates_the_central_section(tmp_path):
+    """`check-config` avisa de lo mismo que impediría arrancar al central."""
+    from sgpanel.__main__ import main
+
+    good = "a" * 64
+    base = (
+        '[role]\nmode = "central"\n[server]\nbind = "127.0.0.1"\ndata_dir = "./data"\n'
+        'public_url = "https://panel.example.org"\ntls = "proxy"\n'
+        '[auth]\nmode = "steam"\nowner_steam64 = ["76561190000000001"]\n'
+        '[[servers]]\nid = "nexo-1"\nname = "Nexo"\nmap = "chernarusplus"\n'
+        '[[agents]]\nid = "m-a"\ntoken_sha256 = "{h}"\nservers = ["nexo-1"]\n'
+    )
+    ok = tmp_path / "ok.toml"
+    ok.write_text(base.replace("{h}", good), encoding="utf-8")
+    assert main(["check-config", "--config", str(ok)]) == 0
+    bad = tmp_path / "bad.toml"
+    bad.write_text(base.replace("{h}", "corto"), encoding="utf-8")
+    assert main(["check-config", "--config", str(bad)]) == 2

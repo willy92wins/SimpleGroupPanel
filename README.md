@@ -2,6 +2,8 @@
 
 Panel web HTTPS (certificado autofirmado) de solo lectura para un servidor DayZ con el mod SimpleGroup: estado de grupos y jugadores, kick por RCon BattlEye, reset de personaje de jugadores desconectados y, desde V1.5, sacar miembros de un grupo y disolverlo a través del canal de órdenes del mod. Corre en la misma máquina que el servidor DayZ.
 
+> **Panel 2.0 (alpha), varios servidores en un solo panel:** un central y un agente por servidor DayZ. Guía de instalación: [`docs/INSTALAR-2.0.md`](docs/INSTALAR-2.0.md).
+
 ## Puesta en marcha
 
 Requiere Python 3.11+.

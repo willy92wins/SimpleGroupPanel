@@ -192,6 +192,11 @@ def _check_config(argv: list[str]) -> int:
             from .agent.config import load_agent_config
 
             load_agent_config(cfg)
+        elif cfg.role == "central":
+            # Igual para el central: [central], [[servers]] y [[agents]].
+            from .central import config as central_config
+
+            central_config.load(cfg)
     except ConfigError as exc:
         _report_config_error(exc)
         return 2
