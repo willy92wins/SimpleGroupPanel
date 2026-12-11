@@ -4,6 +4,7 @@
 - `sgpanel set-password` — genera un hash argon2 interactivamente.
 - `sgpanel hash-stdin` — lee una línea de stdin e imprime el hash argon2 (instalador).
 - `sgpanel check-config --config X` — carga y valida `panel.toml` sin arrancar.
+- `sgpanel emergency-link --config X` — enlace de un solo uso para entrar sin Steam (V3 §12).
 - `sgpanel map-from-game --out mapa.png` — PNG del mapa desde el DayZ local.
 """
 
@@ -12,8 +13,9 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+import time
 
-from . import __version__, tls
+from . import __version__, audit, emergency, tls
 from .auth import hash_password
 from .config import ConfigError, load_config
 
@@ -22,6 +24,14 @@ def _report_config_error(exc: ConfigError) -> None:
     print("ERROR de configuración — el panel NO arranca:", file=sys.stderr)
     for line in str(exc).splitlines():
         print(f"  - {line}", file=sys.stderr)
+
+
+def _ssl_args(cfg) -> dict[str, str]:
+    """Argumentos TLS de uvicorn: certificado propio con `tls = "self"`, ninguno con `tls = "proxy"`."""
+    if (cfg.server.tls or "self").strip().lower() == "proxy":
+        return {}
+    cert = tls.ensure_cert(cfg.data_dir)
+    return {"ssl_certfile": str(cert.cert_path), "ssl_keyfile": str(cert.key_path)}
 
 
 def _serve(argv: list[str]) -> int:
@@ -33,27 +43,35 @@ def _serve(argv: list[str]) -> int:
 
     try:
         cfg = load_config(args.config)
-        cfg.validate()
+        # §2: la comprobación del bind se hace sobre el valor EFECTIVO, después
+        # de aplicar `--host`/`--port`; validar antes dejaba pasar un
+        # `tls = "proxy"` con `--host 0.0.0.0`.
+        host = args.host or cfg.server.bind
+        port = args.port or cfg.server.port
+        cfg.validate(effective_bind=host)
     except ConfigError as exc:
         _report_config_error(exc)
         return 2
 
+    cfg.ensure_dirs()
     try:
-        cert = tls.ensure_cert(cfg.data_dir)
+        ssl_args = _ssl_args(cfg)
     except Exception as exc:  # certificado imposible: no se sirve en claro
         print(f"ERROR: no se pudo preparar el certificado TLS: {exc}", file=sys.stderr)
         return 2
 
-    cfg.ensure_dirs()
-    host = args.host or cfg.server.bind
-    port = args.port or cfg.server.port
-
     print(f"SimpleGroup Panel v{__version__}")
-    print(f"  HTTPS: https://{host}:{port}")
     print(f"  Config: {cfg.path}")
-    print(f"  Certificado: {cert.cert_path} (autofirmado, EC P-256)")
-    print(f"  SHA-256 fingerprint: {cert.fingerprint}")
-    print(f"  Huella guardada en: {cfg.data_dir / tls.FINGERPRINT_FILE}", flush=True)
+    if ssl_args:
+        cert = tls.ensure_cert(cfg.data_dir)
+        print(f"  HTTPS: https://{host}:{port}")
+        print(f"  Certificado: {cert.cert_path} (autofirmado, EC P-256)")
+        print(f"  SHA-256 fingerprint: {cert.fingerprint}")
+        print(f"  Huella guardada en: {cfg.data_dir / tls.FINGERPRINT_FILE}", flush=True)
+    else:
+        # V3 §1: el TLS lo pone el proxy (Caddy); el panel solo escucha en loopback (validate() lo exige).
+        print(f"  HTTP en loopback detrás del proxy: http://{host}:{port}")
+        print(f"  Público: {cfg.server.public_url}", flush=True)
 
     import uvicorn
 
@@ -63,9 +81,20 @@ def _serve(argv: list[str]) -> int:
         create_app(cfg),
         host=host,
         port=port,
-        ssl_certfile=str(cert.cert_path),
-        ssl_keyfile=str(cert.key_path),
         log_level="info",
+        # Revisión de Sol, hallazgo 2 (P1): el log de acceso de Uvicorn escribe la URI
+        # completa y la query de `GET /auth/steam/return` (el `state`) o de
+        # `GET /auth/emergency` (el token de un solo uso) es una credencial que sigue
+        # valiendo si la petición muere antes del handler (un 429 del middleware). Caddy
+        # ya registra el acceso con esas dos rutas excluidas (`log_skip` en el Caddyfile).
+        access_log=False,
+        proxy_headers=False,  # la IP real la decide netguard con trusted_proxies, no uvicorn
+        # Revisión de Sol R2 (P0): sin `limit_concurrency`. El cupo global de Uvicorn
+        # contaba conexiones y tareas antes de `NetGate`, así que una IP sin cuenta podía
+        # dejar al panel respondiendo 503 a todos con subidas lentas. El tope de subidas
+        # pendientes es ahora por IP dentro de `NetGate` y los plazos de Caddy y del
+        # propio middleware acotan cada petición.
+        **ssl_args,
     )
     return 0
 
@@ -129,6 +158,52 @@ def _check_config(argv: list[str]) -> int:
     return 0
 
 
+def _emergency_link(argv: list[str]) -> int:
+    """Crea un enlace de emergencia de un solo uso e imprime la URL (§12).
+
+    Exige `auth.emergency_link = true`: la configuración es la que decide si el
+    servidor admite este acceso. El token no se audita (la auditoría guarda solo
+    que se creó un enlace y cuándo caduca).
+    """
+    parser = argparse.ArgumentParser(prog="sgpanel emergency-link")
+    parser.add_argument("--config", default="panel.toml", help="ruta de panel.toml")
+    args = parser.parse_args(argv)
+
+    try:
+        cfg = load_config(args.config)
+    except ConfigError as exc:
+        _report_config_error(exc)
+        return 2
+
+    if not cfg.auth.emergency_link:
+        print(
+            "ERROR: el acceso de emergencia está desactivado "
+            "(auth.emergency_link = false en la configuración)",
+            file=sys.stderr,
+        )
+        return 2
+
+    public_url = (cfg.server.public_url or "").strip().rstrip("/")
+    if not public_url:
+        print(
+            "ERROR: falta server.public_url (el enlace se construye con ella)",
+            file=sys.stderr,
+        )
+        return 2
+
+    now = time.time()
+    token = emergency.create_link(cfg.db_path, now)
+    audit.log_v3(
+        cfg.db_path,
+        "emergency_link_created",
+        target="emergency",
+        detail=f"expires_at={now + emergency.LINK_TTL_S:.0f}",
+        at=now,
+    )
+    print(f"{public_url}/auth/emergency?t={token}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "set-password":
@@ -137,6 +212,8 @@ def main(argv: list[str] | None = None) -> int:
         return _hash_stdin(args[1:])
     if args and args[0] == "check-config":
         return _check_config(args[1:])
+    if args and args[0] == "emergency-link":
+        return _emergency_link(args[1:])
     if args and args[0] == "map-from-game":
         from .gamemap import cli_main as _map_cli
 

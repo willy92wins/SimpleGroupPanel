@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Jugadores · SimpleGroup Panel</title>
+  <title>Nexo · Panel de control</title>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js" defer></script>
 </head>
@@ -11,36 +11,95 @@
 <a class="skip" href="#workspace">Saltar al contenido</a>
 <aside class="rail" aria-label="Consola">
   <div class="brand">
-    <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="currentColor"/><g fill="none" stroke="#241c11" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m8 16 12-7 12 7-12 7z"/><path d="m9 22 11 6 11-6M11 28l9 5 9-5"/></g></svg>
-    <div><strong>SimpleGroup</strong><small>Panel de DayZ</small></div>
+    <!-- Trazado de nexo-x-96.png para el panel sin ruta de imágenes. -->
+    <svg class="brand-mark" role="img" aria-label="Logo de Nexo" width="96" height="99" viewBox="0 0 192 198" fill="#fff" fill-rule="evenodd">
+      <path fill-opacity=".4" d="M19,1l6,7 4,0 2-2 8-1 2,2-6,2 1,4 3,1 2-3 4,1 4-1 2-2 2-1 1-1-2-4 1-1 2,2 5,5 1,3 4,5 2,5 4,3 0,3 2,2 2,1 2,6 4,2 0,3 2,3 3,2 1,4 5,4 1,6-1,6 3,3 1-1-1-4 1-2-1-2 1-2-1-2 1-2 4-6
+          4-4 0-2 2-4 3-4 11-18 3-3 4,2 4-3 2,2 4-2 14,0 10,3 2-1 2-1 14-1 4,0 2,2 1,4-2,2-2,4-5,4-1,4-3,3-3,1 1,4-5,8-7,4-2,4 1,4-3,4-2,0-1,6-9,13-1,3-6,10-3,2-1,2 7,12 3,4 11,16-1,4-1,2
+          3,2 1,3 1-3-2-4 1-1 8,12 4,2 2,3-1,4 1,2 6,9 7,7-2,2 1,3 3,3 1,2 1,2-1,2-4,1-4-2-2,2-4-1-8,6-6,1-2-1-4,1-4-3-2,2-2-2-2,1-6,1-2-2 1-4 5-2 2,0 2,3 2-1-1-2 1-4-2-1-6,0-4-1-2-2 2-2
+          0-2-2,1-2,0 0,1 1,2 1,6 2,4-2,3-8,4-2-2-2,0-2,2-2,1-4-1 1-3 3-4-1-2-1-4-13-20-2-6 1-4-2-2 1-2 1-1 3-1 0-2 1-1 4-1-2-3-2,1-2-2 1-2 6-6 3-5 2,0 4-3 1,2 0,2 1,4 2,2 2,0 4-1 2-3
+          6,0-1-2 0-2 4-2-1-2-12,5-2-1-1-4-2-2 1-1 4,3 9-8-1-1-2,0-2,0-2,2-4,2-4,1-3,2-3,3-1-1 5-6-2-3-4,6-2,0-2-3-3,4-2,8-1,2-4,4-2,0-3,4 1,1 2-2 2,1 2-2 1,2-5,9-2-2-2,1
+          2,2-1,2-1,2-2-1-1,7-8,12-3,2-2,4-2,0-3,10-3,4-2,5-4-2-4,1-4,1-4-1 3-8 0-4-1-1-4,0-3-1 6-4-2-2-3-1-6,1-4,2-3,6 0,2 2,2-3,1-1,7-1,1-2,0-2-4-2-1-1,4-1,1-8,0-2-1
+          1-2-3-2-2,1-2-2-2,4-3-1-1-2 1-2 3-4 4-2 1-6 3-2 3-4 0-4 8-12 4-4 2-6 4-6 4-4 2-6 10-16 3-3 2,0 2,2 2,3 5-6-5-2-2,1-5-7-1-5-2-1-2-4-2,2-3-4-6-8-3-6-1-2-2-6-3-4 2,0 4,3 0-3 2-2 2,0
+          8-4 1,2-5,5-6,4 0,3 4,4 4-8 2-1 4-1 2,4-5,6 5,0-1-2 3-2 0-2-1-4 1-6-7-10 0-4 1-1 2,1 0,2 4,5 9-5-3-5-6,2-4,0 8-5-2-4-2-1-9,3 0,2 2,2 0,2-1,1-3-3-1-2 2-5 4,0 5-3-2-4-4-2
+          1-2-2-4-4,0-7,2 0,2 3,3 3,1-2,2 2,4-1,1-1-1 1-2-2,0-5-6-5-8-1,8-10,14 1,1 4-2 2,1 0-4 5-2 3-3 1,1 0,2-6,6-6,8 1,1 4-2 2,1 1,2 0,2-3,4 0,1 8-3 2-2 2,2 2-4 2-1 1,1-3,3-2,1
+          0,2-6,5-2,0-2-2-2,2-2-1-2-2-2-6-2-2-1-2 0-2-4-6-2-4 1-2 0-1-2,1-4-6 4-1 2-3-1-2 0-2 1-1 3,1 5-7 2-1 2,2 1-2-4-6zM29,11l4,1 1-1-1-1-2,0zM55,15l4,3 0-3-2-2zM46,15l0,2 3,3 2,0
+          3-3-3-3-4,0zM51,22l-1,1 1,2 2,1 11-1-1-3-2-2-4,1zM41,22l2,1 0,2-2,1-1-1 0-2zM55,31l4,5 6-6 2,3 2-1 0-1-4-3-4,1zM31,35l3,2 0,2-5,6-2-1-1-3 3-2 1-2zM60,39l1,2 2,2 2,0 1-2 3-3 2,1
+          3,0-1-2-2-1-4,1zM66,47l0,2 3,3 1-1 0-2 5-4-4,0zM52,53l4,6 0,2 3,3 2-2 2,1 3-2 0-2-3,0-2-2 4-4-2-4-2,0zM73,55l-2,2 2,2 4-3 2,0 4-3-2-1-4,1zM76,65l1,2 4-1 5-5-3,0zM60,65l1,1
+          1-1-1-2zM64,69l0,2 3,5 9-5-1-2-2-3-4,1zM89,70l1-1-1,0zM81,73l2,2 5-4-1-1-2,1zM96,71l0,2-1,2-2,0 2,2 2-1 2,0 0-1 1-2-3-3zM40,75l1,1 2-1-2,0zM53,77l0,2 4,0 0-2-2-2zM69,79l3,4 1,0
+          2-3 4-1 1-2-1-2-2-1zM49,81l4,1 0-3-2,0zM87,81l4,1 0-2-2,0zM46,83l1,1 1-1-1-1zM101,85l2-2 0-2-2,2-2-1-2,1zM44,85l1,1 1-1-1-1zM59,85l0,1-2,1-2,2 2,2 6-4-1-2-1-1zM79,87l-2-1-2,2-1,1
+          3,4 5-2-2-2 1-1 2,2 3-3-1-3-2,1zM93,86l2-1-2-1zM92,91l3,4 2,0 1-2-3-5zM60,97l1,2 2,0 4-2 2-2-2-2zM80,97l3,6 8-4 1-2-1-3-2,4-1-1-1-2 3-2-1-1-2,1zM125,96l1-1-1-1-2,1zM112,101l1,2
+          0,4 0,1 2-1 4,5 4-3 0-2-2-1-4,1-2-2 2-3 3-1-3-3zM47,100l1,1-1,2-1,0-1-2zM68,105l2,2 0,2-2,2 2,4 5-1 6,4 2-3 1-4-2-2 1-2-2-1-4,1-2-2-1,0-1,2 0-4-2-1zM83,107l4,2 2-1 2,0 2,3
+          1-4-3-5zM125,106l3-1-3,0zM129,107l2,0 0-1zM57,113l2,2 1,0-1-2zM61,118l1-1-1-1zM102,117l1,1 1-1-1-1zM137,121l3,0-1-2zM143,133l2,2 2-2-2-2zM107,137l4-1 6,5 2,1
+          1-1-2-2-1-4-2-3-6,0zM135,137l2,2 3-2-3-2zM127,141l2,2 2-2-2-3zM149,140l2-1-2-1zM141,145l2,0 1-2-1-1-2,1zM155,148l0,2 3-1-1-4zM103,149l2,1 1-1-1-2zM135,149l2,0
+          0-1-2-2zM133,150l1-1-1,0zM147,153l0,1 3-1-1-2zM139,158l0,1 2,0 1-2-1-1zM167,164l1-3-1,0zM167,169l0,2 2-1 1-1-1-4zM159,173l0,2 2,0 1-2-1-1zM151,180l2-1-2,0zM37,185l2,1
+          6,3-2,1-4,0-3-3zM185,190l2,0 2,3-2,1-2-3zM23,196l1,1-1,1-2-1z"/>
+      <path fill-opacity=".55" d="M21,4l1,3-1,0-1-2zM34,7l-1,1-1-1zM55,6l4,3 1,4-1,1-2-3-4,3-2-3 2-1 2,1 1-2-1-2zM23,8l2,1 5,0-2,2 0,4-1,1-2-2-2,1 1,6-2,4-9,11-2,1-1-4 1-2-1-2-1-1-2,2-1-3 4-6-1-2 4-2 6-7 2,3 1,0
+          1-2 0-2zM41,12l3,1-1,2-7,0 3,0 1-2zM31,14l2,0 1,1 0,2-2,0-2-2zM61,14l3,3 2,6 3,2 1,2 4,6 0,2 5,5 1,3 5,4 2,5 4,3 1,6-1,6-12,6-4,1-1-1 3-2 0-2 4-2 4-5 3-1-1-2-22,9-2,0-2,3 6,6
+          3,0-2,2 2,4 3,1 4-3 2,0 2-3 2-1 1,0 0,2 1,1 1-1-2-4 1,0 2,1 2-1 4,2-6,3-2,3-2,0-4,3-4,0-1,3 3,5 2,0 6-4 2,0 2-2 2,1-12,8 5,8-1,0-2,0-4,1-4-5-2,0-4,3-2,0-2,2-8-2 0-2 4-2 2,1 4-1
+          5-5-3-3-12,8-2,1-1-2-1-4 1-2 3-2 2,2 7-6 0-2-3-2-12,9-2-1-1-2 1-4 2-2 2,1 2-1 5-4 1-2-1-2-3-1-12,11-1,2-1,1-5-7-4-8 1-2 2,2 4,2-1,2 1,3 4-4 6-2 4-3 1-2-3-6 1-4 0-2-4-6 1-1 2,2
+          4,9 3,2 3,5 2-1 0-2 1-2 4-2-1-3-5-1 3-2 2-3 4,1 4-2-3-2 5-4 1-2-3-2 0-2-5-6 0-2-2-4-3-2-1-4-3-3-1-3zM131,14l2,2 2-2 2,0 14,0 2,0 2,2 6,0 6-2 14,0 3,1 0,4-3,5-5,5-1,4-6,4
+          1,4-4,6-2,2-3,1-5,5-1,8-2,0-1,2-2,8-5,7-2,0-1,5-7,11-2,1-1,2-1,6-2-2-10,3-2,0-1-1 2-2 4-2 0-2 1-2 2,0 0,2 2-1 1-1-1-2-2-2-2,1-4,4-2-1-6,4 1,2-1,2 1,4-2,2 2,2-1,3-1-1
+          0-2-3-1-2-1-1,0 1,4-4-1-1,1 2,6-1,4 0,2-4,5-3-1-1-3-1,1 1,4-2,2 0,2-2,0-1,2 2,2-1,1-2,1 2,4-1,2 0,6-9,14-3,2-1,3-2-1-1,2-2,8-5,9-8,0-4,1-2,0-1-2 4-6-1-4
+          1-4-5-5-6-1-6,2-4,4-3,4-1,12-2-1-2-3-2-1-3,5-1,1-2-2-2,2-2-1-2-4-2-1-2,0-4-3 2-2 2,0 1-2 0-4 8-8-1-4 10-14 2-2 3-8 3-4 4-2 1-6 11-17 2-2 4,1 6,8 6,0 2-3 6-1 6,4 5-6-2-4 1-1 2,2
+          2-1 2,1 2,2 2-1-1-2 1-2-1-2-1-2 3-2-3-2 1-2 5-2-2-6 6-5 4,4 1-1-8-12 1-2-3-2-2-4 0-2 2-2 0-4-2-2 1-2 4-6 4-4 0-2 3-6 3-2 1-4 9-13 2-3 2,3 3-3zM55,18l4,1-4,1-2-1zM31,20l1,3-1,0
+          0-2zM47,20l1,1-1,2-1-2zM53,20l0,1-3,0zM53,28l2-1 2,0 1,2-5,2-2-1 0-3zM25,32l2,1-2,2-2,1 0-3zM63,34l6,1-4,1-2,1-4,0 3-2zM32,37l1,2-4,5-1-3 2-2 1-2zM57,36l2,1 0,3-4-1
+          1-2zM21,38l1,1-4,4-1,4-2-2 1-6zM41,38l1,1-1,0zM69,39l6,2-1,2-9,3-2,2-4-1 4-3 2,0 2-3zM23,45l2,2-3,6 1,3-3-1 0-4 2-2-2-2zM48,49l-1,0 0-2zM65,50l1,1-1,0zM75,53l-4,0-1,4 3,3 2-1 8-3
+          1-1 0-2-3-3zM104,51l1,1 0-2zM33,51l0,2-3,0zM29,53l1,2-3,2-1-2zM42,57l0,2-3,2-1,0 0-2 3-2zM33,60l2,0 1,1 0,2-4,2 0-4zM29,64l2,1 2,6-2,0-1-4-1-2zM45,64l2,0 1,3-6,6-3,1 0-3
+          5-6zM93,69l1,2-3,3-1-3zM71,74l3,1-3,1-1-1zM99,77l1,2-5,5-3-3 5-4zM89,85l-2,1 0-1zM91,84l1,1-1,1-2-1zM96,87l-3,1 0-1zM93,94l0,2-1-1zM133,104l3,5-1,1-4,2-2-3 3-2
+          0-2zM128,107l1,2-2,2 0,2-4,2-4,0-1-2 7-4 1-2zM63,108l3,1 2,4-1,2-4,2-3-6 2-2zM115,108l0,1 0,1-1-1zM137,112l4,5 6,10 5,6-1,3-2,1-2,2 2,3 4-1 1,4-1,4 1,2 1,1 4-3-2-6 0-2 6,8
+          5,4-1,4 1,2-2,2 1,6-2,2 1,2 1,1 4-1-1-6 1-2 4,6 5,4 0,2-1,2 0,8 2-3 1,1 1,2-2,1-2,2-2-1-2,2-4-1-8,6-2,0-4,1-2-2-2,1-2-1-2,0-3-6 0-4-1-1-2-2-6,1-4-1-1-1 2-2 1-3-2,0-2,2-4-4-2,1
+          4,6 1,6 2,4-1,2-8,4-4-4-2,4-2,0-2,0-1-2 4-4-1-2-1-4-14-22-1-4 1-8 1,0 4,3 2-3-2-4 3-2-1-2 0-2 4-2 10,8-1-6-4-8 1-2 3,4 3,1 4-1 2-3 6,1 1-2-1-3 4-3 2,0-1-4-1-1-4,3-10,4-2-2 7-4
+          0-2 6-4zM86,115l1,1 1-1-1-1zM115,126l1,1-1,2-1-2zM140,127l1,1 1-1-1-1zM111,128l1,1-1,2-1-2zM142,133l1,1 2,2 2-1 1-2-1-2-2-1-2,0zM87,136l1-1-1-1zM106,135l0,2-3,3-1-1
+          3-4zM134,137l3,3 4-3-2-3-2,0-2,0zM95,138l3,1 0,2-3,3-2-1-1-2 1-2zM126,141l3,3 3-3-1-3-2,0-2,0zM139,143l2,3 2,0 2-1 0-2-2-3zM91,146l1,1-1,3-2-3zM131,149l2,2 2,1
+          3-3-1-2-2-2zM124,151l1,1 1-1-1-1zM146,153l1,3 2,0 3-3-3-3-2,1zM108,153l0,2 3,2 1-2-3-3zM102,155l1,3 0-4zM138,157l0,2 1,2 2,0 3-2-3-4zM159,157l2,1 2,0 1-1-1-1-2-1zM128,157l1,1
+          1-1-1-1zM152,163l1,1 3-3-1-1-2,1zM114,163l3,3 1-1-3-3zM72,167l1,1 2-1-2-2zM147,172l3-1-1-1-2,1zM158,173l0,2 1,1 2,1 3-2-1-2-2-2zM150,179l1,3 2,0 3-3-3-3zM172,177l0,2 3,1
+          1-3-1-1-2,0zM164,183l1,1 3-3-1-1zM1,188l2,0 1,1-1,2-3-2zM139,188l2,1 1,2-1,2-6,0 1-4zM146,191l-1,3-1-1 0-2z"/>
+      <path fill-opacity="1" d="M19,13l-1,2-1,1-2-1 4-4zM26,11l-1,1 0-1zM27,12l0,3-1-2zM42,13l-1,1 0-1zM23,17l0,2-2,6-4,4-4-1-1-1 3-4 2,1 1-1-1-2 4-6zM131,15l-1,2 1,1 2,0 2-3 2,0 16,0 2,2 6,1 7-3 13,0 2,0
+          0,4-2,4-4,2-3,6-1,2-5,4 0,2 1,2-4,6-2,2-2,0-6,6-1,2 1,2 0,3-4,1-1,2-1,8-4,6-2-3-1,1-1,8-6,10-4,2 0,3-2,1-3,0 2-2 0-4-3-3-4,2-2,3-4-3-1,1 2,2-3,1-3,3 1,2-1,2
+          1,2-2,4-2,0-4-3-1,3-3,2 1,6 1,2-1,2-1,5-4-5-1,2 4,4-1,1-2,0-2-3-2-1-1,3 1,2-2,4 0-2-2-1-2,0-1,1 5,8-4,2 2,4-1,2 1,2 0,4-8,13-3,1-1,2-2-1-3,1 0,4-1,8-5,8-3-1-2,1-8,0 2-4
+          3-2-1-1-1-3 2-2 1-4-2-1-2,0-2-1 0-2-3,0-1-2-10,3-4,3-4,6 0,4-2,6-2-3-2-1-4,5-1-1 1-2-2,0-2,4-4-5-4-1-3-2 4-2 1-6 8-8 0-5 6-10 6-5 0-4 2-3 4-5 2-1 2-1 0-6 4-6 3-2 3-8 2,0 0,3 2-3
+          2,0 6,7 4,0 2,2 1-1 1-4 6-1 2,1 4,4 4-5 2,2 1-1 1-2-3-4 5,0 2,2 3-2 0-2 1-2-2-2 0-2 2,1 1-1-1-3 2-3 2,3 1-1 0-2-3-6 0-2 2,2 3,6 3,1 1-1-4-4 0-4-2-2 1-2 4,4 2-2-8-12 1-2-3-3-2-3
+          0-2 2,1 2-1-4-8 4-7 2,3 2,0 2-4-1-4 1-4 5-6 1-3 4-7 2,2 2-1 1-3 6-6 1-2zM15,15l1,2-1,1-1-1zM124,17l-1,1 0-1zM13,18l1,1-3,5-1-1 1-4zM122,19l0,2-1,1-1-1 1-2zM119,22l1,1-1,1
+          0-1zM9,24l1,1-1,2-1-2zM8,27l-1,1 0-1zM55,28l1,1-3,0zM73,33l0,2-2-2 0-2zM14,33l-1,2-1-2zM31,41l-1,0 1-2zM19,40l0,1-2,0zM72,41l0,2-5,1 0-1 1-2zM77,40l1,1-2,0zM79,42l0,2
+          0-1zM81,45l0,1-1-1zM23,47l0,3-1-3zM77,46l2,2 4-1 2,2 1,4 3,2 1,4-1,1-2-2-2,0-20,9-1-2 5-4-2-5 0-3 2,1 1,5 3,2 12-6-2-4-2-2-4,2-2-4zM108,49l1,1 1-1-1-1zM28,55l-1,1
+          0-1zM35,61l0,2-2,0 0-2zM91,60l0,6-1,1-10,4 0-2 3-1 2-3 5-2 0-2zM53,61l4,3 2,2-1,3 1,2 2,2 2,0 3,4-2,2 1,2 1-2 1-1 0,3 2,2 0,4 2,0-2-2 6,0-3,4 2,2-2,2 1,1 2-2 0,5 1-2 3,0-2,4 0,2
+          2-2 0,2-2,4-4-5-2,0-2,1-2,0 0-2 3-2 1-2-4-4-2,1-10,7-2,0 0-2 12-10-2-4-2-1-12,9-2-1 2-5 2,1 2-1 7-6 0-2-3-4-2,0-2,2-2-2 3-2 1-2-3-6zM54,65l1,0 0-1zM45,65l2,1 0,1-4,2-2,3-1-1
+          3-4zM62,69l-1,1-1-1zM37,75l0,1-2,0-1-1zM47,76l2,1-8,9-2-3 0-1 2,0 3-5zM89,76l2,1-4,2-1-2zM37,78l0,3 0-2zM81,80l4,1-6,3-2,0-1-1 4-2zM97,81l-2,2-1-2zM63,102l1,1-1,2-2,0
+          0-2zM120,103l0,2-3,0 2-2zM133,108l2,1-4,0zM65,109l2,4-2,2-2,0 1-2-1-2zM125,111l0,2-2,1-3-1 3-2zM103,112l0,1-1,0zM136,119l-1,1-7,3-3,1-1-1 3-2 2,0 6-6zM140,117l-1,0
+          0-2zM145,124l1,3 2,2-1,1-3-1 0-4zM137,126l4,3 1,6-1,1-2-3-2,0-4,2 2,5 2,1 2-1 1,1-2,2 3,4 2,1 3-3 0-2-4-4 0-2 1-1 2,1 2-1 0,1-1,2 3,4 4-1 0,3-1,2 0,2 3,4 5-2 0-2-1-2 0-3 3,5 5,4
+          0,2-2,2 1,2-2,2 1,6-1,2 3,4 4-1 2-1 0-3 6,7-2,4-2-4-2,0-3,2 0,2 1,1 4,1 2-2 1,2-1,4-2,3-4-1-6,4-2,0-2,2-4,0-2-1-2,0-4,0-2-5 0-4-2-3-12-1 3-2 2-4-1-3-2,0-1,3-3,1-2-1-2-3-2,0-1,3
+          4,6 0,4 3,6-2,2-2,0-2-1-4,1-2-1-2,0-3-9-3-4-10-16-1-10 1-1 4,3-4,2 0,2 4,4 1-2-1-4 3-6-1-2 1-2 1-2 2,0 1,2-2,2 0,2 3,1 1-1 0-2 3-3 3,1 5,8 3,2-1,2 2,2 2-2-4-6-1-2 1-2-2,1-1-1 1-2
+          6-1 2-3-2-4-2-1-4,3-1,2 1,2 0,2-2,0 0-4 1-2-5-2 1-2 9-1 2-3 2,1 4,0 1-3-2-2zM149,130l2,3-1,2-2,0 1-2-1-2zM105,136l0,1-1,0zM96,139l-1,1-1-1zM111,138l3,3 0,2-1,0-4-1
+          0-3zM130,149l3,3 2,1 2-1 2-3-1-2-3-3zM144,153l3,4 2,0 3-2 1-2-4-4-2,1zM107,153l0,2 4,3 1-1 1-2-4-4zM136,157l3,5 2,0 4-3-1-2-3-3zM158,157l3,3 2,0 2-3-1-2-3-1zM82,157l1,1
+          1-1-1-1zM151,161l-1,2 1,1 2,1 4-4-2-3zM110,161l1,2 2-1 1,3 3,3 2-3-1-2-5-4-2,1zM70,167l3,2 2-1 1-3-1-1-2,0zM146,165l1,2 1-2-1-1zM154,167l1,1 2-1 1-2-1-1zM172,167l-1,0
+          0-2zM115,171l2,2 2-1 2,2 1-3-3-2zM145,171l0,2 2,1 4-3 0-2-2-1zM157,173l1,4 3,1 4-3-1-2-3-3zM149,179l0,2 2,2 4-1 2-3-1-2-3-2-2,1zM163,183l2,3 5-5-3-2zM181,184l1,1-2,0zM158,187l1,1
+          1-1-1-1zM140,189l1,2-4,1-1-1 1-2zM117,192l0,2-2,0-1-1 1-2z"/>
+    </svg>
+    <div><strong>Panel de control</strong><small>Nexo</small></div>
   </div>
-  <nav class="tabs" role="tablist" aria-label="Vistas del panel" aria-orientation="vertical">
-    <span class="nav-label" aria-hidden="true">Servidor</span>
-    <button id="nav-players" class="tab" data-tab="players" role="tab" aria-selected="true" aria-controls="tab-players"><span data-icon="users"></span>Jugadores</button>
-    <button id="nav-groups" class="tab" data-tab="groups" role="tab" aria-selected="false" aria-controls="tab-groups" tabindex="-1"><span data-icon="layers"></span>Grupos</button>
-    <button id="nav-map" class="tab" data-tab="map" role="tab" aria-selected="false" aria-controls="tab-map" tabindex="-1"><span data-icon="map"></span>Mapa</button>
-    <span class="nav-label" aria-hidden="true">Administración</span>
-    <button id="nav-bans" class="tab" data-tab="bans" role="tab" aria-selected="false" aria-controls="tab-bans" tabindex="-1"><span data-icon="ban"></span>Bans</button>
-    <button id="nav-audit" class="tab" data-tab="audit" role="tab" aria-selected="false" aria-controls="tab-audit" tabindex="-1"><span data-icon="log"></span>Auditoría</button>
-  </nav>
-  <div class="rail-foot">
+  <nav class="tabs" role="tablist" aria-label="Vistas del panel" aria-orientation="vertical"></nav>
+  <div class="rail-foot" hidden>
     <button id="open-health" aria-haspopup="dialog"><span data-icon="pulse"></span>Salud del servidor<i id="health-dot" class="signal" aria-hidden="true"></i></button>
-    <button id="logout"><span data-icon="logout"></span>Salir del panel</button>
   </div>
 </aside>
 <div class="shell">
   <header class="topbar">
-    <div class="server-label"><span data-icon="server"></span><strong>Servidor DayZ</strong><span id="rcon-status" class="badge">Consultando RCon…</span></div>
-    <div class="top-actions"><span id="clock" class="clock" title="Hora del servidor">—</span><button id="refresh" class="button"><span data-icon="refresh"></span>Actualizar</button></div>
+    <div class="account" hidden><span id="account-avatar"></span><div><strong id="account-name"></strong><small id="account-steam" class="mono"></small></div><span id="account-role" class="badge warn" hidden></span></div>
+    <div class="top-actions"><button id="open-incidents" class="button" aria-controls="tab-incidents" aria-label="Abrir incidencias" hidden><span data-icon="alert"></span><span id="header-incidents-count">— abiertas</span><span id="header-critical" class="badge bad" hidden></span></button><button id="refresh" class="icon-button" aria-label="Actualizar vista" title="Actualizar vista"><span data-icon="refresh"></span></button><button id="my-sessions" class="button" aria-haspopup="dialog" hidden><span data-icon="user"></span>Mi perfil</button><button id="logout" class="button"><span data-icon="logout"></span>Salir</button></div>
   </header>
   <main id="workspace" tabindex="-1">
     <div id="state-error" class="notice error" role="status" hidden></div>
+    <p id="startup-status" class="muted" role="status">Cargando tu cuenta…</p>
+    <section id="tab-self" class="view" role="tabpanel" aria-labelledby="nav-self" hidden>
+      <div class="view-title"><h1>Mi personaje</h1></div>
+      <div id="self-mount"></div>
+    </section>
 
-    <section id="tab-players" class="view" role="tabpanel" aria-labelledby="nav-players">
-      <div class="view-title"><h1>Jugadores</h1></div>
+    <section id="tab-players" class="view" role="tabpanel" aria-labelledby="nav-players" hidden>
+      <div class="view-title"><h1>Jugadores</h1><div class="server-label"><span id="rcon-status" class="badge">Consultando RCon…</span><span id="clock" class="clock" title="Hora del servidor">—</span></div></div>
       <div class="metrics">
         <div class="metric"><span class="metric-icon aqua" data-icon="pulse"></span><div><span>En línea</span><strong id="metric-online">—</strong></div></div>
-        <div class="metric"><span class="metric-icon gold" data-icon="users"></span><div><span>Jugadores registrados</span><strong id="metric-players">—</strong></div></div>
+        <div class="metric"><span class="metric-icon accent" data-icon="users"></span><div><span>Jugadores registrados</span><strong id="metric-players">—</strong></div></div>
         <div class="metric"><span class="metric-icon blue" data-icon="layers"></span><div><span>Grupos registrados</span><strong id="metric-groups">—</strong></div></div>
       </div>
       <article class="card">
@@ -73,7 +132,8 @@
           <div id="map-stage" role="region" aria-label="Mapa interactivo" aria-describedby="map-help" tabindex="0">
             <canvas id="terrain" aria-hidden="true"></canvas>
             <div id="markers"></div>
-            <span class="compass" aria-label="Norte arriba"><b>N</b><svg viewBox="0 0 20 24" aria-hidden="true"><path d="M10 1 18 21 10 16Z" fill="#dfa752"/><path d="M10 1 2 21 10 16Z" fill="#fff2d6"/></svg></span>
+            <span id="event-pin" aria-hidden="true" hidden></span>
+            <span class="compass" aria-label="Norte arriba"><b>N</b><svg viewBox="0 0 20 24" aria-hidden="true"><path d="M10 1 18 21 10 16Z"/><path d="M10 1 2 21 10 16Z" fill="currentColor"/></svg></span>
             <div id="map-status" class="map-message" role="status">Cargando posiciones…</div>
             <div id="map-tip" class="map-tip" role="tooltip" hidden></div>
           </div>
@@ -88,12 +148,17 @@
           </div>
           <p id="map-help" class="card-note">Arrastra para mover y usa la rueda para acercar. Con el teclado, usa las flechas, + y −. Inicio encuadra el mundo.</p>
         </article>
+        <aside class="card server-events" aria-labelledby="events-title">
+          <div class="card-bar"><h2 id="events-title"><span data-icon="log"></span>Eventos del servidor</h2><span class="meta">Hora local</span></div>
+          <fieldset id="event-filters"><legend class="sr-only">Filtrar eventos por categoría</legend></fieldset>
+          <p id="events-status" class="card-note" role="status">Cargando eventos…</p>
+          <ol id="event-list" tabindex="0" aria-label="Eventos del servidor, más recientes primero" hidden></ol>
+        </aside>
         <aside class="card layers">
           <div class="card-bar"><h2><span data-icon="layers"></span>Capas y leyenda</h2></div>
           <fieldset id="map-layers"><legend class="sr-only">Elementos visibles en el mapa</legend>
             <label class="layer"><input type="checkbox" data-layer="flags" checked><span>Banderas</span><span class="layer-symbol flag-key" data-icon="flag"></span></label>
             <div id="tier-layers" class="tier-layers"></div>
-            <div class="layer-divider"></div>
             <label class="layer"><input type="checkbox" data-layer="online" checked><span>En línea</span><i class="key online"></i></label>
             <label class="layer"><input type="checkbox" data-layer="offline" checked><span>Desconectados</span><i class="key offline"></i></label>
             <label class="layer"><input type="checkbox" data-layer="unknown" checked><span>Sin confirmar</span><i class="key unknown"></i></label>
@@ -102,6 +167,29 @@
           <p id="map-image-note" class="card-note" role="status" hidden></p>
         </aside>
       </div>
+    </section>
+
+    <section id="tab-incidents" class="view" role="tabpanel" aria-labelledby="nav-incidents" hidden>
+      <div class="view-title"><h1>Incidencias</h1><span id="incidents-evaluated" class="meta"></span></div>
+      <article class="card">
+        <div class="card-bar incident-filters">
+          <fieldset id="incident-states"><legend class="sr-only">Estado de las incidencias</legend>
+            <label><input class="sr-only" type="radio" name="incident-state" value="open" checked><span>Abiertas</span></label>
+            <label><input class="sr-only" type="radio" name="incident-state" value="seen"><span>Vistas</span></label>
+            <label><input class="sr-only" type="radio" name="incident-state" value="closed"><span>Historial</span></label>
+          </fieldset>
+          <label class="incident-severity">Severidad <select id="incident-severity"><option value="">Todas</option><option value="critical">Crítica</option><option value="warning">Aviso</option></select></label>
+        </div>
+        <div class="table-wrap"><table class="incident-table" aria-label="Bandeja de incidencias" aria-describedby="incidents-list-note">
+          <thead><tr><th>Severidad</th><th>Regla / Título</th><th>Entidad</th><th>Primera vez</th><th>Última vez</th><th class="num">Recuento</th><th>Estado</th></tr></thead>
+          <tbody id="incidents-body"><tr><td class="empty" colspan="7">Cargando incidencias…</td></tr></tbody>
+        </table></div>
+        <p id="incidents-list-note" class="card-note" role="status"></p>
+      </article>
+      <details id="incident-sources" class="card incident-sources">
+        <summary><span data-icon="sliders"></span><strong>Reglas e ingesta</strong><span id="incident-sources-status" class="meta"></span><span class="disclosure-icon" data-icon="chevron"></span></summary>
+        <div id="incident-sources-body" class="incident-sources-body"></div>
+      </details>
     </section>
 
     <section id="tab-bans" class="view" role="tabpanel" aria-labelledby="nav-bans" hidden>
@@ -117,13 +205,43 @@
       </article>
     </section>
 
+    <section id="tab-access" class="view" role="tabpanel" aria-labelledby="nav-access" hidden>
+      <div class="view-title"><h1>Accesos</h1></div>
+      <article class="card"><div class="card-bar"><h2>Cuentas del panel <span id="access-count" class="count">—</span></h2></div>
+        <div class="table-wrap"><table aria-label="Cuentas y permisos"><thead><tr><th>Cuenta / Steam64</th><th>Estado</th><th>Último acceso (UTC)</th><th>Permisos</th><th><span class="sr-only">Gestión de la cuenta</span></th></tr></thead>
+          <tbody id="access-body"></tbody></table></div>
+      </article>
+    </section>
+
+    <section id="tab-sessions" class="view" role="tabpanel" aria-labelledby="nav-sessions" hidden>
+      <div class="view-title"><h1>Sesiones</h1></div>
+      <article class="card"><form id="sessions-filters" class="query-bar">
+        <fieldset class="presets"><legend>Mostrar sesiones</legend>
+          <label class="preset"><input class="sr-only" type="radio" name="active" value="1" checked><span>Activas</span></label>
+          <label class="preset"><input class="sr-only" type="radio" name="active" value="0"><span>Historial</span></label>
+        </fieldset>
+        <label class="field">Steam64<input name="steam64" type="search" inputmode="numeric" pattern="7656119[0-9]{10}" placeholder="Todas las cuentas"></label>
+        <button class="button" type="submit">Filtrar</button></form>
+        <div id="sessions-list"></div><div id="pager-sessions" class="pager"></div>
+      </article>
+    </section>
+
     <section id="tab-audit" class="view" role="tabpanel" aria-labelledby="nav-audit" hidden>
       <div class="view-title"><h1>Auditoría</h1></div>
-      <article class="card"><div class="card-bar"><h2>Registro de actividad</h2><span class="meta">Últimas 200 entradas</span></div>
+      <article class="card"><div class="card-bar"><h2>Registro de actividad</h2><span class="meta">Horas en UTC</span></div>
+        <form id="audit-filters" class="query-bar">
+          <label class="field">Steam64<input name="steam64" type="search" inputmode="numeric" pattern="7656119[0-9]{10}" placeholder="Todas las cuentas"></label>
+          <label class="field">Acción<input name="action" type="search" list="audit-action-list" placeholder="Todas las acciones"></label>
+          <datalist id="audit-action-list"></datalist>
+          <label class="field">Desde<input name="since" type="date"></label>
+          <label class="field">Hasta<input name="until" type="date"></label>
+          <button type="submit" class="button">Filtrar</button><button type="reset" class="button">Limpiar</button>
+        </form>
         <div class="table-wrap"><table class="audit-table" aria-label="Registro de auditoría">
           <colgroup><col class="audit-date"><col class="audit-action"><col class="audit-actor"><col class="audit-target"><col class="audit-result"><col></colgroup>
           <thead><tr><th>Fecha y hora</th><th>Acción</th><th>Autor</th><th>Objetivo</th><th>Resultado</th><th>Detalle</th></tr></thead>
           <tbody id="audit-body"><tr><td class="empty" colspan="6">Cargando auditoría…</td></tr></tbody></table></div>
+        <div id="pager-audit" class="pager"></div>
       </article>
     </section>
   </main>
@@ -131,9 +249,150 @@
 
 <dialog id="health-dialog" class="modal" aria-labelledby="health-title"><div class="dialog-bar"><h2 id="health-title">Salud del servidor</h2><button class="icon-button" data-close aria-label="Cerrar salud"><span data-icon="close"></span></button></div><div id="health" class="dialog-pad">Cargando estado…</div></dialog>
 
+<dialog id="my-sessions-dialog" class="drawer session-drawer" aria-labelledby="my-sessions-title">
+  <div class="dialog-bar"><h2 id="my-sessions-title">Mi perfil</h2><button type="button" class="icon-button" data-close aria-label="Cerrar mi perfil"><span data-icon="close"></span></button></div>
+  <section id="my-alts" class="dialog-pad" aria-labelledby="my-alts-title" hidden>
+    <h3 id="my-alts-title">Cuentas alternativas de juego</h3>
+    <form id="alt-form">
+      <p class="meta">La alerta «En el panel y jugando a la vez» también se activa cuando se juega con una de estas cuentas.</p>
+      <fieldset id="alt-controls">
+        <legend class="sr-only">Gestionar cuentas alternativas de juego</legend>
+        <ul id="alt-list" aria-label="Alternativas declaradas"></ul>
+        <div class="alt-add">
+          <label class="field">Steam64 de la cuenta alternativa
+            <input name="steam64" class="mono" type="text" inputmode="numeric" pattern="[0-9]{17}" required title="Introduce los 17 dígitos del Steam64" placeholder="76561190000000001">
+          </label>
+          <button class="button accent" type="submit">Añadir</button>
+        </div>
+      </fieldset>
+      <p id="alt-status" class="notice" role="status" hidden></p>
+    </form>
+  </section>
+  <section aria-labelledby="my-history-title">
+    <h3 id="my-history-title">Mis sesiones</h3>
+    <div id="mine-list" class="dialog-pad"></div><div id="pager-mine" class="pager"></div>
+  </section>
+</dialog>
+
+<dialog id="user-alts-dialog" class="modal" aria-labelledby="user-alts-title">
+  <div class="dialog-bar"><h2 id="user-alts-title">Cuentas alternativas de juego</h2><button type="button" class="icon-button" data-close aria-label="Cerrar cuentas alternativas"><span data-icon="close"></span></button></div>
+  <div id="user-alts" class="dialog-pad"><p id="user-alts-account"></p></div>
+</dialog>
+
+<dialog id="incident-detail" class="drawer" aria-labelledby="incident-title">
+  <div class="dialog-bar"><span id="incident-reference" class="meta"></span><button id="incident-dismiss" class="icon-button" data-close aria-label="Cerrar detalle de incidencia"><span data-icon="close"></span></button></div>
+  <div class="dialog-pad">
+    <div id="incident-badges" aria-live="polite" aria-atomic="true"></div>
+    <h2 id="incident-title"></h2><p id="incident-description" class="muted"></p>
+    <div id="incident-facts"></div>
+    <button id="incident-profile" class="button small" aria-haspopup="dialog" hidden></button>
+    <p id="incident-profile-note" class="secondary" hidden></p>
+    <section id="incident-proof" hidden><h3>Evidencia</h3><div id="incident-evidence"></div>
+      <details class="incident-raw"><summary>Ver datos</summary><pre id="incident-raw"></pre></details>
+    </section>
+    <section id="incident-resolution" hidden><h3>Cierre</h3><div id="incident-closure"></div></section>
+    <p id="incident-message" class="notice" role="status" hidden></p>
+  </div>
+  <div id="incident-actions" class="dialog-foot"><button id="incident-seen" class="button">Marcar como vista</button><button id="incident-close" class="button accent" aria-haspopup="dialog">Cerrar incidencia</button></div>
+</dialog>
+
 <dialog id="detail" class="drawer" aria-labelledby="detail-title">
   <div class="dialog-bar"><span id="detail-kind" class="meta"></span><button id="detail-close" class="icon-button" data-close aria-label="Cerrar ficha"><span data-icon="close"></span></button></div>
-  <div id="detail-body" class="dialog-pad"></div>
+  <div id="detail-body" class="dialog-pad">
+    <div id="detail-overview"></div>
+    <div id="player-sections" hidden>
+      <div id="player-tabs" class="detail-tabs" role="tablist" aria-label="Ficha del jugador">
+        <button id="player-tab-summary" type="button" role="tab" aria-controls="player-summary" aria-selected="true"><span data-icon="users"></span>Resumen</button>
+        <button id="player-tab-inventory" type="button" role="tab" aria-controls="player-inventory" aria-selected="false" tabindex="-1"><span data-icon="backpack"></span>Inventario</button>
+      </div>
+      <section id="player-summary" role="tabpanel" aria-labelledby="player-tab-summary"></section>
+      <section id="player-inventory" role="tabpanel" aria-labelledby="player-tab-inventory" hidden>
+        <div class="inventory-toolbar">
+          <div><h3>Foto del inventario</h3><div class="inventory-photo-meta">
+            <div id="inventory-origin"></div>
+            <button id="inventory-orders-jump" type="button" aria-controls="inventory-orders" hidden></button>
+          </div></div>
+          <div class="inventory-tools">
+            <button id="inventory-load" type="button" class="button"><span data-icon="refresh"></span><span id="inventory-load-label">Consultar inventario</span></button>
+            <button id="inventory-add" type="button" class="button accent" aria-haspopup="dialog"><span data-icon="plus"></span>Añadir objeto</button>
+          </div>
+        </div>
+        <p id="inventory-status" role="status" aria-atomic="true"></p>
+        <p id="inventory-truncated" class="notice warn" hidden>Inventario recortado (más de 400 objetos o 6 niveles).</p>
+        <div id="inventory-layout" class="inventory-layout" hidden>
+          <div id="inventory-views" class="inventory-views" role="tablist" aria-label="Vista del inventario">
+            <button type="button" id="inventory-tab-doll" role="tab" aria-selected="true" aria-controls="inventory-doll"><span data-icon="user"></span>Muñeco</button>
+            <button type="button" id="inventory-tab-list" role="tab" aria-selected="false" aria-controls="inventory-tree" tabindex="-1"><span data-icon="log"></span>Lista</button>
+          </div>
+          <div id="inventory-doll" role="tabpanel" aria-labelledby="inventory-tab-doll">
+            <div class="paperdoll-board">
+              <div class="paperdoll-heading"><h3>Equipo</h3><span id="paperdoll-count"></span></div>
+              <div class="paperdoll-map">
+                <svg class="paperdoll-figure" viewBox="0 0 170 436" aria-hidden="true" focusable="false">
+                  <defs>
+                    <linearGradient id="figure-fabric" x2="1" y2=".18" gradientUnits="objectBoundingBox">
+                      <stop stop-color="#565650"/><stop offset=".48" stop-color="#424440"/><stop offset="1" stop-color="#323431"/>
+                    </linearGradient>
+                  </defs>
+                  <g class="figure-guides" fill="none">
+                    <path d="M85 8v408" stroke-dasharray="2 6"/>
+                    <path d="M9 33h12m128 0h12M9 110h12m128 0h12M9 202h12m128 0h12M9 310h12m128 0h12M9 416h12m128 0h12"/>
+                    <ellipse cx="85" cy="413" rx="51" ry="7"/>
+                  </g>
+                  <g stroke-linejoin="round" stroke-linecap="round">
+                    <g class="figure-silhouette" fill="url(#figure-fabric)">
+                      <path id="figure-arm" d="M55 87Q42 85 37 104L30 146Q30 153 26 162L18 192 16 201Q11 207 11 216L12 226Q14 231 17 227L19 224Q19 231 22 228L29 215Q33 207 29 201L42 173Q47 165 48 157L59 123 64 101Z"/>
+                      <use href="#figure-arm" transform="translate(170 0) scale(-1 1)"/>
+                      <path id="figure-boot" d="M65 378L80 378 78 396 81 404 80 410H55Q51 408 55 403L61 397Z"/>
+                      <use href="#figure-boot" transform="translate(170 0) scale(-1 1)"/>
+                      <path d="M58 185Q85 194 112 185Q117 209 114 233L108 277Q106 289 110 302Q112 315 108 331L102 382Q96 386 90 382L89 325Q92 310 89 295L85 247 81 295Q78 310 81 325L80 382Q74 386 68 382L62 331Q58 315 60 302Q64 289 62 277L56 233Q53 209 58 185Z"/>
+                      <path d="M76 58H94L97 78 104 84 85 99 66 84 73 78Z"/>
+                      <path d="M72 77Q78 84 85 86Q92 84 98 77L116 84Q128 88 129 101L123 123 113 128 107 158Q106 174 112 188Q100 195 85 195Q70 195 58 188Q64 174 63 158L57 128 47 123 41 101Q42 88 54 84Z"/>
+                      <path d="M67 39C67 24 74 16 85 16S103 24 103 39L102 52Q100 61 94 66L89 70Q85 72 81 70L76 66Q70 61 68 52Z"/>
+                    </g>
+                    <g class="figure-panels">
+                      <path d="M68 79Q78 91 85 92Q92 91 102 79M51 88Q58 98 57 112M119 88Q112 98 113 112M61 118Q73 123 81 119M109 118Q97 123 89 119M65 168Q76 172 83 171M67 175L78 178M58 196Q85 204 112 196"/>
+                      <path d="M58 207L68 218 74 219M112 207L102 218 96 219M85 202V222M58 236L66 240 69 271M112 236L104 240 101 271M62 302L71 297 78 300M108 302L99 297 92 300M65 395L77 396M105 395L93 396M53 406H79M117 406H91M18 194L29 197M152 194L141 197"/>
+                      <path d="M70 42L77 40 82 43M100 42L93 40 88 43M85 46L83 54 87 54M80 61H90"/>
+                    </g>
+                  </g>
+                  <g id="paperdoll-marker" visibility="hidden"><circle r="8"/><circle r="2.5"/></g>
+                </svg>
+                <div id="paperdoll-slots"></div>
+              </div>
+            </div>
+            <section id="paperdoll-other" aria-labelledby="paperdoll-other-title" hidden>
+              <h3 id="paperdoll-other-title">Otras</h3><div id="paperdoll-other-slots"></div>
+            </section>
+          </div>
+          <div id="inventory-tree" class="inventory-tree" role="tabpanel" aria-labelledby="inventory-tab-list" hidden></div>
+          <section id="inventory-inspector" class="card" aria-labelledby="inventory-detail-title">
+            <h3 id="inventory-detail-title" tabindex="-1">Detalle del objeto</h3>
+            <div id="inventory-object" aria-live="polite" aria-atomic="true"></div>
+            <div id="inventory-doll-actions" class="inventory-object-actions" hidden>
+              <button id="inventory-to-list" type="button" class="button small" aria-controls="inventory-tree">Ver en la lista</button>
+              <button id="inventory-to-slots" type="button" class="inventory-return" aria-controls="inventory-doll">Volver a las ranuras</button>
+            </div>
+            <div id="inventory-contents" class="inventory-tree" hidden></div>
+            <div id="inventory-cargo"></div>
+            <div id="inventory-list-actions" class="inventory-object-actions">
+              <button id="inventory-remove" type="button" class="button small danger" aria-haspopup="dialog"><span data-icon="minus"></span>Quitar del inventario</button>
+              <p id="inventory-address-note" class="meta" hidden></p>
+            </div>
+          </section>
+        </div>
+        <section id="inventory-orders" class="card inventory-orders" aria-labelledby="inventory-orders-title">
+          <div class="card-bar">
+            <h3 id="inventory-orders-title" tabindex="-1"><span data-icon="log"></span>Órdenes pendientes <span id="inventory-orders-count" class="count">—</span></h3>
+            <span id="inventory-orders-summary" class="meta" role="status"></span>
+          </div>
+          <p id="inventory-orders-error" class="notice error" role="status" hidden></p>
+          <div id="inventory-pending-list"></div>
+          <div id="inventory-order-results" aria-live="polite" aria-relevant="additions text"></div>
+        </section>
+      </section>
+    </div>
+  </div>
 </dialog>
 
 <dialog id="action-dialog" class="modal" aria-labelledby="action-title" aria-describedby="action-description">
@@ -144,7 +403,7 @@
       <div id="action-fields"></div>
       <p id="action-status" class="notice" role="status" hidden></p>
     </div>
-    <div class="dialog-foot"><button id="action-cancel" class="button" type="button" data-close>Cancelar</button><button id="action-submit" class="button danger-primary" type="submit">Confirmar</button></div>
+    <div class="dialog-foot"><button id="action-cancel" class="button" type="button" data-close>Cancelar</button><button id="action-consult" class="button accent" type="button" hidden>Consultar inventario</button><button id="action-submit" class="button danger-primary" type="submit">Confirmar</button></div>
   </form>
 </dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>

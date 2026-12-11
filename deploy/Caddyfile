@@ -1,0 +1,123 @@
+# Reverse proxy del SimpleGroup Panel (SPEC-V3 §1 y §11).
+#
+# Este fichero no lleva datos reales: sustituye «panel.example.duckdns.org» por
+# tu subdominio (DuckDNS u otro proveedor) y «admin@example.com» por un correo
+# que leas. Todo lo demás se puede dejar tal cual.
+#
+# Cómo encaja:
+#   navegador --HTTPS(443)--> Caddy --HTTP(127.0.0.1:8443)--> panel
+#
+# Caddy pide el certificado a Let's Encrypt automáticamente (ACME) en cuanto el
+# nombre del sitio es un dominio público, y redirige el puerto 80 a 443. Para eso
+# los puertos 80 y 443 tienen que llegar a esta máquina. El panel NO escucha en
+# esos puertos: escucha solo en loopback, en el puerto de `[server] port` de
+# panel.toml (8443 en panel.example.toml), y únicamente Caddy habla con él.
+#
+# El puerto del `reverse_proxy` y el de panel.toml son el mismo dato: si cambias
+# uno, cambia el otro (tests/test_deploy_files.py comprueba que coinciden con
+# panel.example.toml).
+
+{
+	# Correo de contacto para los avisos de Let's Encrypt (caducidad del
+	# certificado). No valida nada y puede omitirse.
+	email admin@example.com
+
+	# Log de errores HTTP de Caddy (revisión de Sol R2, P1). El log de acceso
+	# excluye las dos rutas de autenticación (más abajo), pero un error del proxy
+	# (un 502 con el panel reiniciando) se anota en el logger `default` con la URI
+	# entera, query incluida. Este filtro borra la query SOLO de esas dos rutas y
+	# deja el resto de la URI para diagnosticar: ni el `state` de OpenID (también
+	# dentro de `openid.return_to`) ni el token de emergencia quedan escritos por
+	# ese camino. `format filter` y `log_skip` piden Caddy >= 2.8 (la versión
+	# mínima que declara deploy/DEPLOY.md; el `query` de esa versión exige un
+	# parámetro concreto, por eso se usa `regexp` sobre la URI completa).
+	log default {
+		output file C:\Caddy\logs\error.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format filter {
+			wrap console
+			fields {
+				request>uri regexp ^(/auth/steam/return|/auth/emergency)[?].*$ $1
+			}
+		}
+	}
+
+	# Plazos de lectura del servidor (revisión de Sol, hallazgo 14 y R2 P2). El
+	# límite de 64 KB del panel acota los bytes, pero un cliente puede mandar un
+	# cuerpo pequeño gota a gota y retener la petición: `read_body` pone un plazo
+	# TOTAL a la subida. No se usa `read_body_idle`: no existe en Caddy y 2.8.4
+	# rechaza el fichero entero si aparece. `write` no se fija: los sondeos de
+	# RCon/ADM del panel pueden tardar y no queremos cortarlos.
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 30s
+			idle 60s
+		}
+	}
+}
+
+panel.example.duckdns.org {
+	# Redirección 80 -> 443 y certificado de Let's Encrypt: automáticos.
+	# No añadas aquí `tls internal`: eso emite un certificado propio y el
+	# navegador vuelve a mostrar el aviso que este despliegue quiere quitar.
+
+	# Compresión de HTML/CSS/JS del panel.
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8443 {
+		# X-Forwarded-For con la IP del cliente real. Se impone el peer TCP y no
+		# se reenvía lo que mande el cliente, así que no se puede falsificar. El
+		# panel solo cree esta cabecera si el peer está en
+		# `[server] trusted_proxies` (127.0.0.1/32), y lee el último salto no
+		# fiable (sgpanel/netguard.py:59). Caddy añade X-Forwarded-Proto y
+		# conserva Host sin que haya que configurarlos.
+		header_up X-Forwarded-For {http.request.remote.host}
+
+		# El panel tarda en contestar a los sondeos de RCon/ADM; el valor por
+		# defecto (30 s de espera de respuesta) sobra y no se toca.
+	}
+
+	# Cabeceras de seguridad.
+	#
+	# NO se declara Content-Security-Policy: la pone el panel en cada respuesta
+	# (sgpanel/app.py:423, `default-src 'self'`). Caddy la sustituiría y dejaría
+	# la interfaz sin scripts. Por el mismo motivo las cabeceras que el panel ya
+	# emite se marcan con «?»: solo se ponen si la respuesta no las trae (p. ej.
+	# la página de error 502 que genera Caddy cuando el panel está parado), de
+	# modo que nunca se rebaja lo que decide el panel.
+	header {
+		?Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		?X-Content-Type-Options "nosniff"
+		?X-Frame-Options "DENY"
+		?Referrer-Policy "no-referrer"
+
+		# Esta el panel no la manda: se desactivan las capacidades del navegador
+		# que el panel no usa.
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+
+		# Sin la versión de Caddy en cada respuesta.
+		-Server
+	}
+
+	# Log de acceso: 429 y 403 del panel se ven aquí sin tocar el panel.
+	# La carpeta tiene que existir (deploy/DEPLOY.md la crea al instalar Caddy).
+	log {
+		output file C:\Caddy\logs\access.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format console
+	}
+
+	# Revisión de Sol, hallazgo 2 (P1): estas dos rutas llevan una credencial en la
+	# query y no se registran. `GET /auth/steam/return` trae el `state` (también
+	# dentro del valor de `openid.return_to`, así que no basta con borrar esa clave)
+	# y `GET /auth/emergency` el token de un solo uso: si la petición muere antes del
+	# handler (un 429 del middleware de límite) la credencial sigue siendo válida y
+	# quedaría escrita en el log. `log_skip` necesita Caddy >= 2.8.
+	@auth_con_credenciales path /auth/steam/return /auth/emergency
+	log_skip @auth_con_credenciales
+}

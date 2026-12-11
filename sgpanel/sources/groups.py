@@ -42,6 +42,12 @@ class Group:
     deployed_count: int = 0
     garden_plot_count: int = 0
     flag_position: list[float] | None = None
+    # V2c (SPEC-V2 §4, corrección 2026-12-10): segundos Unix UTC en que la
+    # bandera desaparece si nadie la refresca. 0 = sin bandera o desconocido.
+    # `flag_expires_at_set` distingue «el mod no manda el campo» (regla no
+    # disponible) de «manda 0» (sin bandera).
+    flag_expires_at: int = 0
+    flag_expires_at_set: bool = False
     deployed_item_names: list[str] = field(default_factory=list)
     garden_item_names: list[str] = field(default_factory=list)
 
@@ -101,6 +107,17 @@ def _str_list(value: Any) -> list[str]:
     return [str(item) for item in value if isinstance(item, str)]
 
 
+def _flag_expires_at(value: Any) -> int:
+    """`m_FlagExpiresAt`: entero de segundos Unix UTC; cualquier otra cosa = 0."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        stamp = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, stamp)
+
+
 def _build_group(raw: Any) -> Group:
     if not isinstance(raw, dict):
         raise IntegrityError("elemento de m_Groups no es un objeto")
@@ -127,6 +144,8 @@ def _build_group(raw: Any) -> Group:
         deployed_count=int(raw.get("m_DeployedCount", 0) or 0),
         garden_plot_count=int(raw.get("m_GardenPlotCount", 0) or 0),
         flag_position=_flag_position(raw.get("m_FlagPosition")),
+        flag_expires_at=_flag_expires_at(raw.get("m_FlagExpiresAt")),
+        flag_expires_at_set=raw.get("m_FlagExpiresAt") is not None,
         deployed_item_names=_str_list(raw.get("m_DeployedItemNames")),
         garden_item_names=_str_list(raw.get("m_GardenItemNames")),
     )

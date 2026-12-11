@@ -148,3 +148,54 @@ def test_adler_matches_zlib_for_utf8():
 def test_module_constants():
     assert groups.FILE_VERSION == 2
     assert groups.MAX_BYTES == 100_000_000
+
+
+# -- V2c: m_FlagExpiresAt (SPEC-V2 §4, corrección 2026-12-10) ----------------
+
+
+def _envelope_with(group_extra: dict) -> bytes:
+    payload = json.dumps(
+        {
+            "m_Version": 1,
+            "m_Groups": [
+                {
+                    "m_GroupID": "grp_1",
+                    "m_GroupName": "Nexo",
+                    "m_LeaderUID": "76561190000000001",
+                    "m_Members": [],
+                    **group_extra,
+                }
+            ],
+        },
+        separators=(",", ":"),
+    )
+    raw = payload.encode("utf-8")
+    envelope = {
+        "m_Version": 2,
+        "m_ExpectedGroups": 1,
+        "m_Digest": adler32_digest(raw),
+        "m_PayloadBytes": len(raw),
+        "m_PayloadParts": [payload],
+    }
+    return json.dumps(envelope).encode("utf-8")
+
+
+def test_flag_expires_at_is_parsed():
+    parsed = parse_groups_bytes(_envelope_with({"m_FlagExpiresAt": 1796904000}))
+    assert parsed[0].flag_expires_at == 1796904000
+    assert parsed[0].flag_expires_at_set is True
+
+
+def test_flag_expires_at_defaults_to_zero_when_absent():
+    parsed = parse_groups_bytes(_envelope_with({}))
+    assert parsed[0].flag_expires_at == 0
+    assert parsed[0].flag_expires_at_set is False
+
+
+def test_flag_expires_at_accepts_zero_and_ignores_garbage():
+    zero = parse_groups_bytes(_envelope_with({"m_FlagExpiresAt": 0}))
+    assert zero[0].flag_expires_at == 0
+    assert zero[0].flag_expires_at_set is True  # el mod informa: no hay bandera
+    garbage = parse_groups_bytes(_envelope_with({"m_FlagExpiresAt": "mañana"}))
+    assert garbage[0].flag_expires_at == 0
+    assert garbage[0].flag_expires_at_set is True

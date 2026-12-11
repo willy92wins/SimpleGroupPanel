@@ -18,7 +18,7 @@ from typing import Any
 
 from .. import identity
 from ..config import Config
-from ..sources.adm import AdmEvent
+from ..sources.adm import AdmEvent, to_epoch, zone_for
 from ..sources.groups import Group, GroupsState
 
 # Extensiones de imagen admitidas -> Content-Type de `/api/map/image`.
@@ -88,6 +88,11 @@ def build_map(
     """
     stamp = time.time() if now is None else now
     world_size = int(cfg.map.world_size)
+    # La hora de `AdmEvent.at` es hora de pared del `.ADM` (local del servidor):
+    # se convierte con la zona configurada, igual que el resto del panel
+    # (`sources/adm.py:to_epoch`). Antes se hacía `at.timestamp()` (zona de la
+    # máquina) y `age_seconds` salía con el desfase del huso.
+    zone = zone_for(cfg)
     groups = groups_state.groups if groups_state.readable else []
     online = {guid.lower() for guid in online_guids} if online_guids is not None else None
 
@@ -144,7 +149,7 @@ def build_map(
                 "x": x,
                 "z": z,
                 "event": event.kind,
-                "age_seconds": round(max(0.0, stamp - event.at.timestamp()), 1),
+                "age_seconds": round(max(0.0, stamp - to_epoch(event.at, zone)), 1),
                 "online": is_online,
                 "group_id": group.id if group is not None else None,
             }

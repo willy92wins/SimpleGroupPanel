@@ -3,12 +3,72 @@
 const POLL_MS = 15000;
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { data: null, error: "", tab: "players", filter: "", selected: null, bans: null, bansRcon: null, map: null };
+const state = { me: null, data: null, error: "", tab: "", filter: "", selected: null, bans: null, bansRcon: null, map: null };
+const views = [
+  ["self", "Mi personaje", "user", "", "Cuenta"],
+  ["players", "Jugadores", "users", "players.view", "Servidor"],
+  ["groups", "Grupos", "layers", "players.view", "Servidor"],
+  ["map", "Mapa", "map", "map.view", "Servidor"],
+  ["incidents", "Incidencias", "alert", "incidents.view", "Administración"],
+  ["bans", "Bans", "ban", "players.ban", "Administración"],
+  ["access", "Accesos", "key", "users.view", "Administración"],
+  ["sessions", "Sesiones", "clock", "audit.view", "Administración"],
+  ["audit", "Auditoría", "log", "audit.view", "Administración"],
+];
+const has = (perm) => state.me?.perms.includes(perm) === true;
+const isPassword = () => !state.me.steam64 && state.me.session.idle_minutes === 0;
+function allowedView(name) {
+  const view = views.find(([id]) => id === name);
+  if (!state.me || !view) return false;
+  if (name === "self") return !!state.me.steam64;
+  if (["access", "sessions"].includes(name) && isPassword()) return false;
+  return has(view[3]);
+}
+function accountAccess({ name, dayz_name, steam_name, avatar_url, alts, ...account }) {
+  return JSON.stringify(account);
+}
+function renderAccountIdentity(me) {
+  put($("#account-avatar"), steamAvatar(me.avatar_url));
+  $("#account-name").textContent = me.name || (me.steam64 ? "Cuenta de Steam" : isPassword() ? "Administración local" : "Acceso de emergencia");
+}
+function configureAccount(me) {
+  state.me = me;
+  let section = "";
+  const nav = views.filter(([id]) => allowedView(id)).map(([id, label, glyph, , category]) => {
+    const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
+    section = category;
+    const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' : "";
+    return heading + `<button id="nav-${id}" class="tab" data-tab="${id}" role="tab" aria-selected="false" aria-controls="tab-${id}" tabindex="-1">${icon(glyph)}${label}${count}</button>`;
+  }).join("");
+  put($(".tabs"), nav);
+  bindTabs($$(".tab"), (button) => switchTab(button.dataset.tab));
+  $(".account").hidden = false;
+  renderAccountIdentity(me);
+  put($("#account-steam"), steamProfileLink(me.steam64, "account-steam"));
+  $("#account-role").hidden = !me.owner;
+  $("#account-role").textContent = me.steam64 || isPassword() ? "Dueño" : "Emergencia";
+  $("#my-sessions").hidden = false;
+  $(".rail-foot").hidden = !has("players.view");
+  $("#open-incidents").hidden = !has("incidents.view");
+  $("#startup-status").hidden = true;
+  switchTab(allowedView("players") ? "players" : "self", false);
+  for (const key of ["sgp-permission-message", "sgp-applied-edit"]) {
+    const message = sessionStorage.getItem(key);
+    if (message) { sessionStorage.removeItem(key); toast(message, key === "sgp-permission-message"); }
+  }
+}
 const icons = {
+  user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+  key: '<circle cx="8" cy="10" r="4"/><path d="m11 13 7 7 3-3-2-2-2 2"/>',
   users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/>',
+  backpack: '<rect x="5" y="6" width="14" height="15" rx="4"/><path d="M9 6V5a3 3 0 0 1 6 0v1M8 13h8v5H8zM9 10h6"/>',
   layers: '<path d="m3 8 9-5 9 5-9 5zm0 5 9 5 9-5m-18 5 9 5 9-5"/>',
   map: '<path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zm6-2v15m6-12v15"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
+  alert: '<path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 3v.5"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  inbox: '<path d="M3 15 6 5h12l3 10v4H3zm0 0h5l2 3h4l2-3h5"/>',
   log: '<path d="M6 3h9l3 3v15H6zm3 5h4m-4 4h6m-6 4h6"/>',
   pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
   logout: '<path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/>',
@@ -27,6 +87,31 @@ function icon(name) {
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
+function steamAvatar(value) {
+  let photo = "";
+  if (typeof value === "string" && value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:" && /^(?:[a-z0-9-]+\.)+steamstatic\.com$/i.test(url.hostname) && !url.username && !url.password && !url.port) {
+        photo = `<img alt="" referrerpolicy="no-referrer" loading="lazy" src="${esc(url.href)}">`;
+      }
+    } catch { /* Una URL inválida conserva el icono local. */ }
+  }
+  return `<span class="steam-avatar" aria-hidden="true">${icon("user")}${photo}</span>`;
+}
+function accountCell(avatar, name, detail) {
+  return `<div class="account-cell">${steamAvatar(avatar)}<div>${name}<span class="secondary mono">${detail}</span></div></div>`;
+}
+function steamProfileLink(steam, focus) {
+  const text = esc(steam);
+  if (typeof steam !== "string" || !/^\d{17}$/.test(steam)) return text;
+  const focusAttr = focus ? ` data-focus="${esc(focus)}"` : "";
+  return `<a class="steam-profile mono" href="https://steamcommunity.com/profiles/${text}" target="_blank" rel="noopener noreferrer"${focusAttr}>${text}</a>`;
+}
+function linkedIds(value, focus) {
+  return String(value ?? "").split(/(\b\d{17}\b)/).map((part, index) =>
+    steamProfileLink(part, focus && focus + ":" + index)).join("");
+}
 function recoverFocus(node) {
   if (!node) return;
   let target = node.isConnected ? node : null;
@@ -42,39 +127,58 @@ function put(node, html) {
   recoverFocus(focused);
 }
 function notice(node, message) {
-  node.textContent = message;
+  put(node, linkedIds(message, node.id));
   node.hidden = !message;
 }
 function toast(message, bad = false) {
   const node = $("#toast");
   node.classList.toggle("bad", bad);
-  node.textContent = message;
+  put(node, linkedIds(message, node.id));
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { node.textContent = ""; }, 6500);
+  toast.timer = setTimeout(() => put(node, ""), 6500);
 }
 function csrfToken() {
   const match = document.cookie.match(/(?:^|;\s*)sgp_csrf=([^;]+)/);
   return match ? decodeURIComponent(match[1]) : "";
 }
-async function request(path, body) {
+function expiredSession() { location.replace("/login#sesion-caducada"); }
+function permissionMessage(detail) { return "No tienes permiso." + (detail ? " " + detail : ""); }
+let lastDenial = null;
+function reloadAccount(me) {
+  const photoNotice = has("inventory.view") && !me?.perms.includes("inventory.view") && state.selected?.inventory?.withheld;
+  if (photoNotice) sessionStorage.setItem(photoNotice.applied ? "sgp-applied-edit" : "sgp-permission-message", photoNotice.message);
+  else if (lastDenial && performance.now() - lastDenial.at < POLL_MS) sessionStorage.setItem("sgp-permission-message", lastDenial.message);
+  location.reload();
+}
+async function request(path, body, method = body === undefined ? "GET" : "POST") {
   const options = { credentials: "same-origin", headers: { Accept: "application/json" } };
-  if (body !== undefined) {
-    options.method = "POST";
+  if (method !== "GET") {
+    options.method = method;
     options.headers["Content-Type"] = "application/json";
     options.headers["X-CSRF-Token"] = csrfToken();
-    options.body = JSON.stringify(body);
+    if (body !== undefined) options.body = JSON.stringify(body);
   }
   let response;
   try { response = await fetch(path, options); }
   catch { throw new Error("No se pudo contactar con el panel."); }
   if (response.status === 401) {
-    location.assign("/login");
-    throw new Error("La sesión ha caducado.");
+    expiredSession();
+    throw Object.assign(new Error("La sesión ha caducado."), { status: 401 });
   }
   const payload = await response.json().catch(() => null);
-  if (!response.ok || !payload || payload.ok === false || (body !== undefined && payload.ok !== true)) {
-    const error = new Error(payload?.error || payload?.detail || `Respuesta inesperada del panel (HTTP ${response.status}).`);
+  if (!response.ok || !payload || payload.ok === false || (method !== "GET" && payload.ok !== true)) {
+    let detail = payload?.error || payload?.detail;
+    if (response.status === 429 && detail === "demasiadas subidas en curso") detail = "Ya hay cuatro subidas en curso desde tu IP (429).";
+    if (response.status === 429 && detail === "demasiadas peticiones") detail = "El panel ha recibido demasiadas peticiones (429).";
+    if (response.status === 408) detail = "El panel agotó el tiempo de espera al recibir la petición (408).";
+    const error = new Error(response.status === 403 ? permissionMessage(detail) : detail || `Respuesta inesperada del panel (HTTP ${response.status}).`);
+    if (response.status === 403) {
+      lastDenial = { message: error.message, at: performance.now() };
+      toast(error.message, true);
+    }
     error.status = response.status;
+    error.result = payload?.result;
+    error.receipt = payload;
     throw error;
   }
   return payload;
@@ -83,13 +187,15 @@ async function request(path, body) {
 const number = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
 const eventNames = { connected: "Conexión", disconnected: "Desconexión", connecting: "Conectando", action: "Acción", other: "Otro evento" };
 const roleNames = { leader: "Líder", member: "Miembro" };
+const groupStatusNames = { ok: "Legible", backup: "Copia de respaldo", missing: "Ausente", unreadable: "Ilegible" };
 function dateTime(iso) {
   if (!iso) return "—";
   return iso.replace(/^(\d{4})-(\d\d)-(\d\d)T/, "$3/$2/$1 ");
 }
-function timeTag(iso) {
+function timeTag(iso, compactUTC = false) {
   if (!iso) return "—";
-  const parts = dateTime(iso).split(" ").map((part) => '<span class="nowrap">' + esc(part) + "</span>");
+  const formatted = compactUTC ? dateTime(iso).replace(/(?:Z|\+00:00)$/, "") : dateTime(iso);
+  const parts = formatted.split(" ").map((part) => '<span class="nowrap">' + esc(part) + "</span>");
   return '<time datetime="' + esc(iso) + '">' + parts.join(" ") + "</time>";
 }
 function duration(minutes) {
@@ -111,8 +217,8 @@ function connection(online) { return online == null ? badge("Sin confirmar", "wa
 function onlineOf(player) { return state.data?.health.rcon.ok && player.steam64 ? player.online : null; }
 function empty(columns, message, error = false) { return `<tr><td class="empty${error ? " error-text" : ""}" colspan="${columns}">${esc(message)}</td></tr>`; }
 function facts(items) {
-  return '<dl class="facts">' + items.map(([label, value, mono]) =>
-    `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${esc(value ?? "—")}</dd></div>`).join("") + "</dl>";
+  return '<dl class="facts">' + items.map(([label, value, mono, render = esc]) =>
+    `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${render(value ?? "—")}</dd></div>`).join("") + "</dl>";
 }
 function setCount(id, count) { $(id).textContent = count == null ? "—" : number.format(count); }
 function showDialog(dialog, opener) {
@@ -136,12 +242,11 @@ function renderHealth() {
   }
   const channel = state.data.admin_channel;
   const groups = health.groups, rcon = health.rcon, db = health.players_db, adm = health.adm;
-  const groupStatus = { ok: "Legible", backup: "Copia de respaldo", missing: "Ausente", unreadable: "Ilegible" };
   const resetModes = { pending: "Pendiente de verificar", queued: "En cola", delete: "Borrado con copia", alive0: "Alive = 0 con copia" };
   const rows = [
     ["RCon", online ? (rcon.ok ? rcon.players + " en línea" : "Conectado") : "Sin conexión", online ? "good" : "bad", online ? "" : rcon.error],
-    ["Grupos", groupStatus[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
-    ["Vehículos", groupStatus[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
+    ["Grupos", groupStatusNames[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
+    ["Vehículos", groupStatusNames[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
     ["Registro ADM", adm.status === "ok" ? "Último evento hace " + age(adm.age_seconds) : "Sin registro legible", adm.status === "ok" ? "good" : "warn", adm.error || adm.file],
     ["Identidades BE", online ? health.identities.text : "Cruce pendiente de RCon", !online || health.identities.ok === false ? "warn" : health.identities.ok ? "good" : "", ""],
     ["Base de jugadores", db.ok ? db.rows + " registros" : "Ilegible", db.ok ? "good" : "bad", db.error],
@@ -169,13 +274,15 @@ function renderPlayers() {
   const rows = players?.map((p) => {
     const key = esc(playerKey(p)), event = p.last_event;
     return `<tr data-player="${key}">
-      <td class="identity"><button class="row-link" data-focus="player:${key}">${esc(p.name || "Sin nombre")}</button><span class="secondary mono">${esc(p.steam64 || "Steam64 desconocido")}</span></td>
+      <td class="identity">${playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p))}<span class="secondary mono">${steamProfileLink(p.steam64 || "Steam64 no disponible", "player-steam:" + playerKey(p))}</span></td>
       <td>${connection(onlineOf(p))}</td><td>${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
       <td>${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
       <td>${esc(event ? eventNames[event.kind] || event.kind : "—")}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
       <td class="mono">${esc(position(event?.position))}</td></tr>`;
   }).join("");
-  put($("#players-body"), rows || empty(6, state.error ? "No se pudo cargar el directorio." : !data ? "Cargando jugadores…" : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !!state.error));
+  const direct = !rows && validSteam(needle) && canOpenCard(needle) ?
+    '<tr><td class="empty" colspan="6">' + playerLink(needle, "Abrir ficha", "search:" + needle) + " · " + steamProfileLink(needle, "search-steam:" + needle) + "</td></tr>" : "";
+  put($("#players-body"), rows || direct || empty(6, state.error ? "No se pudo cargar el directorio." : !data ? "Cargando jugadores…" : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !!state.error));
 }
 const configLabels = {
   m_MaxGroupSize: "Miembros por grupo", m_BuildRadiusMeters: "Radio de construcción (m)",
@@ -187,7 +294,7 @@ function renderGroups() {
   const groups = state.data?.groups;
   setCount("#groups-count", groups?.length);
   const rows = groups?.map((g) => `<tr data-group="${esc(g.id)}">
-    <td><button class="row-link" data-focus="group:${esc(g.id)}">${esc(g.name || g.id)}</button><span class="secondary">${esc(g.leader_name || g.leader_uid || "Sin líder")}</span></td>
+    <td><button class="row-link" data-focus="group:${esc(g.id)}">${esc(g.name || g.id)}</button><span class="secondary">${g.leader_uid ? playerLink(g.leader_uid, g.leader_name, "leader:" + g.id) : esc(g.leader_name || "Sin líder")}</span></td>
     <td class="num">${esc(g.member_count)}</td><td class="num">${state.data.health.rcon.ok ? esc(g.members_online) : "—"}</td>
     <td class="num">${esc(g.tier)}</td><td class="num">${esc(g.deployed_count)} / ${esc(g.deploy_limit ?? "—")}</td>
     <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(position(g.flag_position))}</td></tr>`).join("");
@@ -199,13 +306,167 @@ function renderGroups() {
     `<div><dt>${label}</dt><dd>${esc(Array.isArray(cfg[key]) ? cfg[key].join(" / ") : cfg[key])}</dd></div>`).join("") : "");
   $("#config-note").textContent = cfg?.available ? "Los cambios en config.json se aplican al reiniciar el servidor." : cfg?.error || (state.error ? "Configuración sin actualizar." : "Cargando configuración…");
 }
-const auditActions = { kick: "Expulsión", ban: "Ban", unban: "Retirada de ban", reset: "Reset de personaje", login: "Acceso", logout: "Salida", dissolve_group: "Disolver grupo", remove_member: "Sacar miembro" };
+const incidentRules = {
+  mod_read_only: "Mod en solo lectura", save_failed: "Fallo de guardado",
+  build_blocked_daily: "Colocaciones bloqueadas", drop_blocked_daily: "Objetos soltados bloqueados",
+  flag_expiring: "Bandera próxima a caducar",
+  panel_while_playing: "Conectado al panel y jugando", panel_while_playing_recent: "Entró al juego tras salir del panel",
+};
+const incidentStates = { open: "Abierta", seen: "Vista", closed: "Cerrada" };
+const inbox = { rows: [], detail: null, marking: new Set(), actionError: "" };
+function incidentDate(iso) { return dateTime(iso).replace(/(?:Z|\+00:00)$/, " UTC"); }
+function incidentTime(item, first, cell = false) {
+  const event = first ? item.first_event_iso : item.last_event_iso;
+  const stamp = event || (first ? item.opened_iso : item.updated_iso);
+  const fallback = first ? "Hora de apertura" : "Hora de actualización";
+  if (cell) return timeTag(stamp, true) + (!event ? '<span class="secondary">' + fallback + "</span>" : "");
+  return incidentDate(stamp) + (!event ? " · " + fallback + " (registro antiguo)" : "");
+}
+function incidentSeverity(severity) {
+  return severity === "critical" ? badge("Crítica", "bad") : severity === "warning" ? badge("Aviso", "warn") : badge(severity);
+}
+function renderIncidentCounts() {
+  if (!has("incidents.view")) return;
+  const counts = state.data?.incidents || inbox.counts;
+  const total = counts ? counts.open_critical + counts.open_warning : null;
+  const open = total == null ? "Incidencias" : number.format(total) + (total === 1 ? " abierta" : " abiertas");
+  const critical = counts?.open_critical || 0;
+  const breakdown = critical ? number.format(critical) + (critical === 1 ? " crítica" : " críticas") : "";
+  const label = counts ? `Incidencias, ${open}${breakdown ? ", " + breakdown : ""}` : "Incidencias, recuento no disponible";
+  setCount("#nav-incidents-count", total);
+  $("#nav-incidents-count").hidden = total == null;
+  $("#nav-incidents-count").classList.toggle("critical-count", critical > 0);
+  $("#nav-incidents").setAttribute("aria-label", label);
+  $("#nav-incidents").title = label;
+  $("#open-incidents").setAttribute("aria-label", label);
+  $("#header-incidents-count").textContent = open;
+  $("#header-critical").hidden = !critical;
+  $("#header-critical").textContent = breakdown;
+}
+function incidentEntity(item) {
+  const entity = item.entity;
+  if (entity.kind === "player") {
+    const player = state.data?.players.find((p) => p.steam64 === entity.steam64 || p.uid === entity.steam64);
+    const steam = player?.steam64 || entity.steam64;
+    return { type: "Jugador", name: player?.name, id: steam, key: canOpenCard(steam) ? steam : null };
+  }
+  if (entity.kind === "group") {
+    const group = state.data?.groups.find((g) => g.id === entity.id);
+    return { type: "Grupo", name: group?.name || item.evidence?.group_name || entity.id, id: entity.id, key: group?.id };
+  }
+  return { type: "Mod", name: "SimpleGroup" };
+}
+function incidentFilter() { return $("#incident-states input:checked").value; }
+function incidentsPath(filter, severity, limit = 200) {
+  const params = new URLSearchParams({ state: filter, limit });
+  if (severity) params.set("severity", severity);
+  return "/api/incidents?" + params;
+}
+function renderIncidentRows(incidents) {
+  inbox.rows = incidents;
+  const filter = incidentFilter();
+  const rows = inbox.rows.map((item) => {
+    const entity = incidentEntity(item);
+    const count = item.rule === "save_failed" ? item.evidence?.count :
+      ["build_blocked_daily", "drop_blocked_daily"].includes(item.rule) ? item.evidence?.total : null;
+    const groupLink = item.entity.kind === "group" && entity.key;
+    const entityName = groupLink ? `<button type="button" class="row-link" data-incident-group="${esc(entity.key)}" data-focus="incident-group:${esc(item.id)}" aria-haspopup="dialog">${esc(entity.name)}</button>` :
+      playerLink(item.entity.kind === "player" ? entity.id : null, entity.name, "incident-player:" + item.id);
+    return `<tr data-incident="${esc(item.id)}"><td>${incidentSeverity(item.severity)}</td>
+      <td><button class="row-link" aria-haspopup="dialog" data-focus="incident:${esc(item.id)}">${esc(incidentRules[item.rule] || item.rule)}</button>${item.rule === "panel_while_playing" ? "" : '<span class="secondary">' + linkedIds(item.title, "incident-title:" + item.id) + "</span>"}</td>
+      <td>${entityName}<span class="secondary">${esc(entity.type)}</span></td>
+      <td class="mono">${incidentTime(item, true, true)}</td><td class="mono">${incidentTime(item, false, true)}</td>
+      <td class="num">${count == null ? "—" : number.format(count)}</td><td>${badge(incidentStates[item.state] || item.state)}</td></tr>`;
+  }).join("");
+  const stateLabel = { open: "abiertas", seen: "vistas", closed: "cerradas" }[filter];
+  const emptyLabel = "Sin incidencias " + stateLabel + ($("#incident-severity").value ? " de esta severidad" : "");
+  put($("#incidents-body"), rows || `<tr><td class="empty incident-empty" colspan="7">${icon("inbox")}<strong>${emptyLabel}</strong></td></tr>`);
+  const count = incidents.length;
+  const summary = count === 200 ? "Últimas 200 incidencias" : `${number.format(count)} ${count === 1 ? "incidencia" : "incidencias"}`;
+  put($("#incidents-list-note"), summary + (filter === "open" ? " · Incluye las marcadas como vistas" : "") + " · Horas en UTC");
+}
+function renderIncidentSources(data) {
+  const { rules, ingest } = data;
+  const evaluated = rules.filter((r) => r.available && !r.reason).length;
+  const status = { ok: "Lectura correcta", missing: "Sin carpeta de eventos", error: "Error de lectura" }[ingest.status] || "Sin confirmar";
+  $("#incidents-evaluated").textContent = data.evaluated_iso ? "Última evaluación · " + incidentDate(data.evaluated_iso) : "Pendiente de evaluación";
+  $("#incident-sources-status").textContent = `${evaluated} de ${rules.length} reglas evaluadas · ${status}`;
+  const ruleList = rules.map((r) => {
+    const label = !r.available ? "No disponible" : r.reason ? "Activa · sin evaluar" : "Activa";
+    return `<li><div><span>${esc(incidentRules[r.rule] || r.rule)}</span>${badge(label, r.available && !r.reason ? "good" : "warn")}</div>${r.reason ? '<p class="secondary">' + esc(r.reason) + "</p>" : ""}</li>`;
+  }).join("");
+  const problem = ingest.status === "missing" ? "Activa m_EventsEnabled en el mod para registrar eventos." : ingest.error;
+  put($("#incident-sources-body"), `<section><h3>Reglas de detección</h3><ul>${ruleList}</ul></section>
+    <section><h3>Ingesta de eventos</h3>${badge(status, ingest.status === "ok" ? "good" : ingest.status === "error" ? "bad" : "warn")}
+      ${problem ? '<p class="secondary">' + esc(problem) + "</p>" : ""}
+      ${facts([["Último evento", ingest.last_event ? incidentDate(ingest.last_event) : "Sin eventos registrados"], ["Líneas saltadas", number.format(ingest.skipped)]])}</section>`);
+}
+function incidentEvidence(item) {
+  const e = item.evidence;
+  let fields = [];
+  switch (item.rule) {
+    case "panel_while_playing": {
+      const health = { ok: "Disponible", missing: "Ausente", stale: "Sin actualizar", unavailable: unavailable, error: "Error" };
+      return facts([["Inicio del solape", cardDate(e.overlap?.first_iso)], ["Última coincidencia", cardDate(e.overlap?.last_iso)],
+        ["Duración", e.overlap?.seconds == null ? unavailable : age(e.overlap.seconds)], ["IP", e.ips?.join(", ") || unavailable, true],
+        ["Fuentes", e.sources?.join(", ").toUpperCase() || unavailable], ["RCon", health[e.health?.rcon] || e.health?.rcon || unavailable],
+        ["Registro ADM", health[e.health?.adm] || e.health?.adm || unavailable]]) +
+        adminHistory("Sesiones implicadas", e.sessions, (s) => esc(s.session_id) + " · " + esc(s.ip || unavailable) + '<span class="secondary">Inicio · ' + esc(cardDate(s.created_at)) + "</span>") +
+        adminHistory("Actividad durante el solape", e.actions, (a) => esc(auditActions[a.action] || a.action) + " · " + esc(cardDate(a.at_iso)) + '<span class="secondary">' + linkedIds(a.target || "—", "overlap:" + item.id) + "</span>") +
+        (e.actions_truncated ? '<p class="meta">Se muestran ' + esc(e.actions?.length) + " de " + esc(e.actions_total) + " acciones.</p>" : "");
+    }
+    case "panel_while_playing_recent":
+      fields = [["Salida del panel", cardDate(e.logout_iso)], ["Entrada al juego", cardDate(e.joined_iso)], ["Sesión", e.session_id, true]];
+      break;
+    case "mod_read_only": {
+      const health = e.health || {};
+      fields = [["Archivo de grupos", groupStatusNames[health.status] || health.status], ["Origen", health.source],
+        ["Marca de corrupción", health.corrupt_marker == null ? null : health.corrupt_marker ? "Presente" : "Ausente"],
+        ["Error de lectura", health.error], ["Arranque en solo lectura", e.event && incidentDate(e.event.at_iso || e.event.t)]];
+      break;
+    }
+    case "save_failed":
+      fields = [["Fallos registrados", e.count], ["Primer fallo", incidentDate(e.first_iso)], ["Último fallo", incidentDate(e.last_iso)],
+        ["Último mensaje del mod", e.last_detail || e.detail, false, linkedIds]];
+      break;
+    case "build_blocked_daily":
+    case "drop_blocked_daily":
+      fields = [["Día (UTC)", e.date], [item.rule === "build_blocked_daily" ? "Intentos de construir o desplegar bloqueados" : incidentRules.drop_blocked_daily, e.total],
+        ["Umbral diario", e.threshold], ["Último bloqueo", incidentDate(e.last_iso)]];
+      break;
+    case "flag_expiring":
+      fields = [["Caducidad", incidentDate(e.expires_iso)], ["Tiempo restante al evaluar", e.hours_left == null ? null : number.format(e.hours_left) + " h"],
+        ["Miembros del grupo", e.members], ["Miembros en línea", e.members_online], ["Comprobación", incidentDate(e.checked_iso)]];
+      break;
+  }
+  const known = fields.filter(([, value]) => value != null && value !== "" && value !== "—");
+  return known.length ? facts(known) : '<p class="secondary">Sin evidencia detallada para esta regla.</p>';
+}
+const auditActions = { kick: "Expulsión", ban: "Ban", unban: "Retirada de ban", reset: "Reset de personaje", login: "Acceso", logout: "Salida", dissolve_group: "Disolver grupo", remove_member: "Sacar miembro", order_reconciled: "Orden conciliada", inventory_snapshot: "Foto de inventario", inventory_add: "Añadir objeto", inventory_remove: "Quitar objeto", inventory_cancel: "Cancelar orden" };
 const auditResults = { ok: ["Correcto", "good"], error: ["Error", "bad"], fail: ["Fallido", "bad"], locked: ["Bloqueado", "bad"], csrf: ["CSRF inválido", "bad"], pending: ["Pendiente", "warn"], queued: ["En cola", "warn"], cancelled: ["Cancelada", "warn"], unknown: ["Sin confirmar", "warn"] };
+Object.assign(auditActions, {
+  login_ok: "Acceso correcto", login_failed: "Acceso fallido", login_denied: "Acceso denegado",
+  session_start: "Inicio de sesión", session_end: "Fin de sesión", grant: "Conceder permiso", revoke: "Retirar permiso",
+  disable: "Deshabilitar cuenta", enable: "Rehabilitar cuenta", card_view: "Consulta de ficha", map_view: "Consulta de mapa",
+  emergency_link_created: "Enlace de emergencia", incident_seen: "Incidencia vista", incident_close: "Cierre de incidencia",
+});
+const endReasons = { logout: "Salió del panel", idle_timeout: "Inactividad", absolute_timeout: "Tope de duración", revoked: "Revocada", disabled: "Cuenta deshabilitada" };
+const steamLoginFailures = {
+  timeout: "Steam no respondió a tiempo.",
+  ns: "La respuesta de Steam no corresponde a OpenID 2.0.",
+  redirect: "Steam devolvió una redirección durante la verificación.",
+  busy: "Todas las verificaciones de Steam estaban ocupadas.",
+};
 function renderAudit(entries) {
   put($("#audit-body"), entries.map((e) => {
     const result = auditResults[e.result] || [e.result, ""];
-    return `<tr><td class="mono">${timeTag(e.at_iso)}</td><td>${esc(auditActions[e.action] || e.action)}</td>
-      <td class="mono">${esc(e.actor)}</td><td class="mono">${esc(e.target || "—")}</td><td>${badge(...result)}</td><td>${esc(e.detail || "—")}</td></tr>`;
+    const actor = e.steam64 ? steamProfileLink(e.steam64, "actor:" + e.id) : linkedIds(e.actor || "—", "actor:" + e.id);
+    const provenance = [e.ip, e.session_id].filter(Boolean).join(" · ");
+    let detail = e.detail;
+    if (e.action === "session_end") detail = endReasons[detail] || detail;
+    if (e.action === "login_failed" && Object.hasOwn(steamLoginFailures, detail)) detail = detail + " · " + steamLoginFailures[detail];
+    return `<tr><td class="mono">${timeTag(e.at_iso, true)}</td><td>${esc(auditActions[e.action] || e.action)}</td>
+      <td class="mono">${actor}<span class="secondary">${esc(provenance)}</span></td><td class="mono">${linkedIds(e.target || "—", "target:" + e.id)}</td><td>${badge(...result)}</td><td>${linkedIds(detail || "—", "audit-detail:" + e.id)}</td></tr>`;
   }).join("") || empty(6, "Sin entradas de auditoría."));
 }
 function renderBans(data, error) {
@@ -216,14 +477,16 @@ function renderBans(data, error) {
   setCount("#guid-count", data?.guid_bans.length);
   setCount("#ip-count", data?.ip_bans.length);
   const remaining = (ban) => `<td class="nowrap">${ban.minutes_left === null ? badge("permanente", "warn") : esc(duration(ban.minutes_left))}</td>`;
-  const guidRows = data?.guid_bans.map((b) => `<tr><td>${esc(b.name || "Sin identificar")}<span class="secondary mono">${esc(b.steam64 || "—")}</span></td>
-    <td class="mono">${esc(b.guid)}</td>${remaining(b)}<td>${esc(b.reason || "—")}</td>
+  const guidRows = data?.guid_bans.map((b) => `<tr><td>${playerLink(b.steam64, b.name || (b.steam64 ? "Sin nombre" : "Sin identificar"), "ban:" + b.guid)}<span class="secondary mono">${steamProfileLink(b.steam64 || "—", "ban-steam:" + b.guid)}</span></td>
+    <td class="mono">${esc(b.guid)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.guid)}</td>
     <td><button class="button small danger nowrap" data-unban="${esc(b.guid)}" data-focus="unban:${esc(b.guid)}">Quitar ban</button></td></tr>`).join("");
-  const ipRows = data?.ip_bans.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${esc(b.reason || "—")}</td></tr>`).join("");
+  const ipRows = data?.ip_bans.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.ip)}</td></tr>`).join("");
   put($("#guid-body"), guidRows || empty(5, error ? "Lista por GUID no disponible." : "Sin bans por GUID.", !!error));
   put($("#ip-body"), ipRows || empty(3, error ? "Lista por IP no disponible." : "Sin bans por IP.", !!error));
 }
 function actionButton(action, label, key, blocked = "") {
+  const perm = { ban: "players.ban", kick: "players.kick", reset: "players.reset", remove: "groups.manage", dissolve: "groups.manage" }[action];
+  if (!has(perm)) return "";
   return `<button type="button" class="button small danger" data-action="${action}" data-id="${esc(key)}" data-focus="${esc(action + ":" + key)}"${blocked ? ' disabled title="' + esc(blocked) + '"' : ""}>${esc(label)}</button>`;
 }
 function rconGate(steam) {
@@ -236,101 +499,1054 @@ function groupDetail(g) {
   const gate = state.data.admin_channel.alive ? "" : channelOff;
   const members = g.members.map((m) => {
     const leader = m.steam64 === g.leader_uid;
-    return `<li><span class="member-name">${esc(m.name || "Sin nombre")}</span> ${connection(onlineOf(m))}
-      <span class="secondary mono">${esc(m.steam64 || "Steam64 desconocido")}</span>
+    return `<li><span class="member-name">${playerLink(m.steam64, m.name || "Sin nombre", "member:" + m.steam64)}</span> ${connection(onlineOf(m))}
+      <span class="secondary mono">${steamProfileLink(m.steam64 || "Steam64 desconocido", "member-steam:" + m.steam64)}</span>
       <span class="secondary">${leader ? "Líder" : "Miembro"} · Alta: ${esc(whenJoined(m.join_uptime_ms))}</span>
       <div class="actions">${actionButton("ban", "Banear", m.steam64, rconGate(m.steam64))}
       ${actionButton("remove", "Sacar del grupo", m.steam64, gate || (!m.steam64 && "Steam64 desconocido"))}</div></li>`;
   }).join("");
   return `<h2 id="detail-title">${esc(g.name)}</h2><p class="secondary mono">${esc(g.id)}</p>` +
-    facts([["Líder", g.leader_name || g.leader_uid], ["Miembros", g.member_count], ["En línea", state.data.health.rcon.ok ? g.members_online : "Sin confirmar"],
+    facts([["Líder", g.leader_name || "", false, (name) => g.leader_uid ? playerLink(g.leader_uid, name, "group-leader:" + g.id) : esc(name || "Sin líder")],
+      ["Miembros", g.member_count], ["En línea", state.data.health.rcon.ok ? g.members_online : "Sin confirmar"],
       ["Nivel", g.tier], ["Desplegables", g.deployed_count + " / " + (g.deploy_limit ?? "—")], ["Parcelas", g.garden_plot_count],
       ["Vehículos protegidos", g.vehicles], ["Bandera (X, altura, Z)", position(g.flag_position), true]]) +
     `<h3>Miembros del grupo</h3><ul class="member-list">${members || '<li class="muted">Sin miembros.</li>'}</ul>
-      <h3>Administración del grupo</h3><div class="actions">${actionButton("dissolve", "Disolver grupo", g.id, gate)}</div>
-      ${gate ? '<p class="secondary">' + esc(gate) + "</p>" : ""}`;
+      ${has("groups.manage") ? '<h3>Administración del grupo</h3><div class="actions">' + actionButton("dissolve", "Disolver grupo", g.id, gate) + "</div>" : ""}
+      ${has("groups.manage") && gate ? '<p class="secondary">' + esc(gate) + "</p>" : ""}`;
 }
-function playerDetail(p, mapped) {
-  const full = !!p;
-  const player = p || mapped;
-  const name = p?.name || mapped?.name || "Sin nombre";
-  const steam = player.steam64;
-  const online = full ? onlineOf(p) : mapped.online;
-  const rcon = rconGate(steam);
-  const resetMode = state.data?.health.reset_mode;
-  const needsOffline = online === true ? "El jugador debe estar desconectado" : "";
-  const evt = p?.last_event;
-  const resetGate = rcon || (resetMode === "pending" && "Pendiente de verificación") || needsOffline ||
-    (!p?.in_players_db && "Se requiere un personaje en players.db") ||
-    (evt?.kind !== "disconnected" && "Se requiere una última desconexión confirmada en el ADM");
-  const eventKind = evt?.kind || mapped?.event;
-  const fields = [
-    ["Steam64", steam || "Desconocido", true], ["UID de DayZ", player.uid || "Desconocido", true],
-    ["Personaje", p?.alive == null ? "Sin datos en players.db" : p.alive ? "Vivo" : "Muerto o nuevo sin guardar"],
-    ["Grupo", p?.group_name || mapped?.group_id || "—"], ["Rol", roleNames[p?.role]], ["Alta en el grupo", whenJoined(p?.join_uptime_ms)],
-    ["Último evento ADM", eventKind ? (eventNames[eventKind] || eventKind) + (evt?.at ? " · " + dateTime(evt.at) : "") : "—"],
-    ["Posición ADM (X, Z, altura)", position(evt?.position), true],
-  ];
-  if (evt?.text && !["connected", "disconnected", "connecting"].includes(evt.kind)) fields.push(["Detalle del evento", evt.text]);
-  if (mapped) fields.push(["Última posición del mapa", `X ${Math.round(mapped.x)} · Z ${Math.round(mapped.z)} · hace ${age(mapped.age_seconds)}`, true]);
-  const kickGate = rcon || (!online && "Se requiere un jugador en línea");
-  return `<h2 id="detail-title">${esc(name)}</h2>${connection(online)}${facts(fields)}
-    <h3>Acciones del jugador</h3><div class="actions">${actionButton("ban", "Banear", steam, rcon)}
-    ${actionButton("kick", "Echar del servidor", steam, kickGate)}
-    ${actionButton("reset", "Resetear personaje", steam, resetGate)}</div>
-    ${rcon || resetGate ? '<p class="secondary">' + esc(rcon || "Reset de personaje · " + resetGate) + ".</p>" : ""}`;
+const unavailable = "No disponible";
+const validSteam = (steam) => /^7656119\d{10}$/.test(steam || "");
+const canOpenCard = (steam) => validSteam(steam) && (steam === state.me?.steam64 || has("players.view"));
+function playerLink(steam, label, focus) {
+  const name = esc(label || "Sin nombre");
+  const card = canOpenCard(steam) ? `<button type="button" class="row-link" data-card="${esc(steam)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${name}</button>` : name;
+  return !label && steam ? card + " · " + steamProfileLink(steam, focus + ":steam") : card;
+}
+function cardDate(value) {
+  return value == null ? unavailable : incidentDate(typeof value === "number" ? new Date(value * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : value);
+}
+function cardBlock(title, glyph, body, wide = false) {
+  return `<section class="card character-block${wide ? " wide" : ""}"><h3>${icon(glyph)}${esc(title)}</h3>${body}</section>`;
+}
+const missingBlock = '<p class="muted">No disponible</p>';
+function savedEquipment(photo) {
+  if (!photo) return missingBlock;
+  function itemRow(item, slot) {
+    const children = (item.attachments || []).map((a) => itemRow(a, inventorySlot(a)))
+      .concat((item.cargo?.items || []).map((cell) => itemRow(cell.item, "Carga")));
+    const health = inventoryHealth(item), quantity = inventoryQuantity(item);
+    const metrics = [health && "Salud " + health, quantity && "Cantidad " + quantity].filter(Boolean);
+    const title = `<span class="gear-slot">${esc(slot)}</span> <b>${esc(item.type)}</b>${metrics.length ? ' <small>' + esc(metrics.join(" · ")) + "</small>" : ""}`;
+    return children.length ? `<li><details><summary>${title}</summary><ul>${children.join("")}</ul></details></li>` : "<li>" + title + "</li>";
+  }
+  const doc = photo.items;
+  const items = (doc?.hands ? [itemRow(doc.hands, "Manos")] : []).concat((doc?.attachments || []).map((item) => itemRow(item, inventorySlot(item))));
+  const stamp = cardDate(photo.taken_at);
+  const source = { live: "Capturada en vivo", disconnect: "Al desconectar" }[photo.source] || unavailable;
+  const note = photo.stale ? badge("Última foto, del " + stamp, "warn") : esc(stamp);
+  return `<p class="equipment-stamp">${note}<span class="meta">${esc(source)} · ${esc(photo.count ?? unavailable)} objetos</span></p>` +
+    (photo.truncated ? '<p class="notice warn">El mod ha recortado esta foto.</p>' : "") +
+    (items.length ? '<ul class="gear-list">' + items.join("") + "</ul>" : '<p class="muted">Sin objetos en la foto.</p>');
+}
+function disconnectPoint(card) {
+  const last = card.last_disconnect;
+  if ((!card.self && !has("map.view")) || !Array.isArray(last?.pos) || !last.pos.every(Number.isFinite) || last.pos.length !== 3) return null;
+  // El ADM escribe X, Z, altura. La foto del mod usa el vector de mundo X, altura, Z.
+  return { x: last.pos[0], z: last.pos[last.source === "adm" ? 1 : 2] };
+}
+function disconnectBlock(card) {
+  const last = card.last_disconnect;
+  if (!last) return missingBlock;
+  const point = disconnectPoint(card);
+  const source = { adm: "Registro ADM", snapshot: "Foto guardada" }[last.source] || unavailable;
+  const map = point ? '<figure class="local-map"><canvas id="card-map" width="640" height="240" aria-hidden="true"></canvas><figcaption id="card-map-caption" class="meta">Rejilla · 500 m por cuadro</figcaption></figure>' : "";
+  return `<p class="disconnect-date">${esc(cardDate(last.at))}<span class="secondary">${esc(source)}</span></p>${map}` +
+    '<p class="secondary">Posición · <span class="mono">' + (point ? esc("X " + number.format(point.x) + " · Z " + number.format(point.z)) : unavailable) + "</span></p>";
+}
+let cardTerrain = null;
+async function drawCardMap(card) {
+  const canvas = $("#card-map"), point = disconnectPoint(card);
+  if (!canvas || !point) return;
+  const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
+  const scale = w / 4000, left = Math.floor(point.x / 500) * 500 - 1750, north = Math.ceil(point.z / 500) * 500 + 500;
+  function draw(terrain) {
+    ctx.fillStyle = "#1a1a1a";
+    ctx.fillRect(0, 0, w, h);
+    if (terrain?.bitmap) ctx.drawImage(terrain.bitmap, -left * scale, (north - terrain.size) * scale, terrain.size * scale, terrain.size * scale);
+    ctx.strokeStyle = terrain?.bitmap ? "rgba(240,236,228,.48)" : "#505050";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = Math.ceil(left / 500) * 500; (x - left) * scale <= w; x += 500) {
+      ctx.moveTo((x - left) * scale, 0); ctx.lineTo((x - left) * scale, h);
+    }
+    for (let z = Math.floor(north / 500) * 500; (north - z) * scale <= h; z -= 500) {
+      ctx.moveTo(0, (north - z) * scale); ctx.lineTo(w, (north - z) * scale);
+    }
+    ctx.stroke();
+    ctx.fillStyle = "#111111"; ctx.fillRect(9, 8, 39, 29);
+    ctx.fillStyle = "#f0ece4"; ctx.font = "18px sans-serif"; ctx.fillText("↑ N", 14, 29);
+    const px = (point.x - left) * scale, py = (north - point.z) * scale;
+    ctx.beginPath(); ctx.arc(px, py, 12, 0, Math.PI * 2);
+    ctx.fillStyle = "#ed9183"; ctx.fill(); ctx.strokeStyle = "#111111"; ctx.lineWidth = 4; ctx.stroke();
+  }
+  draw(null);
+  if (!has("map.view")) return;
+  if (!cardTerrain) {
+    cardTerrain = (async () => {
+      const meta = state.map || await request("/api/map");
+      if (!meta.has_image) return null;
+      const image = await readBitmap("/api/map/image");
+      return { size: meta.world_size, bitmap: image.bitmap };
+    })().catch(() => { cardTerrain = null; return null; });
+  }
+  const terrain = await cardTerrain;
+  if (canvas.isConnected && state.selected?.card === card) {
+    draw(terrain);
+    $("#card-map-caption").textContent = terrain?.bitmap ? "Imagen del terreno · 500 m por cuadro" : "Rejilla · 500 m por cuadro";
+  }
+}
+function adminHistory(title, rows, renderRow) {
+  if (rows == null) return "";
+  return '<details class="history-list"><summary>' + esc(title) + ' <span class="count">' + rows.length + "</span></summary>" +
+    (rows.length ? "<ul>" + rows.map((row) => "<li>" + renderRow(row) + "</li>").join("") + "</ul>" : '<p class="meta">Sin registros.</p>') + "</details>";
+}
+function cardAdmin(admin) {
+  let html = "";
+  if (Object.hasOwn(admin, "build_blocked_30d")) html += facts([["Colocaciones y objetos soltados bloqueados en 30 días", admin.build_blocked_30d ?? unavailable]]);
+  html += adminHistory("Incidencias", admin.incidents, (row) =>
+    `<button type="button" class="row-link" data-card-incident="${esc(row.id)}" data-focus="card-incident:${esc(row.id)}" aria-haspopup="dialog">${esc(incidentRules[row.rule] || row.title)}</button> · ${esc(incidentStates[row.state] || row.state)}<span class="secondary">${esc(incidentTime(row, false))}</span>`);
+  html += adminHistory("Actividad en el panel", admin.admin_actions, (row) => esc(auditActions[row.action] || row.action) + " · " + esc(auditResults[row.result]?.[0] || row.result) + '<span class="secondary">' + esc(cardDate(row.at_iso)) + (row.target ? " · " + linkedIds(row.target, "card-action:" + row.id) : "") + "</span>");
+  html += adminHistory("Operaciones de inventario", admin.inventory_ops, (row) => esc(inventoryActionNames[row.action] || auditActions[row.action] || row.action) + " · " + esc(auditResults[row.result]?.[0] || row.result) + '<span class="secondary">' + esc([row.item_type, cardDate(row.finished_iso || row.at_iso)].filter(Boolean).join(" · ")) + "</span>");
+  return cardBlock("Administración", "sliders", html, true);
+}
+function cardActions(card) {
+  const player = state.data?.players.find((p) => p.steam64 === card.steam64);
+  const rcon = rconGate(card.steam64);
+  const resetGate = rcon || (state.data?.health.reset_mode === "pending" && "Pendiente de verificación") ||
+    (card.online === true && "El jugador debe estar desconectado") || (!player?.in_players_db && "Se requiere un personaje en players.db") ||
+    (player?.last_event?.kind !== "disconnected" && "Se requiere una desconexión confirmada en el ADM");
+  const controls = [
+    ["ban", "Banear", rcon], ["kick", "Echar del servidor", rcon || (!card.online && "Se requiere un jugador en línea")],
+    ["reset", "Resetear personaje", resetGate],
+  ].filter(([verb]) => card.actions.includes(verb)).map(([verb, label, gate]) => actionButton(verb, label, card.steam64, gate)).join("");
+  return controls ? '<div class="actions character-actions">' + controls + "</div>" : "";
+}
+function characterSummary(card) {
+  const g = card.group, s = card.stats;
+  const group = g ? facts([["Nombre", g.name || unavailable], ["Rol", roleNames[g.role] || g.role || unavailable], ["Nivel", g.tier ?? unavailable], ["ID", g.id || unavailable, true]]) : missingBlock;
+  const stats = s ? facts([["Conexiones en 30 días", s.connections_30d ?? unavailable], ["Tiempo en 30 días", s.played_seconds_30d == null ? unavailable : age(s.played_seconds_30d)],
+    ["Tiempo total", s.played_seconds_total == null ? unavailable : age(s.played_seconds_total)], ["Primer registro", cardDate(s.first_seen)], ["Última actividad", cardDate(s.last_seen)],
+    ["Nombres registrados", s.names?.join(", ") || unavailable]]) +
+    '<p class="coverage">' + esc(s.coverage_since ? "Sin datos antes de " + cardDate(s.coverage_since) : "Inicio de cobertura no disponible.") + "</p>" : missingBlock;
+  return '<div class="character-grid">' + cardBlock("Última desconexión", "map", disconnectBlock(card)) + cardBlock("Grupo", "layers", group) +
+    (Object.hasOwn(card, "equipment") ? cardBlock("Equipo guardado", "backpack", savedEquipment(card.equipment)) : "") +
+    cardBlock("Estadísticas", "pulse", stats) + (card.admin ? cardAdmin(card.admin) : "") + "</div>" + cardActions(card);
 }
 function renderDetail() {
   const selected = state.selected;
   if (!selected) return;
-  const { kind, id } = selected;
-  $("#detail-kind").textContent = kind === "group" ? "Ficha de grupo" : "Ficha de jugador";
-  let html;
-  if (kind === "group") {
-    const g = state.data?.groups.find((item) => item.id === id);
-    if (g) html = groupDetail(g);
-    else if (!state.data) {
-      const flag = state.map?.flags.find((item) => item.group_id === id);
-      if (flag) html = `<h2 id="detail-title">${esc(flag.name)}</h2>` + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", `X ${Math.round(flag.x)} · Z ${Math.round(flag.z)}`]]) + '<p class="secondary">Ficha completa pendiente del estado del servidor.</p>';
-    }
-  } else {
-    const p = state.data?.players.find((item) => playerKey(item) === id);
-    const mapped = state.map?.players.find((item) => item.uid === id);
-    if (p || mapped) html = playerDetail(p, mapped);
+  const { kind, id, card } = selected;
+  $("#detail-kind").textContent = kind === "group" ? "Ficha de grupo" : "Ficha de personaje";
+  $("#detail").classList.toggle("character-drawer", kind !== "group");
+  $("#player-sections").hidden = !card;
+  if (!card) {
+    $("#detail").classList.remove("inventory-open");
+    const g = kind === "group" && state.data?.groups.find((item) => item.id === id);
+    const flag = kind === "group" && state.map?.flags.find((item) => item.group_id === id);
+    const fallback = kind === "group" ? "Grupo no disponible" : selected.error || "Cargando personaje…";
+    put($("#detail-overview"), g ? groupDetail(g) : flag ? '<h2 id="detail-title">' + esc(flag.name) + "</h2>" + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", "X " + flag.x + " · Z " + flag.z]]) : '<h2 id="detail-title" role="status">' + esc(fallback) + "</h2>");
+    return;
   }
-  put($("#detail-body"), html || '<h2 id="detail-title">Ficha no disponible</h2><p class="secondary">La entidad ya no figura en los datos actuales.</p>');
+  const alive = card.alive == null ? badge("Vida · No disponible") : card.alive ? badge("Vivo", "good") : badge("Muerto", "bad");
+  const online = card.online == null ? badge("Conexión · No disponible") : connection(card.online);
+  put($("#detail-overview"), `<div class="character-hero"><span class="character-emblem">${icon("user")}</span><div><h2 id="detail-title">${esc(card.name || "Sin nombre")}</h2><p class="mono">${steamProfileLink(card.steam64, "card-steam:" + card.steam64)}</p><div class="character-badges">${alive}${online}</div></div></div><p class="uid-line">UID de DayZ <span class="mono">${esc(card.uid || unavailable)}</span></p>`);
+  put($("#player-summary"), characterSummary(card));
+  drawCardMap(card);
+  const manages = !card.self && (card.actions.includes("inventory.snapshot") && has("inventory.view") || card.actions.includes("inventory.edit") && has("inventory.edit"));
+  $("#player-tabs").hidden = !manages;
+  $("#player-tab-inventory").hidden = !manages;
+  if (!manages) { selected.inventory = null; switchPlayerTab($("#player-tab-summary")); return; }
+  if (!selected.inventory) {
+    selected.inventory = { steam: card.steam64, name: card.name || card.steam64, mode: "doll", pending: false, message: "" };
+    clearInventoryPhoto(selected.inventory);
+    for (const selector of ["#inventory-pending-list", "#inventory-order-results"]) put($(selector), "");
+    $("#inventory-orders-summary").textContent = "";
+    $("#inventory-orders-jump").hidden = true;
+    notice($("#inventory-orders-error"), "");
+    switchPlayerTab($("#player-tab-summary"));
+  }
+  selected.inventory.actions = card.actions;
+  updateInventoryControls(selected.inventory);
+}
+async function loadCard(selected) {
+  if (!selected || selected.kind === "group") return;
+  const sequence = selected.sequence = (selected.sequence || 0) + 1;
+  const withheld = selected.inventory?.withheld;
+  try {
+    const card = await request(selected.kind === "self" ? "/api/me/card" : playerPath(selected.id, "card"));
+    if (state.selected !== selected || sequence !== selected.sequence) return;
+    if (withheld && selected.inventory?.withheld === withheld && card.actions.includes("inventory.snapshot")) {
+      selected.inventory.withheld = null;
+      selected.inventory.message = "";
+    }
+    selected.card = card;
+    selected.error = "";
+  } catch (error) {
+    if (state.selected !== selected || sequence !== selected.sequence) return;
+    selected.error = error.message;
+    selected.card = selected.inventory = null;
+    put($("#player-summary"), "");
+  }
+  renderDetail();
+}
+function selectOwnCard() {
+  $("#self-mount").append($("#detail-body"));
+  state.selected = { kind: "self", id: state.me.steam64 };
+  renderDetail();
 }
 function openDetail(kind, id, opener) {
+  if (kind === "player") {
+    const steam = validSteam(id) ? id : state.data?.players.find((p) => playerKey(p) === id)?.steam64 || state.map?.players.find((p) => p.uid === id)?.steam64;
+    if (!canOpenCard(steam)) { toast(!steam ? "Steam64 no disponible para esta ficha." : permissionMessage()); return; }
+    id = steam;
+  }
+  $("#detail").append($("#detail-body"));
   state.selected = { kind, id };
   renderDetail();
   showDialog($("#detail"), opener);
+  $("#detail").scrollTop = 0;
+  if (kind === "player") loadCard(state.selected);
+}
+
+function renderIncidentDetail(item, problem = "") {
+  inbox.detail = item;
+  const entity = incidentEntity(item);
+  const closed = item.state === "closed";
+  const focused = document.activeElement;
+  $("#incident-reference").textContent = "Incidencia #" + item.id;
+  put($("#incident-badges"), incidentSeverity(item.severity) + " " + badge(incidentStates[item.state] || item.state));
+  $("#incident-title").textContent = incidentRules[item.rule] || item.rule;
+  notice($("#incident-description"), item.rule === "panel_while_playing" ? "" : item.title);
+  const summary = [[entity.type, entity.name || "Sin nombre"]];
+  if (item.entity.kind === "player" && entity.id) summary.push(["Steam64", entity.id, true, steamProfileLink]);
+  else if (entity.id && entity.name !== entity.id) summary.push(["ID de grupo", entity.id, true]);
+  summary.push(["Primera vez", incidentTime(item, true)], ["Última vez", incidentTime(item, false)]);
+  put($("#incident-facts"), facts(summary));
+  const profile = $("#incident-profile");
+  profile.hidden = !entity.key;
+  profile.textContent = "Abrir ficha de " + entity.type.toLowerCase();
+  notice($("#incident-profile-note"), has("players.view") && entity.id && !entity.key ? "Ficha no disponible en el directorio." : "");
+  const showProof = item.evidence != null && (!item.rule.startsWith("panel_while_playing") || has("audit.view"));
+  $("#incident-proof").hidden = !showProof;
+  put($("#incident-evidence"), showProof ? incidentEvidence(item) : "");
+  put($("#incident-raw"), showProof ? linkedIds(JSON.stringify(item.evidence, null, 2), "incident-raw:" + item.id) : "");
+  $("#incident-resolution").hidden = !closed;
+  if (closed) put($("#incident-closure"), facts([
+    ["Quién la cerró", item.closed_by === "system" ? "Sistema (cierre automático)" : item.closed_by || "Sin identificar", false, linkedIds],
+    ["Fecha de cierre", incidentDate(item.closed_iso)], ["Nota", item.note || "Sin nota registrada", false, linkedIds],
+  ]));
+  notice($("#incident-message"), problem || (closed ? "" : inbox.actionError));
+  $("#incident-actions").hidden = closed || !has("incidents.manage");
+  $("#incident-seen").hidden = item.state !== "open";
+  $("#incident-seen").disabled = !!problem;
+  $("#incident-seen").setAttribute("aria-busy", String(inbox.marking.has(item.id)));
+  $("#incident-close").disabled = !!problem || inbox.marking.has(item.id);
+  if (focused === $("#incident-seen") && item.state === "seen" && !$("#incident-close").disabled) $("#incident-close").focus();
+  if (closed && $("#incident-actions").contains(focused)) $("#incident-dismiss").focus();
+  if (closed && action?.incidentId === item.id && !sending && $("#action-dialog").open && !$("#action-submit").hidden) {
+    $("#action-dialog").opener = $("#incident-dismiss");
+    receipt(action, item.closed_by === "system" ? "La incidencia se resolvió sola mientras estaba abierto el diálogo." : "La incidencia ya se ha cerrado.", "warn");
+  }
+}
+async function syncIncidentDetail(sequence) {
+  const selected = inbox.detail;
+  if (!selected) return;
+  const row = inbox.rows.find((item) => item.id === selected.id);
+  if (row || selected.state === "closed") {
+    renderIncidentDetail(row || selected);
+    return;
+  }
+  // Puede haber pasado al historial entre dos sondeos de la bandeja.
+  try {
+    const data = await request(incidentsPath("all", selected.severity, 1000));
+    if (sequence !== viewRequests.incidents || inbox.detail !== selected) return;
+    const current = data.incidents.find((item) => item.id === selected.id);
+    renderIncidentDetail(current || selected, current ? "" : "La incidencia ya no figura entre los resultados recientes.");
+  } catch (error) {
+    if (sequence === viewRequests.incidents && inbox.detail === selected) renderIncidentDetail(selected, "Detalle sin actualizar. " + error.message);
+  }
+}
+function openIncident(item, opener) {
+  if (!item) return;
+  inbox.actionError = "";
+  $(".incident-raw").open = false;
+  renderIncidentDetail(item);
+  showDialog($("#incident-detail"), opener);
+  $("#incident-detail").scrollTop = 0;
+}
+function applyIncidentResult(item) {
+  // Una lectura iniciada antes del POST ya no representa el estado confirmado.
+  viewRequests.incidents++;
+  if (inbox.rows.some((row) => row.id === item.id)) {
+    const filter = incidentFilter();
+    const belongs = filter === "open" ? item.state !== "closed" : filter === item.state;
+    const updated = belongs ? inbox.rows.map((row) => row.id === item.id ? item : row) : inbox.rows.filter((row) => row.id !== item.id);
+    renderIncidentRows(updated);
+  }
+  if (inbox.detail?.id === item.id) renderIncidentDetail(item);
+}
+async function markIncidentSeen() {
+  const item = inbox.detail;
+  if (!has("incidents.manage") || !item || item.state !== "open" || inbox.marking.has(item.id)) return;
+  inbox.marking.add(item.id);
+  inbox.actionError = "";
+  renderIncidentDetail(item);
+  let updated, errorMessage;
+  try {
+    const data = await request("/api/incidents/" + item.id + "/seen", {});
+    updated = data.incident;
+  } catch (error) { errorMessage = error.message; }
+  inbox.marking.delete(item.id);
+  if (updated) {
+    applyIncidentResult(updated);
+    toast("Incidencia marcada como vista.");
+  } else {
+    if (inbox.detail?.id === item.id) {
+      inbox.actionError = errorMessage;
+      renderIncidentDetail(inbox.detail);
+    }
+    toast(errorMessage, true);
+  }
+  refresh();
+}
+function closeIncident(opener) {
+  const item = inbox.detail;
+  if (!has("incidents.manage") || !item || item.state === "closed") return;
+  openAction({
+    incidentId: item.id, title: "Cerrar incidencia", description: `#${item.id} · ${item.title}`, submit: "Confirmar cierre",
+    fields: '<label class="field">Nota de cierre<textarea name="note" required rows="3" aria-describedby="incident-note-help" placeholder="Indica cómo se resolvió"></textarea><small id="incident-note-help">Obligatoria · <span id="incident-note-count">0</span> / 500 caracteres</small></label>',
+    validate: (form, values) => {
+      const note = values.get("note").trim();
+      if (!note) return invalid(form.elements.note, "Escribe una nota de cierre.");
+      return [...note].length <= 500 || invalid(form.elements.note, "La nota admite hasta 500 caracteres.");
+    },
+    run: async (values) => {
+      const data = await request("/api/incidents/" + item.id + "/close", { note: values.get("note").trim() });
+      applyIncidentResult(data.incident);
+      if ($("#action-dialog").open) $("#action-dialog").opener = $("#incident-dismiss");
+      return { message: "Incidencia cerrada. La nota se ha guardado en el historial." };
+    },
+  }, opener);
+}
+
+const inventorySlots = {
+  headgear: "Cabeza", head: "Cabeza", mask: "Máscara", face: "Cara", eyewear: "Gafas",
+  body: "Cuerpo", vest: "Chaleco", back: "Espalda", legs: "Piernas", feet: "Pies",
+  shoulder: "Hombro", melee: "Cuerpo a cuerpo", gloves: "Guantes", hips: "Cintura",
+  armband: "Brazalete", mag: "Cargador", weaponmagazine: "Cargador", optic: "Óptica", weaponoptics: "Óptica",
+};
+function rawInventorySlot(item) {
+  return item.slot || item.path?.at(-1)?.slot || "";
+}
+function inventorySlot(item) {
+  const slot = rawInventorySlot(item);
+  if (!slot) return "Ranura sin especificar";
+  const key = slot.toLowerCase();
+  return Object.hasOwn(inventorySlots, key) ? inventorySlots[key] : slot;
+}
+function switchPlayerTab(tab) {
+  if (tab.hidden) return;
+  const inventoryOpen = tab.id === "player-tab-inventory";
+  for (const button of $$("#player-tabs [role=tab]")) {
+    const active = button === tab;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    $("#" + button.getAttribute("aria-controls")).hidden = !active;
+  }
+  $("#detail").classList.toggle("inventory-open", inventoryOpen);
+  if (inventoryOpen) {
+    updateInventoryAge();
+    refreshInventoryOrders();
+  }
+}
+const inventoryChannelDown = "El canal del mod está inactivo. Vuelve a consultar cuando recupere la conexión.";
+const inventoryUnsupported = "El mod no soporta inventario. Para consultarlo, actualiza el mod.";
+const inventoryAbsence = new Map([
+  ["not_online", "El jugador no está conectado y no hay foto guardada."],
+  ["not_alive", "El jugador está conectado, pero su personaje está muerto."],
+]);
+const inventoryVerbs = { inventory_add: "añadir objetos", inventory_remove: "quitar objetos", inventory_cancel: "cancelar órdenes" };
+function mayUseInventory(view, edit = false) {
+  return has(edit ? "inventory.edit" : "inventory.view") && view?.actions.includes(edit ? "inventory.edit" : "inventory.snapshot") && (edit || !view.withheld);
+}
+function inventoryGate(view, verb) {
+  if (!mayUseInventory(view, verb !== "inventory_snapshot")) return permissionMessage();
+  const channel = state.data?.admin_channel;
+  if (!view.steam) return "Se necesita el Steam64 del jugador para consultar su inventario.";
+  if (!channel) return "Aún no se conoce el estado del canal del mod.";
+  if (!channel.alive) return inventoryChannelDown;
+  if (channel.actions?.includes(verb)) return "";
+  return verb === "inventory_snapshot" ? inventoryUnsupported : `Esta versión del mod no permite ${inventoryVerbs[verb]}.`;
+}
+function updateInventoryControls(view) {
+  if (view.photo && !mayUseInventory(view)) clearInventoryPhoto(view);
+  const gate = inventoryGate(view, "inventory_snapshot");
+  const addGate = inventoryGate(view, "inventory_add"), removeGate = inventoryGate(view, "inventory_remove");
+  const busy = view.pending || !!view.editing;
+  const button = $("#inventory-load");
+  button.hidden = !mayUseInventory(view);
+  const editable = mayUseInventory(view, true);
+  const inDoll = view.mode === "doll" && !!view.photo;
+  $("#inventory-add").hidden = !editable || inDoll;
+  $("#inventory-list-actions").hidden = !editable || inDoll;
+  $("#inventory-remove").hidden = !editable || inDoll;
+  $("#inventory-to-list").textContent = editable ? "Editar en la lista" : "Ver en la lista";
+  button.disabled = !!gate || !!view.editing;
+  button.setAttribute("aria-disabled", String(!!gate || busy));
+  button.setAttribute("aria-busy", String(view.pending));
+  $("#inventory-load-label").textContent = view.pending ? "Consultando…" : "Consultar inventario";
+  const item = view.entries?.[view.index]?.item;
+  const addressNote = view.photo?.source === "disconnect" && item && !item.path ? "La foto no incluye la ruta de este objeto." : "";
+  $("#inventory-add").disabled = !!addGate || busy;
+  $("#inventory-add").title = addGate;
+  $("#inventory-remove").disabled = !item || !!removeGate || !!addressNote || busy;
+  $("#inventory-remove").title = removeGate || addressNote;
+  notice($("#inventory-address-note"), addressNote);
+  $("#inventory-orders").hidden = !mayUseInventory(view);
+  if ($("#inventory-orders").hidden) $("#inventory-orders-jump").hidden = true;
+  if (!view.photo) {
+    const caption = view.pending ? "La respuesta puede tardar unos segundos." : view.message ? "Sin foto disponible" : "Sin consultar";
+    put($("#inventory-origin"), `<span class="meta">${caption}</span>`);
+  }
+  const channelNotice = (mayUseInventory(view) ? gate : "") || (mayUseInventory(view, true) ? addGate || removeGate : "");
+  const message = channelNotice || (view.pending ? "Consultando el inventario." : view.message);
+  const status = $("#inventory-status");
+  status.className = channelNotice || (message && !view.pending) ? "notice" + (channelNotice || view.error ? " error" : "") : "sr-only";
+  const announcement = message || (view.entries ? `Inventario recibido. Objetos en la foto: ${view.entries.length}.` : "");
+  if (status.textContent !== announcement) status.textContent = announcement;
+}
+function inventoryFailure(error) {
+  if (error.status === 503) return inventoryChannelDown;
+  if (error.status === 409) return inventoryUnsupported;
+  if (error.status === 502 || error.result === "bad_data") return "El mod devolvió una foto de inventario no válida.";
+  if (error.result === "ok") return "La consulta terminó sin una foto de inventario utilizable.";
+  if (error.result === "failed") return error.message === "snapshot too large" ? "La foto supera el tamaño máximo del canal del mod." : "El mod no pudo obtener el inventario. " + error.message;
+  if (deadlineOrder(error.receipt)) return "Plazo vencido. Consulta el equipo guardado tras la conciliación.";
+  if (error.result === "cancelled") return "La consulta de inventario se canceló antes de recibir la foto.";
+  if (error.result === "unknown") return "El mod no confirmó el resultado de la consulta. Puedes volver a consultar el inventario.";
+  return error.message;
+}
+async function consultInventory() {
+  const view = state.selected?.inventory;
+  if (!view || view.pending || view.editing || $("#inventory-load").disabled) return;
+  view.pending = true;
+  view.message = "";
+  view.error = false;
+  updateInventoryControls(view);
+  try {
+    const photo = await request(playerPath(view.steam, "inventory/snapshot"), {});
+    if (state.selected?.inventory !== view) return;
+    if (photo.photo_withheld === "permission") withheldInventoryPhoto(view, false);
+    else if (photo.result === "ok" && photo.data) renderInventoryPhoto(view, photo);
+    else if (inventoryAbsence.has(photo.result)) view.message = inventoryAbsence.get(photo.result);
+    else throw new Error("No se recibió una foto del inventario.");
+  } catch (error) {
+    if (state.selected?.inventory !== view) return;
+    view.message = inventoryAbsence.get(error.result) || inventoryFailure(error);
+    view.error = !inventoryAbsence.has(error.result);
+  } finally {
+    view.pending = false;
+    if (state.selected?.inventory === view) {
+      if (view.message) markInventoryStale(view);
+      updateInventoryControls(view);
+    }
+  }
+}
+function updateInventoryAge() {
+  if (!$("#detail").open || $("#player-inventory").hidden) return;
+  const time = $("#inventory-age");
+  if (!time) return;
+  const seconds = Math.max(0, (Date.now() - Date.parse(time.dateTime)) / 1000);
+  const text = "hace " + age(seconds);
+  if (time.textContent !== text) time.textContent = text;
+}
+function inventoryOrigin(photo, stale = false) {
+  const offline = photo.source === "disconnect";
+  const stamp = photo.taken_at;
+  const date = new Date(typeof stamp === "number" ? stamp * 1000 : Date.parse(stamp));
+  let when = "fecha desconocida";
+  if (Number.isFinite(date.getTime())) {
+    // Sin hora del mod, taken_at es la recepción del panel, incluso para una foto antigua.
+    const raw = photo.data.taken_at;
+    const receipt = offline && !(Number.isFinite(raw) || (typeof raw === "string" && raw.length));
+    when = (receipt ? "recibida " : "") + `<time id="inventory-age" datetime="${date.toISOString()}" title="${esc(date.toLocaleString("es-ES"))}">hace ${age(Math.max(0, (Date.now() - date.getTime()) / 1000))}</time>`;
+  }
+  const source = offline ? "Foto al desconectar" : stale ? "Capturada en vivo" : "En vivo";
+  return badge(stale ? "Foto obsoleta" : source, offline || stale ? "warn" : "good") +
+    ` <span aria-hidden="true">·</span> <span>${stale ? source + " · " : ""}${when}</span>`;
+}
+function markInventoryStale(view) {
+  if (view.photo) put($("#inventory-origin"), inventoryOrigin(view.photo, true));
+}
+function clearInventoryPhoto(view) {
+  view.photo = null;
+  view.entries = null;
+  view.index = 0;
+  $("#inventory-layout").hidden = true;
+  $("#inventory-truncated").hidden = true;
+  $("#paperdoll-count").textContent = "";
+  for (const id of ["inventory-tree", "inventory-object", "inventory-cargo", "inventory-contents", "paperdoll-slots", "paperdoll-other-slots"]) {
+    put($("#" + id), "");
+  }
+}
+function withheldInventoryPhoto(view, applied) {
+  const message = applied ? "Edición aplicada; la foto no se muestra porque ya no tienes permiso." :
+    "La foto no se muestra porque ya no tienes permiso.";
+  view.withheld = { message, applied };
+  view.message = message;
+  view.error = !applied;
+  return { message, tone: applied ? "success" : "warn" };
+}
+function inventoryHealth(item) {
+  return item.health01 == null ? null : number.format(item.health01 * 100) + " %";
+}
+function inventoryQuantity(item) {
+  if (item.quantity_max != null) return (item.quantity ?? "—") + "/" + item.quantity_max;
+  return item.quantity == null ? null : String(item.quantity);
+}
+function cargoPosition(place) { return `Fila ${place.row + 1}, col. ${place.col + 1}`; }
+
+// Por filas, de izquierda a derecha. Las coordenadas pertenecen al SVG propio.
+const paperdollSlots = new Map([
+  ["headgear", ["Cabeza", 85, 24]],        ["eyewear", ["Gafas", 85, 44]],
+  ["mask", ["Cara / Máscara", 85, 57]],    ["back", ["Espalda", 108, 99]],
+  ["shoulder", ["Hombro · Shoulder", 52, 94]], ["melee", ["Hombro · Melee", 118, 94]],
+  ["body", ["Cuerpo", 85, 143]],           ["vest", ["Chaleco", 85, 112]],
+  ["armband", ["Brazalete", 43, 120]],     ["gloves", ["Manos · Guantes", 26, 201]],
+  ["hips", ["Cadera / Cinturón", 85, 195]], ["hands", ["En las manos", 145, 215]],
+  ["legs", ["Piernas", 70, 260]],          ["feet", ["Pies", 69, 402]],
+]);
+function paperdollSlotKey(view, item) {
+  if (item === view.photo.data.hands) return "hands";
+  const key = rawInventorySlot(item).toLowerCase();
+  if (key === "head") return "headgear";
+  if (key === "face") return "mask";
+  return key;
+}
+function inventoryItemName(item) {
+  return [item.display_name, item.displayName, item.name].find((name) => typeof name === "string" && name.trim()) || item.type;
+}
+// La foto da salud relativa. Los cortes corresponden a los valores de daño vanilla.
+const inventoryHealthLevels = [
+  [0, "ruined", "Ruinoso"], [0.3, "badly-damaged", "Muy dañado"], [0.5, "damaged", "Dañado"],
+  [0.7, "worn", "Usado"], [1, "pristine", "Prístino"],
+];
+function inventoryCondition(item) {
+  const health = item.health01;
+  const level = Number.isFinite(health) && inventoryHealthLevels.find(([limit]) => health <= limit);
+  const [, tone, label] = level || [null, "unknown", "Estado desconocido"];
+  return `<span class="inventory-condition ${tone}">${label}</span>`;
+}
+function containedLabel(view, entry) {
+  const n = entry.contained;
+  const partial = view.photo.data.truncated || entry.partial;
+  return `${n} ${n === 1 ? "objeto" : "objetos"}${partial ? (n === 1 ? " visible" : " visibles") : ""}`;
+}
+function renderPaperdoll(view) {
+  const slots = new Map(), other = [];
+  function occupied(label, index) {
+    const entry = view.entries[index], { item } = entry;
+    const count = item.cargo || entry.contained || entry.partial ? `<span class="slot-count">${containedLabel(view, entry)}</span>` : "";
+    return `<button type="button" class="paperdoll-slot occupied" data-doll-item="${index}" aria-controls="inventory-inspector" aria-pressed="false">
+      <span class="slot-label">${esc(label)}</span><strong>${esc(inventoryItemName(item))}</strong>
+      <span class="slot-meta">${inventoryCondition(item)}${count}</span></button>`;
+  }
+  view.entries.forEach(({ item, parent }, index) => {
+    if (parent !== null) return;
+    const key = paperdollSlotKey(view, item);
+    if (!paperdollSlots.has(key)) {
+      other.push(occupied(rawInventorySlot(item) || "Ranura sin especificar", index));
+      return;
+    }
+    if (!slots.has(key)) slots.set(key, []);
+    slots.get(key).push(occupied(paperdollSlots.get(key)[0], index));
+  });
+  const emptyLabel = view.photo.data.truncated ? "Sin confirmar" : "Vacía";
+  const rows = Array.from(paperdollSlots, ([key, [label]]) => {
+    const buttons = slots.get(key);
+    return buttons ? `<div class="paperdoll-stack">${buttons.join("")}</div>` :
+      `<div class="paperdoll-slot vacant"><span class="slot-label">${label}</span><span>${emptyLabel}</span></div>`;
+  });
+  put($("#paperdoll-slots"), rows.join(""));
+  put($("#paperdoll-other-slots"), other.join(""));
+  $("#paperdoll-other").hidden = !other.length;
+  const summary = view.photo.data.truncated ? "con objeto visible" : "ocupadas";
+  $("#paperdoll-count").textContent = `${slots.size} de ${paperdollSlots.size} ranuras ${summary}`;
+  $("#paperdoll-marker").setAttribute("visibility", "hidden");
+}
+function inventoryBranch(view, index) {
+  const { item, slot, parent, place, cargoNumber, children } = view.entries[index];
+  const location = place ? "Carga · " + cargoPosition(place) : parent !== null ? "Adjunto · " + slot : slot;
+  const health = inventoryHealth(item), quantity = inventoryQuantity(item);
+  const metrics = [health && "Salud " + health, quantity && "Cantidad " + quantity].filter(Boolean).join(" · ");
+  const reference = place ? `<span class="inventory-ref"><span class="sr-only">Objeto </span>${cargoNumber}</span> ` : "";
+  const hideSlot = parent === null && item === view.photo.data.hands;
+  return `<li><button type="button" class="inventory-item" data-inventory-item="${index}" aria-pressed="false">
+    <span class="${hideSlot ? "sr-only" : "inventory-location"}">${reference}${esc(location)}</span><strong>${esc(inventoryItemName(item))}</strong>
+    ${metrics ? '<span class="inventory-metrics">' + esc(metrics) + "</span>" : ""}</button>
+    ${children.length ? "<ul>" + children.map((child) => inventoryBranch(view, child)).join("") + "</ul>" : ""}</li>`;
+}
+function renderInventoryPhoto(view, photo) {
+  const { hands, attachments, truncated } = photo.data;
+  const previous = view.entries?.[view.index]?.item;
+  const sameSource = view.photo?.source === photo.source;
+  view.photo = photo;
+  view.withheld = null;
+  view.message = "";
+  view.error = false;
+  view.entries = [];
+  function indexItem(item, slot, parent = null, place = null, cargoNumber = null) {
+    const index = view.entries.length;
+    const entry = { item, slot, parent, place, cargoNumber, root: parent === null ? index : view.entries[parent].root };
+    view.entries.push(entry);
+    entry.children = (item.attachments || []).map((child) => indexItem(child, inventorySlot(child), index))
+      .concat((item.cargo?.items || []).map((cell, n) => indexItem(cell.item, "Carga", index, cell, n + 1)));
+    entry.contained = view.entries.length - index - 1;
+    entry.partial = item.truncated || entry.children.some((child) => view.entries[child].partial);
+    return index;
+  }
+  const handsList = hands ? inventoryBranch(view, indexItem(hands, "Manos")) : "";
+  const equipment = attachments.map((item) => inventoryBranch(view, indexItem(item, inventorySlot(item)))).join("");
+  function section(title, rows, emptyLabel) {
+    return `<section><h3>${title}</h3>${rows ? "<ul>" + rows + "</ul>" : '<p class="meta">' + emptyLabel + "</p>"}</section>`;
+  }
+  put($("#inventory-tree"), section("Manos", handsList, "Manos vacías.") + section("Equipo", equipment, "Sin equipo en las ranuras."));
+  renderPaperdoll(view);
+  put($("#inventory-origin"), inventoryOrigin(photo));
+  $("#inventory-truncated").hidden = !truncated;
+  $("#inventory-inspector").hidden = !view.entries.length;
+  $("#inventory-layout").hidden = false;
+  const key = photo.source === "disconnect" ? "path" : "net";
+  const selected = sameSource && previous?.[key] ? view.entries.findIndex(({ item }) =>
+    item.type === previous.type && JSON.stringify(item[key]) === JSON.stringify(previous[key])) : -1;
+  view.index = Math.max(0, selected);
+  switchInventoryMode($("#inventory-tab-" + view.mode));
+}
+function renderInventoryCargo(view, owner) {
+  const target = $("#inventory-cargo");
+  if (owner === null) { put(target, ""); return; }
+  const { item } = view.entries[owner], { w, h } = item.cargo;
+  let cells = "", outside = false;
+  view.entries.forEach((entry, index) => {
+    const p = entry.place;
+    if (entry.parent !== owner || !p) return;
+    if (p.col + p.w > w || p.row + p.h > h) { outside = true; return; }
+    const label = `${entry.cargoNumber}. ${entry.item.type} · ${cargoPosition(p)} · ${p.w} × ${p.h}`;
+    cells += `<button type="button" class="inventory-cell" data-inventory-item="${index}" aria-pressed="false" aria-label="${esc(label)}" title="${esc(label)}">
+      <b>${entry.cargoNumber}</b>${p.w > 1 ? "<span>" + esc(entry.item.type) + "</span>" : ""}</button>`;
+  });
+  const grid = w && h ? `<div class="inventory-scroll"><div class="inventory-grid" role="group" aria-labelledby="inventory-cargo-title">${cells}</div></div>` : "";
+  put(target, `<div class="inventory-cargo-heading"><h4 id="inventory-cargo-title">Carga de ${esc(item.type)}</h4><span class="count">${w} × ${h}</span></div>${grid}` +
+    (outside ? '<p class="meta">Hay objetos fuera de la rejilla indicada por el mod. Puedes consultarlos en la lista.</p>' : ""));
+  if (!grid) return;
+  const board = target.querySelector(".inventory-grid");
+  board.style.setProperty("--cols", w);
+  board.style.setProperty("--rows", h);
+  for (const cell of board.children) {
+    const p = view.entries[cell.dataset.inventoryItem].place;
+    cell.style.gridColumn = `${p.col + 1} / span ${p.w}`;
+    cell.style.gridRow = `${p.row + 1} / span ${p.h}`;
+  }
+}
+function switchInventoryMode(tab) {
+  const view = state.selected?.inventory;
+  if (!view?.photo) return;
+  view.mode = tab.id === "inventory-tab-doll" ? "doll" : "list";
+  $("#inventory-layout").dataset.view = view.mode;
+  for (const button of $$("#inventory-views [role=tab]")) {
+    const active = button === tab;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    $("#" + button.getAttribute("aria-controls")).hidden = !active;
+  }
+  if (view.entries.length) selectInventoryItem(view.index);
+  else {
+    for (const id of ["inventory-object", "inventory-contents", "inventory-cargo"]) put($("#" + id), "");
+    updateInventoryControls(view);
+  }
+}
+function showPaperdollContents(view, rootIndex) {
+  const root = view.entries[rootIndex], { item, children } = root;
+  const position = paperdollSlots.get(paperdollSlotKey(view, item));
+  const marker = $("#paperdoll-marker");
+  marker.setAttribute("visibility", position ? "visible" : "hidden");
+  if (position) marker.setAttribute("transform", `translate(${position[1]} ${position[2]})`);
+  for (const button of $$("#inventory-doll [data-doll-item]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.dollItem) === rootIndex));
+  }
+  const heading = rootIndex === view.index ? "Contenido" : "Contenido de " + inventoryItemName(item);
+  const empty = root.partial || view.photo.data.truncated ? "Sin objetos visibles en esta foto." : "Sin contenido.";
+  put($("#inventory-contents"), `<h4>${esc(heading)}</h4>` + (children.length ?
+    "<ul>" + children.map((child) => inventoryBranch(view, child)).join("") + "</ul>" : `<p class="meta">${empty}</p>`));
+}
+function selectInventoryItem(index, opener) {
+  const view = state.selected?.inventory, entry = view?.entries?.[index];
+  if (!entry) return;
+  view.index = index;
+  const { item, slot, parent, place } = entry;
+  const doll = view.mode === "doll";
+  const name = doll ? inventoryItemName(item) : item.type;
+  const position = doll && parent === null ? paperdollSlots.get(paperdollSlotKey(view, item)) : null;
+  const fields = [["Ranura", position ? position[0] : slot], ["Salud", inventoryHealth(item)]];
+  if (!doll || inventoryQuantity(item) != null) fields.push(["Cantidad", inventoryQuantity(item)]);
+  if (name !== item.type) fields.push(["Clase", item.type, true]);
+  if (!doll) fields.push(["Net", item.net.join(", "), true]);
+  if (parent !== null) fields.push(["Contenedor", view.entries[parent].item.type, true]);
+  if (place) fields.push(["Posición", `${cargoPosition(place)} · ${place.w} × ${place.h}`]);
+  put($("#inventory-object"), `<h4 class="inventory-class">${esc(name)}</h4>${doll ? inventoryCondition(item) : ""}${facts(fields)}`);
+  $("#inventory-doll-actions").hidden = $("#inventory-contents").hidden = !doll;
+  if (doll) showPaperdollContents(view, entry.root);
+  renderInventoryCargo(view, doll ? null : item.cargo ? index : place ? parent : null);
+  for (const button of $$("#inventory-layout [data-inventory-item]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.inventoryItem) === index));
+  }
+  if (opener && !opener.isConnected) {
+    $("#inventory-tree [data-inventory-item='" + index + "']").focus();
+  }
+  updateInventoryControls(view);
+}
+
+const inventoryOrdersByPlayer = new Map();
+const inventoryActionNames = { inventory_add: "Añadir", inventory_remove: "Quitar" };
+function playerOrders(steam) {
+  if (!inventoryOrdersByPlayer.has(steam)) inventoryOrdersByPlayer.set(steam, { pending: new Map(), results: [], version: 0, loaded: false, error: "" });
+  return inventoryOrdersByPlayer.get(steam);
+}
+function inventoryResult(code, detail) {
+  if (code === "ok" && /snapshot too large/i.test(detail || "")) return appliedWithoutPhoto(false);
+  const changed = code === "not_found" && /character changed/i.test(detail);
+  const obsolete = code === "not_found" || code === "type_mismatch";
+  if (obsolete) return {
+    message: changed ? "El personaje ha cambiado. La orden no se aplicó. Vuelve a consultar el inventario." :
+      "El objeto ya no está ahí. Vuelve a consultar el inventario.",
+    tone: "warn", consult: true,
+  };
+  const messages = {
+    ok: "Orden aplicada.", cancelled: "Orden cancelada.", expired: "La orden caducó tras 30 días.",
+    bad_class: "El mod no reconoce la clase como objeto de inventario.",
+    no_space: "No hay espacio en el destino elegido.", not_online: "El jugador no está conectado.",
+    not_alive: "El personaje está muerto. La orden no se aplicó.",
+  };
+  return { message: messages[code] || "El mod no pudo confirmar la operación.", tone: code === "ok" ? "success" : ["cancelled", "expired"].includes(code) ? "warn" : "error" };
+}
+function appliedWithoutPhoto(invalidPhoto) {
+  return { message: invalidPhoto ? "Edición aplicada. La foto nueva no es válida." :
+    "Edición aplicada, sin foto nueva: la foto supera el tamaño máximo.", tone: "success", consult: true };
+}
+function deadlineOrder(row) {
+  return row?.status === "cancelled" && row.detail?.startsWith("sin respuesta del mod en");
+}
+function inventoryEditFailure(error, verb) {
+  if (error.status === 503) return inventoryChannelDown;
+  if (error.status === 409) return `Esta versión del mod no permite ${inventoryVerbs[verb]}. Actualiza el mod.`;
+  if (error.status === 400) return "El panel rechazó los datos de la orden (400). " + error.message;
+  if (error.status === 404 && verb === "inventory_cancel") return "La orden ya no está pendiente. Consulta su resultado en la ficha.";
+  if (error.status === 502) return "El mod devolvió una foto no válida. Vuelve a consultar el inventario antes de repetir la orden.";
+  return error.result ? inventoryResult(error.result, error.message).message : error.message;
+}
+function orderByline(actor) { return actor ? " · Enviada por " + actor : ""; }
+function renderInventoryOrders(view) {
+  if (!mayUseInventory(view) || state.selected?.inventory !== view) return;
+  const orders = playerOrders(view.steam), rows = [...orders.pending.values()];
+  const pending = rows.filter((row) => !row.checking).length;
+  setCount("#inventory-orders-count", orders.loaded || rows.length ? pending : null);
+  const jump = $("#inventory-orders-jump");
+  jump.hidden = !rows.length && !orders.results.length;
+  jump.textContent = pending ? (pending === 1 ? "1 orden pendiente" : number.format(pending) + " órdenes pendientes") : "Ver resultados";
+  const summary = rows.length ? "" : orders.loaded ? "Ninguna orden pendiente." : orders.error ? "" : "Consultando…";
+  const status = $("#inventory-orders-summary");
+  if (status.textContent !== summary) status.textContent = summary;
+  const cancelGate = inventoryGate(view, "inventory_cancel");
+  notice($("#inventory-orders-error"), orders.error || (pending && mayUseInventory(view, true) && !inventoryGate(view, "inventory_snapshot") ? cancelGate : ""));
+  const focused = document.activeElement?.closest("[data-inventory-cancel]");
+  const body = rows.map((row) => {
+    const disabled = row.cancelling || cancelGate;
+    const label = row.cancelling ? "Cancelación solicitada" : "Cancelar";
+    const control = !mayUseInventory(view, true) ? "" : row.checking ? '<span class="meta">' + (row.awaitingLate ? "Plazo vencido · en conciliación" : "Comprobando resultado…") + "</span>" :
+      `<button type="button" class="button small" aria-haspopup="dialog" data-inventory-cancel="${esc(row.id)}" data-focus="cancel-${esc(row.id)}"
+        aria-label="${esc(label + ' · ' + inventoryActionNames[row.action] + ' ' + row.type)}"${disabled ? " disabled" : ""}>${label}</button>`;
+    const operator = row.actor ? `<span class="secondary">Enviada por ${linkedIds(row.actor, "order-actor:" + row.id)}</span>` : "";
+    return `<tr><td>${timeTag(row.created_iso)}</td><td>${esc(inventoryActionNames[row.action])}${operator}</td><td class="mono">${esc(row.type)}</td><td>${control}</td></tr>`;
+  }).join("");
+  put($("#inventory-pending-list"), body ? `<div class="table-wrap"><table aria-label="Órdenes pendientes del jugador">
+    <thead><tr><th>Fecha y hora</th><th>Acción</th><th>Objeto</th><th><span class="sr-only">Gestión de la orden</span></th></tr></thead><tbody>${body}</tbody></table></div>` : "");
+  const results = orders.results.map((row) =>
+    `<li><strong>${esc(inventoryActionNames[row.action])} <span class="mono">${esc(row.type)}</span></strong>
+     <span class="order-outcome ${row.tone}">${linkedIds(row.message + orderByline(row.actor), "order-result:" + row.id)}</span></li>`).join("");
+  put($("#inventory-order-results"), results ? `<h4>Resultados recientes</h4><ul>${results}</ul>` : "");
+  if (focused && document.activeElement === document.body) $("#inventory-orders-title").focus();
+}
+async function refreshInventoryOrders() {
+  const view = state.selected?.inventory;
+  if (!mayUseInventory(view) || $("#player-inventory").hidden) return;
+  const orders = playerOrders(view.steam), version = ++orders.version;
+  renderInventoryOrders(view);
+  try {
+    const data = await request(playerPath(view.steam, "inventory/pending"));
+    if (version !== orders.version) return;
+    orders.loaded = true;
+    orders.error = "";
+    const ids = new Set(data.pending.map((row) => row.id));
+    for (const row of data.pending) orders.pending.set(row.id, { ...orders.pending.get(row.id), ...row, checking: false });
+    for (const [id, row] of orders.pending) {
+      if (ids.has(id)) continue;
+      if (!mayUseInventory(view, true)) { orders.pending.delete(id); continue; }
+      // Solo después de que /pending confirme el cierre. El sondeo del servidor conserva así la foto de auditoría.
+      row.checking = true;
+      try {
+        const order = await request("/api/orders/" + encodeURIComponent(id));
+        if (version !== orders.version) return;
+        if (deadlineOrder(order) || order.status === "unknown") {
+          row.awaitingLate = true;
+          continue;
+        }
+        if (!["ok", "error", "cancelled"].includes(order.status)) continue;
+        const result = inventoryResult(order.result, order.detail);
+        orders.pending.delete(id);
+        orders.results.unshift({ ...row, ...result, actor: order.actor });
+        if (state.selected?.inventory === view && (result.consult || order.result === "ok")) markInventoryStale(view);
+        if (action?.queueId === id && action.view.steam === view.steam) receipt(action, result.message + orderByline(order.actor), result.tone, result.consult);
+      } catch (error) {
+        if (version !== orders.version) return;
+        orders.error = error.message;
+      }
+    }
+  } catch (error) {
+    if (version !== orders.version) return;
+    orders.error = "No se pudo actualizar la lista de pendientes. " + error.message;
+  }
+  renderInventoryOrders(view);
+}
+function inventoryAddress(view, item, parent = false) {
+  const key = view.photo.source === "disconnect" ? "path" : "net";
+  return { [(parent ? "parent_" : "") + key]: item[key] };
+}
+async function editInventory(spec, payload) {
+  const { view, verb } = spec;
+  view.editing = true;
+  updateInventoryControls(view);
+  try {
+    let response;
+    try {
+      response = await request(playerPath(view.steam, "inventory/" + verb.slice("inventory_".length)), { ...payload, confirm: true });
+    } catch (error) {
+      if (deadlineOrder(error.receipt)) {
+        spec.queueId = error.receipt.order_id;
+        if (!mayUseInventory(view)) return { order: spec.queueId, message: "Plazo vencido. Pendiente de conciliación con el mod.", tone: "warn" };
+        playerOrders(view.steam).pending.set(spec.queueId, { id: spec.queueId, action: verb, type: payload.type, checking: true, awaitingLate: true });
+        return { message: "Plazo vencido. Pendiente de conciliación con el mod.", tone: "warn" };
+      }
+      if (error.receipt?.applied !== true || error.receipt.has_photo !== false) throw error;
+      response = error.receipt;
+    }
+    if (response.result === "queued") {
+      const orders = playerOrders(view.steam);
+      spec.queueId = response.order_id;
+      const closed = orders.results.find((row) => row.id === spec.queueId);
+      if (closed) return closed;
+      orders.version++;
+      if (!orders.pending.has(spec.queueId)) orders.pending.set(spec.queueId, { id: spec.queueId, action: verb, type: payload.type });
+      renderInventoryOrders(view);
+      return { order: mayUseInventory(view) ? null : spec.queueId, message: "Se aplicará cuando el jugador vuelva a conectarse.", tone: "warn" };
+    }
+    const result = inventoryResult(response.result, response.detail);
+    if (response.applied === true && response.has_photo === false) {
+      if (state.selected?.inventory === view) markInventoryStale(view);
+      if (response.photo_withheld === "permission") return withheldInventoryPhoto(view, true);
+      return appliedWithoutPhoto(response.result === "bad_data");
+    }
+    if (response.result === "ok") {
+      if (response.data && state.selected?.inventory === view) renderInventoryPhoto(view, response);
+      result.message = verb === "inventory_add" ? `Se añadió ${payload.type} al inventario.` : `Se quitó ${payload.type} con todo su contenido.`;
+    } else if (result.consult && state.selected?.inventory === view) {
+      view.message = result.message;
+      view.error = true;
+      markInventoryStale(view);
+    }
+    return result;
+  } finally {
+    view.editing = false;
+    if (state.selected?.inventory === view) updateInventoryControls(view);
+  }
+}
+function removeInventoryItem(opener) {
+  const view = state.selected.inventory, entry = view.entries[view.index];
+  const place = entry.place ? cargoPosition(entry.place) : entry.slot;
+  const location = entry.parent === null ? place : place + " · " + view.entries[entry.parent].item.type;
+  const spec = {
+    view, verb: "inventory_remove", title: "Quitar del inventario", submit: "Quitar objeto",
+    description: `Se quitará ${entry.item.type} del inventario de ${view.name} (${location}). También se borrará todo su contenido, incluidos los cargadores y los adjuntos.`,
+    run: () => editInventory(spec, { type: entry.item.type, ...inventoryAddress(view, entry.item) }),
+  };
+  openAction(spec, opener);
+}
+function addInventoryItem(opener) {
+  const view = state.selected.inventory, item = view.entries?.[view.index]?.item;
+  const container = item && (item.cargo || item.attachments?.length) ? item : null;
+  const canTarget = container && (view.photo.source !== "disconnect" || container.path);
+  const destination = container ? `<fieldset class="presets"><legend>Destino</legend>
+    <label class="preset"><input class="sr-only" type="radio" name="destination" value="player" ${canTarget ? "" : "checked"}><span>Inventario del jugador</span></label>
+    <label class="preset"><input class="sr-only" type="radio" name="destination" value="container" ${canTarget ? "checked" : "disabled"}><span>Dentro de ${esc(container.type)}</span></label></fieldset>
+    ${canTarget ? "" : '<p class="meta">La foto no incluye la ruta del contenedor.</p>'}` : "";
+  const spec = {
+    view, verb: "inventory_add", title: "Añadir objeto", submit: "Añadir objeto",
+    description: `Se añadirá una pieza al inventario de ${view.name}.`,
+    fields: destination + `<div class="field class-field"><label for="inventory-class-input">Clase del objeto</label>
+      <div class="class-input">${icon("search")}<input id="inventory-class-input" name="type" type="text" required maxlength="64" pattern="[A-Za-z0-9_]{1,64}"
+        autocomplete="off" spellcheck="false" placeholder="Buscar o escribir la clase" aria-describedby="inventory-class-hint"
+        role="combobox" aria-autocomplete="list" aria-controls="inventory-class-list" aria-expanded="false">
+        <ul id="inventory-class-list" role="listbox" aria-label="Clases disponibles" hidden></ul></div>
+      <small id="inventory-class-hint" role="status">Consultando las clases disponibles…</small></div>
+      <label class="field">Cantidad (opcional)<input name="quantity" type="number" inputmode="numeric" min="1" max="1000000" step="1" placeholder="Por defecto">
+      <small>Unidades o munición de la pieza. Deja el campo vacío para usar la cantidad del mod.</small></label>`,
+    run: (values) => editInventory(spec, {
+      type: values.get("type"), quantity: values.get("quantity") ? Number(values.get("quantity")) : null,
+      ...(values.get("destination") === "container" ? inventoryAddress(view, container, true) : { parent_net: null }),
+    }),
+  };
+  openAction(spec, opener);
+  if (action === spec) bindInventorySearch();
+}
+function bindInventorySearch() {
+  const input = $("#inventory-class-input"), list = $("#inventory-class-list"), hint = $("#inventory-class-hint");
+  let version = 0, timer, active = -1, available = true;
+  function expand(show) {
+    list.hidden = !show || !list.childElementCount;
+    if (available) input.setAttribute("aria-expanded", String(!list.hidden));
+    if (list.hidden) {
+      list.children[active]?.setAttribute("aria-selected", "false");
+      active = -1;
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+  async function search(sequence) {
+    if (!input.isConnected || input.disabled || !$("#action-dialog").open) return;
+    try {
+      const data = await request("/api/inventory/classes?q=" + encodeURIComponent(input.value));
+      if (!input.isConnected || sequence !== version) return;
+      available = data.available;
+      if (!available) {
+        for (const attr of ["role", "aria-autocomplete", "aria-controls", "aria-expanded"]) input.removeAttribute(attr);
+        input.placeholder = "Escribe la clase exacta";
+        hint.textContent = "Escribe la clase exacta. Configura types_xml en [dayz] para activar el buscador.";
+        return;
+      }
+      list.innerHTML = data.classes.map((name, i) => `<li id="inventory-option-${i}" role="option" aria-selected="false">${esc(name)}</li>`).join("");
+      hint.textContent = data.total ? (data.total > data.classes.length ? `Primeras ${data.classes.length} de ${number.format(data.total)} clases.` :
+        data.total === 1 ? "Una clase disponible." : `${number.format(data.total)} clases disponibles.`) : "Sin coincidencias. Puedes escribir la clase exacta.";
+      expand(document.activeElement === input);
+    } catch (error) {
+      if (input.isConnected && sequence === version) hint.textContent = error.status === 403 ? error.message : "No se pudo cargar el catálogo. Puedes escribir la clase exacta.";
+    }
+  }
+  function choose(option) {
+    input.value = option.textContent;
+    input.setCustomValidity("");
+    expand(false);
+    hint.textContent = "Clase seleccionada.";
+  }
+  input.addEventListener("input", () => {
+    if (!available) return;
+    expand(false);
+    list.replaceChildren();
+    hint.textContent = "Buscando clases…";
+    clearTimeout(timer);
+    const sequence = ++version;
+    timer = setTimeout(() => search(sequence), 250);
+  });
+  input.addEventListener("blur", () => expand(false));
+  input.addEventListener("focus", () => expand(available));
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !list.hidden) {
+      event.preventDefault();
+      expand(false);
+    } else if (event.key === "Enter" && active >= 0) {
+      event.preventDefault();
+      choose(list.children[active]);
+    } else if (list.childElementCount && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      expand(true);
+      list.children[active]?.setAttribute("aria-selected", "false");
+      active = event.key === "ArrowDown" ? Math.min(active + 1, list.children.length - 1) : active <= 0 ? list.children.length - 1 : active - 1;
+      const option = list.children[active];
+      option.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    }
+  });
+  list.addEventListener("mousedown", (event) => event.preventDefault());
+  list.addEventListener("click", (event) => {
+    const option = event.target.closest("[role=option]");
+    if (option) choose(option);
+  });
+  input.addEventListener("invalid", () => input.setCustomValidity("Escribe una clase de hasta 64 letras, números o guiones bajos."));
+  input.focus();
+  search(version);
+}
+function cancelInventoryOrder(id, opener) {
+  const view = state.selected.inventory, orders = playerOrders(view.steam), row = orders.pending.get(id);
+  if (!row || row.cancelling || row.checking) return;
+  const spec = {
+    view, verb: "inventory_cancel", title: "Cancelar orden pendiente", submit: "Cancelar orden", dismiss: "Volver",
+    description: `Se solicitará cancelar la orden de ${inventoryActionNames[row.action].toLowerCase()} ${row.type} del jugador ${view.name}.`,
+    run: async () => {
+      await request(playerPath(view.steam, "inventory/pending/" + encodeURIComponent(id) + "/cancel"), { confirm: true });
+      spec.queueId = id;
+      const closed = orders.results.find((item) => item.id === id);
+      if (closed) return closed;
+      orders.version++;
+      if (orders.pending.has(id)) orders.pending.get(id).cancelling = true;
+      renderInventoryOrders(view);
+      return { message: "Cancelación solicitada. El mod confirmará el resultado.", tone: "warn" };
+    },
+  };
+  openAction(spec, opener);
 }
 
 let action = null;
 let sending = false;
+function renderActionSubmit(button, label, danger) {
+  button.className = "button " + (danger ? "danger-primary" : "accent");
+  put(button, (danger ? icon("alert") : "") + esc(label));
+}
 function openAction(spec, opener) {
   if (sending) { toast("Hay una orden en curso."); return; }
   action = spec;
+  $("#action-dialog").classList.toggle("inventory-action", !!spec.verb);
   $("#action-title").textContent = spec.title;
   $("#action-description").textContent = spec.description;
   $("#action-fields").innerHTML = spec.fields || "";
   $("#action-fields").hidden = false;
-  $("#action-cancel").textContent = "Cancelar";
+  $("#action-cancel").textContent = spec.dismiss || "Cancelar";
+  $("#action-consult").hidden = true;
   const submit = $("#action-submit");
-  submit.textContent = spec.submit;
+  renderActionSubmit(submit, spec.submit, !spec.positive && spec.verb !== "inventory_add");
   submit.hidden = false;
   submit.disabled = false;
   notice($("#action-status"), "");
   showDialog($("#action-dialog"), opener);
   ($("#action-fields").querySelector("input:not(:disabled), textarea") || $("#action-cancel")).focus();
 }
-function receipt(spec, message, tone) {
+function receipt(spec, message, tone, consult = false) {
   if (action !== spec || !$("#action-dialog").open) { toast(message, tone === "error"); return; }
   const status = $("#action-status");
   status.className = "notice " + tone;
   notice(status, message);
   $("#action-fields").hidden = true;
   $("#action-submit").hidden = true;
+  $("#action-consult").hidden = !consult || !!inventoryGate(spec.view, "inventory_snapshot");
+  if (spec.verb === "inventory_cancel") $("#action-dialog").opener = $("#inventory-orders-title");
+  if (spec.verb === "inventory_remove") $("#action-dialog").opener = $("#inventory-load");
   $("#action-cancel").textContent = "Cerrar";
   $("#action-cancel").focus();
 }
@@ -347,10 +1563,18 @@ async function submitAction(event) {
   notice($("#action-status"), "Enviando la orden…");
   try {
     const result = await spec.run(values);
-    receipt(spec, result.message, result.order ? "" : "success");
+    receipt(spec, result.message, result.tone || (result.order ? "" : "success"), result.consult);
     if (result.order) watchOrder(spec, result.order);
   } catch (error) {
-    receipt(spec, error.message, "error");
+    if (spec.incidentId && spec === action && $("#action-dialog").open && ![404, 409].includes(error.status)) {
+      $("#action-status").className = "notice error";
+      notice($("#action-status"), error.message);
+      form.elements.note.disabled = false;
+      $("#action-submit").disabled = false;
+      form.elements.note.focus();
+    } else {
+      receipt(spec, spec.verb ? inventoryEditFailure(error, spec.verb) : error.message, "error");
+    }
   } finally {
     sending = false;
     refresh();
@@ -434,18 +1658,43 @@ function groupAction(group, member, opener) {
   }, opener);
 }
 async function watchOrder(spec, id) {
-  const labels = { ok: "Orden aplicada", error: "La orden falló", cancelled: "Orden cancelada antes de aplicarse", unknown: "Resultado sin confirmar. Comprueba la lista de grupos" };
-  try {
-    for (let i = 0; i < 60; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      const data = await request("/api/orders/" + encodeURIComponent(id));
-      if (data.status === "pending") continue;
-      receipt(spec, spec.title + " · " + (labels[data.status] || data.status) + (data.detail ? ". " + data.detail : ""), data.status === "ok" ? "success" : "error");
+  const terminal = { ok: "Orden aplicada", error: "La orden falló", cancelled: "Orden cancelada" };
+  const waiting = { pending: "Orden enviada. Esperando la respuesta del mod.", queued: "La orden sigue en cola para el mod." };
+  const path = "/api/orders/" + encodeURIComponent(id);
+  let delay = 2000, retryDelay = 0, lastMessage = "";
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    let order;
+    try { order = await request(path); }
+    catch (error) {
+      if ([401, 403, 404].includes(error.status)) {
+        receipt(spec, "Se ha detenido el seguimiento. " + error.message, "error");
+        return;
+      }
+      retryDelay = Math.min(retryDelay ? retryDelay * 2 : 2000, 30000);
+      delay = retryDelay;
+      const message = `La orden ya se envió. Se reintentará la consulta en ${delay / 1000} s. ${error.message}`;
+      if (message !== lastMessage && (action === spec || retryDelay === 2000)) receipt(spec, message, "warn");
+      lastMessage = message;
+      continue;
+    }
+    retryDelay = 0;
+    const byline = orderByline(order.actor);
+    const late = deadlineOrder(order);
+    if (!late && Object.hasOwn(terminal, order.status)) {
+      const tone = order.status === "ok" ? "success" : order.status === "error" ? "error" : "warn";
+      receipt(spec, spec.title + " · " + terminal[order.status] + (order.detail ? ". " + order.detail : "") + byline, tone);
       refresh();
       return;
     }
-    receipt(spec, "Resultado pendiente de confirmación. Consulta el registro de auditoría.", "");
-  } catch (error) { receipt(spec, "No se pudo consultar la orden. " + error.message, "error"); }
+    const pending = order.status === "pending";
+    delay = pending ? 2000 : POLL_MS;
+    const status = late ? "Plazo vencido. Pendiente de conciliación con el mod." :
+      waiting[order.status] || "Resultado sin confirmar. El seguimiento continúa.";
+    const message = status + byline;
+    if (action === spec && message !== lastMessage) receipt(spec, message, pending ? "" : "warn");
+    lastMessage = message;
+  }
 }
 function detailAction(event) {
   const button = event.target.closest("button[data-action]");
@@ -457,7 +1706,7 @@ function detailAction(event) {
     groupAction(group, verb === "dissolve" ? null : member, button);
     return;
   }
-  const target = member || state.data?.players.find((p) => p.steam64 === id) || state.map?.players.find((p) => p.steam64 === id);
+  const target = member || state.selected.card || state.data?.players.find((p) => p.steam64 === id);
   if (!target || !id) return;
   if (verb === "ban") banPlayer(target, button);
   if (verb === "kick") kickPlayer(target, button);
@@ -470,9 +1719,133 @@ const hiddenTiers = new Set();
 const markers = new Map();
 const background = { configured: null, version: 0, bitmap: null, phase: "idle", retry: 0 };
 let mapFrame = 0, mapError = "", activeTip = null, drag = null;
+let eventPin = null, eventPinTimer = 0;
+const eventCategories = {
+  connection: ["Conexiones", "Conexión", "good"], death: ["Muertes", "Muerte", "bad"],
+  hit: ["Golpes", "Golpe", "warn"], build: ["Construcción", "Construcción"], item: ["Objetos", "Objeto"],
+  interaction: ["Interacciones", "Interacción"], other: ["Otros", "Otro"],
+};
+const serverEventLimit = 5000; // Capacidad del anillo de ServerLog.
+const eventClock = new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const eventRows = new Map(), hiddenEventCategories = new Set();
+let eventSince = null, eventRowId = 0, eventsError = "";
+function renderEventStatus() {
+  const list = $("#event-list");
+  list.hidden = !list.querySelector("li:not([hidden])");
+  let message = eventsError;
+  if (!message) {
+    if (eventSince === null) message = "Cargando eventos…";
+    else if (!eventRows.size) message = "Todavía no hay eventos del servidor.";
+    else if (hiddenEventCategories.size === Object.keys(eventCategories).length) message = "Selecciona una categoría para ver eventos.";
+    else if (list.hidden) message = "Sin eventos en las categorías seleccionadas.";
+  }
+  notice($("#events-status"), message);
+}
+function renderEventRow(row, entry) {
+  const [, label, tone] = eventCategories[entry.category];
+  const date = new Date(entry.t * 1000);
+  const time = `<time datetime="${date.toISOString()}" title="${esc(date.toLocaleDateString("es-ES"))}">${eventClock.format(date)}</time>`;
+  const who = entry.name || entry.steam64 ? playerLink(entry.steam64, entry.name, row.id + "-player") + " " : "";
+  const pos = entry.pos;
+  row.eventPos = Array.isArray(pos) && pos.length === 2 && pos.every(Number.isFinite) ? pos : null;
+  const locate = row.eventPos ? `<button type="button" class="event-locate" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}" data-focus="${row.id}-locate"${state.map ? "" : " disabled"}>${icon("map")}</button>` : "";
+  row.dataset.category = entry.category;
+  row.hidden = hiddenEventCategories.has(entry.category);
+  put(row, `<div class="event-meta">${time}${badge(label, tone)}${locate}</div><div class="event-summary">${who}${esc(entry.text)}</div>`);
+}
+function mergeServerEvents({ events, categories }) {
+  const list = $("#event-list");
+  // Conserva también la fracción visible de la primera fila que se está leyendo.
+  const anchor = list.scrollTop > 0 && Array.from(list.children).find((row) =>
+    !row.hidden && row.offsetTop + row.offsetHeight > list.scrollTop);
+  const offset = anchor ? anchor.offsetTop - list.scrollTop : 0;
+  const fresh = document.createDocumentFragment();
+  for (const entry of events.sort((a, b) => b.t - a.t)) {
+    // since incluye su segundo límite. El anillo identifica cada línea por (t, raw).
+    const key = entry.t + "|" + entry.raw;
+    let row = eventRows.get(key);
+    if (!row) {
+      row = document.createElement("li");
+      row.id = "server-event-" + ++eventRowId;
+      row.eventKey = key;
+      row.title = entry.raw;
+      eventRows.set(key, row);
+      fresh.append(row);
+    }
+    renderEventRow(row, entry);
+    eventSince = Math.max(eventSince ?? entry.t, entry.t);
+  }
+  list.prepend(fresh);
+  while (eventRows.size > serverEventLimit) {
+    const oldest = list.lastElementChild;
+    eventRows.delete(oldest.eventKey);
+    oldest.remove();
+  }
+  if (!eventRows.size) eventSince = 0;
+  if (anchor?.isConnected) list.scrollTop = anchor.offsetTop - offset;
+  for (const key of Object.keys(eventCategories)) setCount("#event-count-" + key, categories[key]);
+}
+function clearServerEvents() {
+  eventRows.clear();
+  $("#event-list").replaceChildren();
+  eventSince = null;
+  eventPin = null;
+  scheduleMap();
+  for (const key of Object.keys(eventCategories)) setCount("#event-count-" + key, null);
+}
+async function loadServerEvents(sequence) {
+  const params = new URLSearchParams({ limit: String(serverEventLimit) });
+  if (eventSince !== null) params.set("since", String(eventSince));
+  try {
+    let data = await request("/api/server-events?" + params);
+    if (sequence !== viewRequests.map) return;
+    const total = Object.values(data.categories).reduce((sum, count) => sum + count, 0);
+    // Un anillo continuo no encoge y devuelve la línea del cursor o alguna posterior.
+    if (total < eventRows.size || (eventRows.size && total && !data.events.length)) {
+      clearServerEvents();
+      if (data.events.length < total) {
+        params.set("since", "0");
+        data = await request("/api/server-events?" + params);
+        if (sequence !== viewRequests.map) return;
+      }
+    }
+    mergeServerEvents(data);
+    eventsError = "";
+  } catch (error) {
+    if (sequence !== viewRequests.map) return;
+    eventsError = "No se pudieron actualizar los eventos. " + error.message;
+    if (error.status === 401 || error.status === 403) clearServerEvents();
+  }
+  renderEventStatus();
+}
+function setupServerEvents() {
+  const filters = $("#event-filters"), list = $("#event-list");
+  filters.insertAdjacentHTML("beforeend", Object.entries(eventCategories).map(([key, [label]]) =>
+    `<label class="preset"><input type="checkbox" class="sr-only" value="${key}" aria-controls="event-list" checked><span>${label} <b id="event-count-${key}">—</b></span></label>`
+  ).join(""));
+  filters.addEventListener("change", ({ target }) => {
+    if (target.checked) hiddenEventCategories.delete(target.value); else hiddenEventCategories.add(target.value);
+    for (const row of eventRows.values()) row.hidden = hiddenEventCategories.has(row.dataset.category);
+    list.scrollTop = 0;
+    renderEventStatus();
+  });
+  list.addEventListener("click", (event) => {
+    if (!state.map || event.target.closest("[data-card], a[href]")) return;
+    const pos = event.target.closest("li")?.eventPos;
+    if (!pos) return;
+    [camera.x, camera.z] = pos;
+    eventPin = pos;
+    clearTimeout(eventPinTimer);
+    eventPinTimer = setTimeout(() => { eventPin = null; scheduleMap(); }, 4000);
+    scheduleMap();
+    const stage = $("#map-stage"), bounds = stage.getBoundingClientRect();
+    const center = bounds.top + bounds.height / 2;
+    if (center < 0 || center > window.innerHeight) stage.scrollIntoView({ block: "center" });
+  });
+}
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 function tierColor(tier) {
-  const palette = ["#f1bc72", "#8ccdea", "#c5a5ed", "#f29d9a", "#b8d487", "#f1abcb"];
+  const palette = ["var(--accent-ink)", "#8ccdea", "#c5a5ed", "var(--text)", "#b8d487", "#f1abcb"];
   return palette[Math.abs(Math.trunc(Number(tier) || 1) - 1) % palette.length];
 }
 function mapView() {
@@ -522,7 +1895,8 @@ function renderImageStatus() {
 }
 async function readBitmap(path) {
   const response = await fetch(path, { credentials: "same-origin", mode: "same-origin", cache: path.startsWith("/__client/") ? "no-store" : "default" });
-  if (response.status === 401 && path === "/api/map/image") location.assign("/login");
+  if (response.status === 401 && path === "/api/map/image") expiredSession();
+  if (response.status === 403 && path === "/api/map/image") toast(permissionMessage("Imagen del mapa."), true);
   if (response.status !== 200) return { status: response.status };
   return { bitmap: await createImageBitmap(await response.blob()) };
 }
@@ -580,10 +1954,10 @@ async function prepareImage(configured, retryMissing) {
 function drawGrid(ctx, view) {
   const { w, h, left, top, scale } = view;
   const size = camera.size, side = size * scale;
-  ctx.fillStyle = "#1e3033";
+  ctx.fillStyle = "#1a1a1a";
   ctx.fillRect(left, top, side, side);
   if (background.bitmap) ctx.drawImage(background.bitmap, left, top, side, side);
-  ctx.strokeStyle = "#65797b";
+  ctx.strokeStyle = "#888888";
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, side, side);
   ctx.save();
@@ -596,11 +1970,11 @@ function drawGrid(ctx, view) {
   const sw = worldAt(view, 0, h), ne = worldAt(view, w, 0);
   const labelY = clamp(Math.min(top + side, h) - 6, 12, h - 4);
   const labelX = Math.max(left, 0) + 4;
-  ctx.font = "11px Consolas, monospace";
+  ctx.font = '11px "Share Tech Mono", Consolas, monospace';
   const label = (value, x, y) => {
-    ctx.strokeStyle = "#172326"; ctx.lineWidth = 3;
+    ctx.strokeStyle = "#111111"; ctx.lineWidth = 3;
     ctx.strokeText(value, x, y);
-    ctx.fillStyle = "#cedbd8"; ctx.fillText(value, x, y);
+    ctx.fillStyle = "#f0ece4"; ctx.fillText(value, x, y);
   };
   function ticks(low, high, draw) {
     const first = Math.max(0, Math.ceil(low / step)), last = Math.floor(Math.min(size, high) / step);
@@ -608,7 +1982,7 @@ function drawGrid(ctx, view) {
   }
   function line(x1, y1, x2, y2, major) {
     ctx.beginPath();
-    ctx.strokeStyle = background.bitmap ? (major ? "rgba(227,242,241,.34)" : "rgba(227,242,241,.16)") : (major ? "#455d60" : "#334b4e");
+    ctx.strokeStyle = background.bitmap ? (major ? "rgba(240,236,228,.34)" : "rgba(240,236,228,.16)") : (major ? "#505050" : "#3a3a3a");
     ctx.lineWidth = 1; ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
   }
   ticks(sw.x, ne.x, (m, major) => {
@@ -651,7 +2025,7 @@ function syncMarkers(data) {
     node.setAttribute("aria-label", markerLabel(kind, item).replaceAll("\n", ". "));
     put(node, kind === "flag" ? icon("flag") : `<i class="key ${node.layer}" aria-hidden="true"></i>`);
     if (kind === "flag") node.style.color = tierColor(item.tier);
-    node.style.opacity = node.layer === "offline" ? String(.58 + .42 * Math.exp(-item.age_seconds / 86400)) : "1";
+    node.firstElementChild.style.opacity = node.layer === "offline" ? String(.58 + .42 * Math.exp(-item.age_seconds / 86400)) : "1";
   }
   for (const f of data.flags) sync("flag", f.group_id, f);
   for (const p of data.players) sync("player", p.uid, p);
@@ -666,6 +2040,9 @@ function renderTierLayers() {
   $$(".tier-color").forEach((node, i) => { node.style.color = tierColor(tiers[i]); });
 }
 function updateMap(data, error, retryImage) {
+  if (Boolean(data) !== Boolean(state.map)) {
+    for (const button of $$("#event-list .event-locate")) button.disabled = !data;
+  }
   state.map = data;
   mapError = error ? "No se pudo cargar el mapa. " + error.message : "";
   $("#world-size").textContent = data ? "Mundo de " + number.format(data.world_size / 1000) + " km por lado" : "";
@@ -702,9 +2079,16 @@ function drawMap() {
   ctx.setTransform(dpi, 0, 0, dpi, 0, 0);
   ctx.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
   let enabled = 0;
+  const pin = $("#event-pin");
+  pin.hidden = !eventPin || !state.map;
   if (state.map) {
     const view = mapView();
     drawGrid(ctx, view);
+    if (eventPin) {
+      const pt = project(view, eventPin[0], eventPin[1]);
+      pin.style.left = pt.x + "px";
+      pin.style.top = pt.y + "px";
+    }
     for (const node of markers.values()) {
       const item = node.item;
       const visible = layers[node.layer] && (node.layer !== "flags" || !hiddenTiers.has(item.tier));
@@ -714,7 +2098,8 @@ function drawMap() {
       if (!node.hidden) { node.style.left = pt.x + "px"; node.style.top = pt.y + "px"; }
     }
   }
-  const status = mapError || (!state.map ? "Cargando posiciones…" : !markers.size ? "Sin posiciones registradas." : !enabled ? "Sin marcadores en las capas visibles." : "");
+  const pinLabel = !pin.hidden ? `Posición del evento · X ${Math.round(eventPin[0])} · Z ${Math.round(eventPin[1])}` : "";
+  const status = mapError || pinLabel || (!state.map ? "Cargando posiciones…" : !markers.size ? "Sin posiciones registradas." : !enabled ? "Sin marcadores en las capas visibles." : "");
   const message = $("#map-status");
   if (message.textContent !== status || message.hidden !== !status) notice(message, status);
   $("#zoom-out").disabled = !state.map || camera.zoom <= 1;
@@ -729,6 +2114,7 @@ function stagePoint(event) {
 }
 function setupMap() {
   const stage = $("#map-stage");
+  setupServerEvents();
   new ResizeObserver(scheduleMap).observe(stage);
   $("#zoom-in").addEventListener("click", () => zoomMap(1.5));
   $("#zoom-out").addEventListener("click", () => zoomMap(1 / 1.5));
@@ -795,27 +2181,311 @@ function setupMap() {
   }
   container.addEventListener("click", (event) => {
     const node = event.target.closest("[data-marker]");
-    if (node) openDetail(node.layer === "flags" ? "group" : "player", node.dataset.id, node);
+    if (!node) return;
+    if (node.layer === "flags") openDetail("group", node.dataset.id, node);
+    else if (canOpenCard(node.item.steam64)) openDetail("player", node.item.steam64, node);
+    else { activeTip = node.dataset.marker; displayTip(); }
   });
 }
-const viewRequests = { audit: 0, map: 0, bans: 0 };
+const permissionNames = {
+  "players.view": "Ver jugadores y grupos", "map.view": "Ver el mapa", "inventory.view": "Consultar inventarios",
+  "inventory.edit": "Editar inventarios", "players.kick": "Expulsar jugadores", "players.ban": "Gestionar bans",
+  "players.reset": "Resetear personajes", "groups.manage": "Gestionar grupos", "incidents.view": "Ver incidencias",
+  "incidents.manage": "Resolver incidencias", "audit.view": "Ver sesiones y auditoría", "users.view": "Ver cuentas",
+  "perms.grant": "Gestionar permisos",
+};
+const roleTemplates = {
+  User: [],
+  Moderador: ["players.view", "map.view", "inventory.view", "incidents.view", "players.kick"],
+  Admin: Object.keys(permissionNames).filter((perm) => perm !== "perms.grant"),
+};
+let accessRows = [];
+let altView = null;
+function canManageAlts(user) {
+  return has("perms.grant") && (!user.owner || state.me.owner);
+}
+function altIdentity(steam, focus) {
+  const name = state.data?.players.find((p) => p.steam64 === steam)?.name
+    || accessRows.find((u) => u.steam64 === steam)?.name
+    || state.map?.players.find((p) => p.steam64 === steam)?.name
+    || (state.selected?.card?.steam64 === steam && state.selected.card.name)
+    || (state.me.steam64 === steam && state.me.name);
+  return (name ? esc(name) + " · " : "") + steamProfileLink(steam, focus);
+}
+function renderAltList(alts) {
+  const rows = alts.map((alt) => `<li><span>${altIdentity(alt, "alt-steam:" + alt)}</span>
+    <button class="button small danger" type="button" data-remove-alt="${esc(alt)}" data-focus="remove-alt:${esc(alt)}" aria-label="Quitar alternativa ${esc(alt)}">Quitar</button></li>`);
+  put($("#alt-list"), rows.join("") || '<li class="meta">Sin cuentas alternativas declaradas.</li>');
+}
+async function loadAltList(view) {
+  const sequence = ++view.sequence;
+  try {
+    const data = await request(view.path);
+    if (altView === view && sequence === view.sequence) renderAltList(data.alts);
+  } catch (error) {
+    if (altView === view && sequence === view.sequence) {
+      put($("#alt-list"), '<li class="notice error" role="status">' + linkedIds(error.receipt?.detail || error.message, "alt-list") + "</li>");
+    }
+  }
+}
+function openAltEditor(mount, user, path) {
+  altView = { steam64: user.steam64, path, sequence: 0 };
+  mount.append($("#alt-form"));
+  $("#alt-form").reset();
+  $("#alt-controls").disabled = false;
+  notice($("#alt-status"), "");
+  renderAltList(user.alts || []);
+  loadAltList(altView);
+}
+function editUserAlts(user, opener) {
+  if (!canManageAlts(user)) return;
+  put($("#user-alts-account"), altIdentity(user.steam64, "alt-account"));
+  openAltEditor($("#user-alts"), user, "/api/users/" + encodeURIComponent(user.steam64) + "/alts");
+  showDialog($("#user-alts-dialog"), opener);
+}
+async function changeAlt(alt, remove = false) {
+  const view = altView, controls = $("#alt-controls"), status = $("#alt-status");
+  if (!view || controls.disabled) return;
+  if (remove && !window.confirm(`¿Quitar ${alt} de las cuentas alternativas de ${view.steam64}?`)) return;
+  controls.disabled = true;
+  view.sequence++;
+  notice(status, "");
+  let refreshList = true;
+  try {
+    const result = remove ? await request(view.path + "/" + encodeURIComponent(alt), undefined, "DELETE")
+      : await request(view.path, { steam64: alt });
+    if (altView === view) {
+      if (!remove) $("#alt-form").reset();
+      status.className = "notice success";
+      notice(status, remove ? "Cuenta alternativa eliminada." : result.added ? "Cuenta alternativa añadida." : "Esta alternativa ya estaba declarada.");
+    }
+  } catch (error) {
+    refreshList = ![400, 401, 403, 409].includes(error.status);
+    const detail = error.receipt?.detail || error.message;
+    if (altView === view) {
+      status.className = "notice error";
+      notice(status, detail);
+    } else toast(detail, true);
+  } finally {
+    if (refreshList && state.tab === "access") loadView("access");
+    if (refreshList && altView?.steam64 === view.steam64) await loadAltList(altView);
+    if (altView === view) {
+      controls.disabled = false;
+      if (document.activeElement === document.body || document.activeElement === controls.closest("dialog")) {
+        $("#alt-form").elements.steam64.focus();
+      }
+    }
+  }
+}
+function editablePerms(user) {
+  if (!has("perms.grant") || user.owner || user.steam64 === state.me.steam64) return [];
+  return Object.keys(permissionNames).filter((perm) => has(perm) && (perm !== "perms.grant" || state.me.owner));
+}
+function renderAccess(users) {
+  accessRows = users;
+  setCount("#access-count", users.length);
+  put($("#access-body"), users.map((u) => {
+    const steam = esc(u.steam64);
+    const permissions = u.perms.length ? `<details class="permission-list"><summary>${u.perms.length} permisos</summary><ul>${u.perms.map((p) => "<li>" + esc(permissionNames[p] || p) + "</li>").join("")}</ul></details>` : '<span class="meta">Sin permisos</span>';
+    const edit = editablePerms(u).length ? `<button class="button small" data-user-edit="${steam}" data-focus="edit:${steam}" aria-haspopup="dialog">Editar permisos</button>` : "";
+    const manageAlts = canManageAlts(u) ? `<button class="button small" data-user-alts="${steam}" data-focus="manage-alts:${steam}" aria-haspopup="dialog">Gestionar alternativas</button>` : "";
+    const alts = u.alts?.length ? `<details class="permission-list"><summary data-focus="alts:${steam}">${u.alts.length} ${u.alts.length === 1 ? "alternativa" : "alternativas"}</summary>
+      <ul>${u.alts.map((alt) => "<li>" + altIdentity(alt, "access-alt:" + u.steam64 + ":" + alt) + "</li>").join("")}</ul></details>` : "";
+    const disable = state.me.owner && !u.owner && u.steam64 !== state.me.steam64 ? `<button class="button small ${u.disabled ? "" : "danger"}" data-user-disable="${steam}" data-focus="disable:${steam}" aria-haspopup="dialog">${u.disabled ? "Rehabilitar" : "Deshabilitar"}</button>` : "";
+    const account = accountCell(u.avatar_url, playerLink(u.steam64, u.name || "Sin nombre", "user:" + u.steam64), steamProfileLink(u.steam64, "user-steam:" + u.steam64));
+    return `<tr><td>${account}${alts}</td>
+      <td>${badge(u.disabled ? "Deshabilitada" : "Activa", u.disabled ? "bad" : "good")}${u.owner ? " " + badge("Dueño", "warn") : ""}</td>
+      <td class="mono">${esc(cardDate(u.last_login))}</td><td>${permissions}</td><td><div class="actions">${edit}${manageAlts}${disable}</div></td></tr>`;
+  }).join("") || empty(5, "Todavía no hay cuentas registradas."));
+}
+function updatePermissionSubmit() {
+  const removesGrant = !!$('#action-fields input[name="perm"][checked]:enabled:not(:checked)');
+  renderActionSubmit($("#action-submit"), removesGrant ? "Guardar y quitar permisos" : action.submit, removesGrant);
+}
+function editPermissions(user, opener) {
+  const allowed = editablePerms(user);
+  if (!allowed.length) return;
+  const templates = Object.entries(roleTemplates).filter(([, perms]) => perms.every((perm) => allowed.includes(perm)));
+  const shortcuts = '<fieldset class="template-tools"><legend>Plantillas</legend>' +
+    templates.map(([name]) => `<button class="button small" type="button" data-template="${name}">${name}</button>`).join(" ") + "</fieldset>";
+  const checks = Object.entries(permissionNames).map(([perm, label]) => `<label class="permission-choice">
+    <input type="checkbox" name="perm" value="${perm}"${user.perms.includes(perm) ? " checked" : ""}${allowed.includes(perm) ? "" : " disabled"}>
+    <span>${label}<small class="mono">${perm}</small></span></label>`).join("");
+  openAction({
+    title: "Editar permisos", description: (user.name || "Sin nombre") + " · " + user.steam64,
+    submit: "Guardar cambios", positive: true, fields: shortcuts + '<fieldset class="permissions-grid"><legend>Permisos de la cuenta</legend>' + checks + "</fieldset>",
+    run: async (values) => {
+      const desired = new Set(values.getAll("perm"));
+      const changes = allowed.filter((p) => desired.has(p) !== user.perms.includes(p));
+      const path = "/api/users/" + encodeURIComponent(user.steam64) + "/grants";
+      let completed = 0;
+      try {
+        for (const perm of changes) {
+          if (desired.has(perm)) await request(path, { perm });
+          else await request(path + "/" + encodeURIComponent(perm), undefined, "DELETE");
+          completed++;
+        }
+      } catch (error) {
+        throw new Error(`Cambios guardados: ${completed} de ${changes.length}. ${error.message}`);
+      }
+      return { message: changes.length ? "Permisos actualizados." : "Los permisos ya estaban al día." };
+    },
+  }, opener);
+}
+function disableUser(user, opener) {
+  if (!state.me.owner || user.owner || user.steam64 === state.me.steam64) return;
+  const disabled = !user.disabled;
+  openAction({
+    title: disabled ? "Deshabilitar cuenta" : "Rehabilitar cuenta", submit: disabled ? "Deshabilitar y cerrar sesiones" : "Rehabilitar", positive: !disabled,
+    description: `${user.name || user.steam64} · ${user.steam64}. ` + (disabled ? "Se cerrarán todas sus sesiones y se bloquearán los nuevos accesos." : "Podrá volver a entrar con Steam. Tendrá que iniciar una sesión nueva."),
+    run: async () => {
+      await request("/api/users/" + encodeURIComponent(user.steam64) + "/disable", { disabled });
+      return { message: disabled ? "Cuenta deshabilitada. Sus sesiones se han cerrado." : "Cuenta rehabilitada." };
+    },
+  }, opener);
+}
+const pageSize = 50;
+const pageState = Object.fromEntries(["audit", "sessions", "mine"].map((key) => [key, { cursors: [null], next: null, filters: {} }]));
+function renderPager(key, hidden = false) {
+  const page = pageState[key], bar = $("#pager-" + key);
+  bar.hidden = hidden || (page.cursors.length === 1 && page.next == null);
+  put(bar, `<span class="meta">Página ${page.cursors.length}</span><button class="button small" data-page="prev" data-focus="${key}-prev" ${page.cursors.length === 1 ? "disabled" : ""}>Anterior</button>
+    <button class="button small" data-page="next" data-focus="${key}-next" ${page.next == null ? "disabled" : ""}>Siguiente</button>`);
+}
+function slicePage(key, rows, cursor) {
+  const page = pageState[key], limited = rows.slice(0, pageSize);
+  page.next = rows.length > pageSize ? limited.at(-1)[cursor] : null;
+  renderPager(key);
+  return limited;
+}
+function historyPath(key) {
+  const page = pageState[key], params = new URLSearchParams(page.filters);
+  const before = page.cursors.at(-1);
+  params.set("limit", String(pageSize + 1));
+  if (before != null) params.set(key === "audit" ? "before_id" : "before", before);
+  return (key === "mine" ? "/api/me/sessions" : "/api/" + key) + "?" + params;
+}
+function sessionList(key, rows) {
+  const own = key === "mine", active = !own && pageState.sessions.filters.active === "1";
+  if (active) renderPager(key, true);
+  else rows = slicePage(key, rows, "created_at");
+  const me = state.me;
+  const html = rows.map((s) => {
+    const current = s.session_id === me.session.session_id;
+    const open = s.ended_at == null, canClose = !own && me.owner && open;
+    const self = own && s.steam64 && s.steam64 === me.steam64 ? me : null;
+    const name = s.name ?? self?.name;
+    const profile = steamProfileLink(s.steam64, key + ":" + s.session_id);
+    const who = s.steam64 ? esc(name) || profile : s.kind === "emergency" ? "Emergencia" : "Acceso local";
+    const detail = (s.steam64 && name ? profile + " · " : "") + esc(s.session_id);
+    const account = accountCell(s.avatar_url ?? self?.avatar_url, who + (current ? " " + badge("Esta sesión") : ""), detail);
+    const status = open ? badge("Activa", "good") : badge(endReasons[s.end_reason] || s.end_reason || unavailable);
+    const end = open ? "En curso" : cardDate(s.ended_at);
+    const close = canClose ? `<button class="button small danger" aria-haspopup="dialog" data-close-session="${esc(s.session_id)}" data-focus="close-session:${esc(s.session_id)}">Cerrar sesión</button>` : "";
+    return `<tr><td>${account}</td><td class="mono">${esc(s.ip || unavailable)}</td>
+      <td>${esc(cardDate(s.created_at))}</td><td>${esc(end)}</td><td>${status}</td>${!own && me.owner ? "<td>" + close + "</td>" : ""}</tr>`;
+  }).join("");
+  const emptyLabel = own && isPassword() ? "El modo contraseña no registra un historial personal." : "Sin sesiones para esta consulta.";
+  put($("#" + key + "-list"), html ? `<div class="table-wrap"><table aria-label="${own ? "Mis sesiones" : "Sesiones del panel"}"><thead><tr><th>Cuenta / Sesión</th><th>IP</th><th>Inicio (UTC)</th><th>Fin (UTC)</th><th>Estado o motivo</th>${!own && me.owner ? '<th><span class="sr-only">Gestión de sesión</span></th>' : ""}</tr></thead><tbody>${html}</tbody></table></div>` : '<p class="empty">' + emptyLabel + "</p>");
+}
+let mineSequence = 0;
+async function loadMySessions() {
+  const sequence = ++mineSequence;
+  try {
+    const data = await request(historyPath("mine"));
+    if (sequence !== mineSequence || !$("#my-sessions-dialog").open) return;
+    const rows = state.me.steam64 ? data.sessions : data.sessions.filter((s) => s.session_id === state.me.session.session_id);
+    sessionList("mine", rows);
+  } catch (error) {
+    if (sequence !== mineSequence) return;
+    put($("#mine-list"), '<p class="notice error">' + esc(error.message) + "</p>");
+    renderPager("mine", true);
+  }
+}
+function closePanelSession(button) {
+  const id = button.dataset.closeSession;
+  if (!state.me.owner || isPassword()) return;
+  const own = id === state.me.session.session_id;
+  openAction({
+    title: own ? "Cerrar tu sesión actual" : "Cerrar sesión del panel", submit: "Revocar sesión",
+    description: `Sesión ${id}. ` + (own ? "Tendrás que volver a iniciar sesión." : "La cuenta perderá acceso desde esa sesión y tendrá que volver a entrar."),
+    run: async () => {
+      await request("/api/sessions/" + encodeURIComponent(id) + "/close", {});
+      if (own) expiredSession();
+      return { message: "Sesión revocada." };
+    },
+  }, button);
+}
+function applyFilters(key) {
+  const form = $("#" + key + "-filters"), page = pageState[key];
+  if (!form.reportValidity()) return;
+  const params = {};
+  for (const [name, raw] of new FormData(form)) {
+    const value = raw.trim();
+    if (!value) continue;
+    if (name === "since" || name === "until") {
+      const date = new Date(value + "T00:00:00Z");
+      if (name === "until") date.setUTCDate(date.getUTCDate() + 1);
+      params[name] = date.toISOString();
+    } else params[name] = value;
+  }
+  page.filters = params;
+  page.cursors = [null]; page.next = null;
+  renderPager(key, true);
+  if (key === "audit") put($("#audit-body"), empty(6, "Buscando entradas…"));
+  else put($("#sessions-list"), '<p class="empty" role="status">Buscando sesiones…</p>');
+  loadView(key);
+}
+const viewRequests = { audit: 0, map: 0, bans: 0, incidents: 0, access: 0, sessions: 0 };
 async function loadView(name, retryImage = false) {
-  if (!Object.hasOwn(viewRequests, name)) return;
+  if (!allowedView(name) || !Object.hasOwn(viewRequests, name)) return;
   const sequence = ++viewRequests[name];
   const panel = $("#tab-" + name);
   panel.setAttribute("aria-busy", "true");
+  const eventsLoad = name === "map" ? loadServerEvents(sequence) : null;
   try {
-    const data = await request(name === "audit" ? "/api/audit?limit=200" : "/api/" + name);
+    let path = name === "audit" || name === "sessions" ? historyPath(name) : "/api/" + name;
+    if (name === "access") path = "/api/users";
+    if (name === "incidents") path = incidentsPath(incidentFilter(), $("#incident-severity").value);
+    const data = await request(path);
     if (sequence !== viewRequests[name]) return;
-    if (name === "audit") renderAudit(data.entries);
+    if (name === "access") renderAccess(data.users);
+    if (name === "sessions") sessionList(name, data.sessions);
+    if (name === "audit") renderAudit(slicePage(name, data.entries, "id"));
     if (name === "bans") renderBans(data);
     if (name === "map") updateMap(data, null, retryImage);
+    if (name === "incidents") {
+      inbox.counts = data.counts;
+      renderIncidentCounts();
+      renderIncidentRows(data.incidents);
+      renderIncidentSources(data);
+      await syncIncidentDetail(sequence);
+    }
   } catch (error) {
     if (sequence !== viewRequests[name]) return;
+    if (name === "access") { accessRows = []; setCount("#access-count", null); put($("#access-body"), empty(5, error.message, true)); }
     if (name === "audit") put($("#audit-body"), empty(6, "No se pudo cargar la auditoría. " + error.message, true));
+    if (name === "sessions") put($("#sessions-list"), '<p class="notice error">' + esc(error.message) + "</p>");
+    if (name === "sessions" || name === "audit") renderPager(name, true);
     if (name === "bans") renderBans(null, error);
     if (name === "map") updateMap(null, error, false);
+    if (name === "incidents") {
+      inbox.rows = [];
+      put($("#incidents-body"), empty(7, "No se pudo cargar la bandeja. " + error.message, true));
+      put($("#incidents-list-note"), "Bandeja sin actualizar");
+      $("#incidents-evaluated").textContent = "";
+      $("#incident-sources-status").textContent = "Sin actualizar";
+      put($("#incident-sources-body"), '<p class="meta">No se pudo consultar el estado de las reglas y la ingesta.</p>');
+      if (error.status === 403 && inbox.detail) {
+        inbox.detail = null;
+        $("#incident-detail").close();
+        $("#incident-proof").hidden = true;
+        put($("#incident-evidence"), "");
+        put($("#incident-raw"), "");
+      } else if (inbox.detail) renderIncidentDetail(inbox.detail, "Detalle sin actualizar. " + error.message);
+    }
   } finally {
+    if (eventsLoad) await eventsLoad;
     if (sequence === viewRequests[name]) panel.removeAttribute("aria-busy");
   }
 }
@@ -831,50 +2501,195 @@ async function refresh(retryImage = false) {
       const retryMissingImage = retryBackground;
       retryBackground = false;
       try {
-        state.data = await request("/api/state");
+        const me = await request("/api/me");
+        if (!state.me) configureAccount(me);
+        else if (accountAccess(me) !== accountAccess(state.me)) {
+          // Descarta también las fichas y los diálogos abiertos con los permisos anteriores.
+          reloadAccount(me);
+          return;
+        } else {
+          state.me = me;
+          renderAccountIdentity(me);
+        }
+        state.data = has("players.view") ? await request("/api/state") : null;
+        if (state.data?.me) { reloadAccount(); return; }
         state.error = "";
       } catch (error) { state.data = null; state.error = error.message; }
-      notice($("#state-error"), state.error ? "No se pudo actualizar el estado del servidor. " + state.error : "");
-      renderHealth(); renderPlayers(); renderGroups(); renderDetail();
+      notice($("#state-error"), state.error);
+      if (!state.me) { $("#startup-status").hidden = true; return; }
+      if (has("players.view")) { renderHealth(); renderPlayers(); renderGroups(); }
+      renderIncidentCounts(); renderDetail();
+      await refreshInventoryOrders();
       await loadView(state.tab, retryMissingImage);
+      await loadCard(state.selected);
+      if ($("#my-sessions-dialog").open) await loadMySessions();
+      if (altView && !$("#alt-controls").disabled) await loadAltList(altView);
     } while (refreshAgain);
   } finally {
     refreshing = false;
     $("#refresh").removeAttribute("aria-busy");
   }
 }
-function switchTab(name) {
+function switchTab(name, load = true) {
+  if (!allowedView(name)) return;
+  if (name === "self" && state.selected?.kind !== "self") selectOwnCard();
+  if (name !== "self" && state.selected?.kind === "self") {
+    state.selected = null;
+    $("#detail").append($("#detail-body"));
+  }
   state.tab = name;
-  renderHealth();
+  if (has("players.view")) renderHealth();
   for (const button of $$(".tab")) {
     const active = button.dataset.tab === name;
     button.setAttribute("aria-selected", String(active));
     button.tabIndex = active ? 0 : -1;
     $("#" + button.getAttribute("aria-controls")).hidden = !active;
-    if (active) document.title = button.textContent.trim() + " · SimpleGroup Panel";
   }
   activeTip = null;
   if (name === "map") scheduleMap();
-  loadView(name, true);
+  if (load && name === "self") loadCard(state.selected);
+  else if (load) loadView(name, true);
 }
-function setup() {
-  $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
-  const tabs = $$(".tab");
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => switchTab(tab.dataset.tab));
+function bindTabs(tabs, activate) {
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => activate(tab));
     tab.addEventListener("keydown", (event) => {
+      const visible = tabs.filter((button) => !button.hidden);
+      const index = visible.indexOf(tab);
       let next;
       switch (event.key) {
-        case "ArrowUp": case "ArrowLeft": next = (index - 1 + tabs.length) % tabs.length; break;
-        case "ArrowDown": case "ArrowRight": next = (index + 1) % tabs.length; break;
+        case "ArrowUp": case "ArrowLeft": next = (index - 1 + visible.length) % visible.length; break;
+        case "ArrowDown": case "ArrowRight": next = (index + 1) % visible.length; break;
         case "Home": next = 0; break;
-        case "End": next = tabs.length - 1; break;
+        case "End": next = visible.length - 1; break;
         default: return;
       }
       event.preventDefault();
-      tabs[next].focus();
-      switchTab(tabs[next].dataset.tab);
+      visible[next].focus();
+      activate(visible[next]);
     });
+  });
+}
+function setup() {
+  document.addEventListener("error", (event) => {
+    if (event.target instanceof HTMLImageElement && event.target.matches(".steam-avatar img")) event.target.remove();
+  }, true);
+  $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
+  pageState.sessions.filters = { active: "1" };
+  for (const key of ["sessions", "audit"]) {
+    const form = $("#" + key + "-filters");
+    form.addEventListener("submit", (event) => { event.preventDefault(); applyFilters(key); });
+    form.addEventListener("reset", () => setTimeout(() => {
+      if (key === "audit") form.elements.until.min = "";
+      applyFilters(key);
+    }, 0));
+  }
+  $("#sessions-filters").addEventListener("change", (event) => {
+    if (event.target.name === "active") applyFilters("sessions");
+  });
+  $("#audit-filters").addEventListener("input", (event) => {
+    if (event.target.name === "since") event.currentTarget.elements.until.min = event.target.value;
+  });
+  $("#audit-action-list").innerHTML = Object.entries(auditActions).map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join("");
+  for (const key of Object.keys(pageState)) {
+    $("#pager-" + key).addEventListener("click", (event) => {
+      const direction = event.target.closest("[data-page]")?.dataset.page, page = pageState[key];
+      if (direction === "next" && page.next != null) page.cursors.push(page.next);
+      else if (direction === "prev" && page.cursors.length > 1) page.cursors.pop();
+      else return;
+      page.next = null;
+      renderPager(key);
+      if (key === "mine") loadMySessions(); else loadView(key);
+    });
+  }
+  $("#my-sessions").addEventListener("click", (event) => {
+    pageState.mine.cursors = [null]; pageState.mine.next = null;
+    renderPager("mine");
+    put($("#mine-list"), '<p class="meta">Cargando sesiones…</p>');
+    const section = $("#my-alts");
+    section.hidden = !state.me.steam64;
+    if (!section.hidden) openAltEditor(section, state.me, "/api/me/alts");
+    showDialog($("#my-sessions-dialog"), event.currentTarget);
+    loadMySessions();
+  });
+  $("#alt-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (form.reportValidity()) changeAlt(form.elements.steam64.value);
+  });
+  $("#alt-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-remove-alt]");
+    if (button) changeAlt(button.dataset.removeAlt, true);
+  });
+  $("#sessions-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-close-session]");
+    if (button) closePanelSession(button);
+  });
+  const resetIncidentRows = () => {
+    inbox.rows = [];
+    put($("#incidents-body"), empty(7, "Cargando incidencias…"));
+    put($("#incidents-list-note"), "");
+  };
+  $("#open-incidents").addEventListener("click", () => {
+    const open = $("#incident-states input[value=open]");
+    open.checked = true;
+    $("#incident-severity").value = "";
+    resetIncidentRows();
+    switchTab("incidents");
+    open.focus();
+  });
+  $(".incident-filters").addEventListener("change", () => {
+    resetIncidentRows();
+    loadView("incidents");
+  });
+  $("#incidents-body").addEventListener("click", (event) => {
+    if (event.target.closest("[data-card], a[href]")) return;
+    const group = event.target.closest("[data-incident-group]");
+    if (group) { openDetail("group", group.dataset.incidentGroup, group); return; }
+    const row = event.target.closest("tr[data-incident]");
+    if (row) openIncident(inbox.rows.find((item) => item.id === Number(row.dataset.incident)), row.querySelector("button"));
+  });
+  $("#incident-seen").addEventListener("click", markIncidentSeen);
+  $("#incident-close").addEventListener("click", (event) => closeIncident(event.currentTarget));
+  $("#incident-profile").addEventListener("click", (event) => {
+    if (!inbox.detail) return;
+    const entity = incidentEntity(inbox.detail);
+    if (!entity.key) return;
+    if (state.selected?.id === entity.key && (state.selected.kind === "self" || $("#detail").open)) $("#incident-detail").close();
+    else openDetail(inbox.detail.entity.kind, entity.key, event.currentTarget);
+  });
+  bindTabs($$("#player-tabs [role=tab]"), switchPlayerTab);
+  bindTabs($$("#inventory-views [role=tab]"), switchInventoryMode);
+  $("#inventory-to-list").addEventListener("click", () => {
+    switchInventoryMode($("#inventory-tab-list"));
+    $("#inventory-tree [aria-pressed=true]")?.focus();
+  });
+  $("#inventory-to-slots").addEventListener("click", () => $("#inventory-doll [aria-pressed=true]")?.focus());
+  $("#inventory-load").addEventListener("click", consultInventory);
+  $("#inventory-add").addEventListener("click", (event) => addInventoryItem(event.currentTarget));
+  $("#inventory-remove").addEventListener("click", (event) => removeInventoryItem(event.currentTarget));
+  $("#inventory-orders-jump").addEventListener("click", () => $("#inventory-orders-title").focus());
+  $("#inventory-pending-list").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-inventory-cancel]");
+    if (button && !button.disabled) cancelInventoryOrder(button.dataset.inventoryCancel, button);
+  });
+  $("#action-consult").addEventListener("click", () => {
+    if (action?.view !== state.selected?.inventory) return;
+    $("#action-dialog").opener = $("#inventory-load");
+    $("#action-dialog").close();
+    consultInventory();
+  });
+  $("#inventory-layout").addEventListener("click", (event) => {
+    const slot = event.target.closest("button[data-doll-item]");
+    if (slot) {
+      selectInventoryItem(Number(slot.dataset.dollItem));
+      const heading = $("#inventory-detail-title");
+      heading.focus({ preventScroll: true });
+      if (getComputedStyle($("#inventory-inspector")).position === "static") heading.scrollIntoView({ block: "start" });
+      return;
+    }
+    const item = event.target.closest("button[data-inventory-item]");
+    if (item) selectInventoryItem(Number(item.dataset.inventoryItem), item);
   });
   const narrow = matchMedia("(max-width: 850px)");
   const orientTabs = () => $(".tabs").setAttribute("aria-orientation", narrow.matches ? "horizontal" : "vertical");
@@ -883,21 +2698,32 @@ function setup() {
   $("#search").addEventListener("input", (event) => { state.filter = event.target.value; renderPlayers(); });
   for (const [body, key] of [["#players-body", "player"], ["#groups-body", "group"]]) {
     $(body).addEventListener("click", (event) => {
+      if (event.target.closest("[data-card], a[href]")) return;
       const row = event.target.closest("tr[data-" + key + "]");
-      if (row) openDetail(key, row.dataset[key], row.querySelector("button"));
+      if (row?.querySelector("button")) openDetail(key, row.dataset[key], row.querySelector("button"));
     });
   }
   $("#guid-body").addEventListener("click", (event) => {
     const button = event.target.closest("[data-unban]");
     if (button) unban(button.dataset.unban, button);
   });
-  $("#detail-body").addEventListener("click", detailAction);
+  $("#detail-body").addEventListener("click", (event) => {
+    const link = event.target.closest("[data-card-incident]");
+    if (!link) { detailAction(event); return; }
+    const item = state.selected?.card?.admin?.incidents?.find((row) => row.id === Number(link.dataset.cardIncident));
+    if ($("#incident-detail").open && $("#detail").open) $("#detail").close();
+    openIncident(item, link);
+  });
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("button[data-card]");
+    if (link) openDetail("player", link.dataset.card, link);
+  });
   $("#open-health").addEventListener("click", () => showDialog($("#health-dialog"), $("#open-health")));
   for (const dialog of $$("dialog")) {
     $$("[data-close]", dialog).forEach((b) => b.addEventListener("click", () => dialog.close()));
     dialog.addEventListener("keydown", (event) => {
       if (event.key !== "Tab") return;
-      const controls = $$("button:enabled, input:enabled, textarea:enabled", dialog).filter((el) => el.getClientRects().length);
+      const controls = $$("a[href], button:enabled, input:enabled, textarea:enabled, select:enabled, summary", dialog).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
       const first = controls[0], last = controls.at(-1);
       const boundary = event.shiftKey ? first : last;
       if (boundary && document.activeElement === boundary) {
@@ -906,18 +2732,56 @@ function setup() {
       }
     });
     dialog.addEventListener("close", () => {
-      if (dialog === $("#detail")) state.selected = null;
+      if (dialog.open) return; // Un cierre anterior puede llegar después de reabrir la ficha.
+      if (dialog === $("#detail")) {
+        state.selected = null;
+        if (state.tab === "self") { selectOwnCard(); loadCard(state.selected); }
+      }
+      if (dialog === $("#incident-detail")) inbox.detail = null;
       if (dialog === $("#action-dialog")) action = null;
+      if (dialog.contains($("#alt-form"))) altView = null;
       recoverFocus(dialog.opener);
       if (document.activeElement === document.body) {
         const parent = $("dialog[open]");
-        (parent?.querySelector("[data-close]") || $("#nav-" + state.tab)).focus({ preventScroll: true });
+        const filter = dialog === $("#incident-detail") && $("#incident-states input:checked");
+        (parent?.querySelector("[data-close]") || filter || $("#nav-" + state.tab)).focus({ preventScroll: true });
       }
     });
   }
   const form = $("#action-form");
+  $("#access-body").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-user-edit], [data-user-alts], [data-user-disable]");
+    if (!button) return;
+    const { userEdit, userAlts, userDisable } = button.dataset;
+    const user = accessRows.find((u) => u.steam64 === (userEdit || userAlts || userDisable));
+    if (!user) return;
+    if (userAlts) editUserAlts(user, button);
+    else if (userEdit) editPermissions(user, button);
+    else disableUser(user, button);
+  });
+  form.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-template]");
+    if (!button || sending) return;
+    const perms = roleTemplates[button.dataset.template];
+    for (const input of $$('#action-fields input[name="perm"]:enabled')) {
+      if (button.dataset.template === "User") input.checked = false;
+      else if (perms.includes(input.value)) input.checked = true;
+    }
+    updatePermissionSubmit();
+    $("#action-status").className = "notice";
+    notice($("#action-status"), "Plantilla " + button.dataset.template + " seleccionada. Revisa los permisos y guarda los cambios.");
+  });
   form.addEventListener("submit", submitAction);
-  form.addEventListener("input", (event) => event.target.setCustomValidity(""));
+  form.addEventListener("input", (event) => {
+    const field = event.target;
+    field.setCustomValidity("");
+    if (field.name === "perm") updatePermissionSubmit();
+    if (action?.incidentId && field.name === "note") {
+      const length = [...field.value.trim()].length;
+      $("#incident-note-count").textContent = number.format(length);
+      if (length > 500) field.setCustomValidity("La nota admite hasta 500 caracteres.");
+    }
+  });
   form.addEventListener("change", (event) => {
     if (event.target.name !== "duration") return;
     const custom = event.target.value === "custom";
@@ -928,12 +2792,24 @@ function setup() {
   $("#logout").addEventListener("click", async () => {
     try {
       const response = await fetch("/logout", { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken() } });
-      if (!response.ok && response.status !== 401) throw new Error();
-      location.assign("/login");
-    } catch { toast("No se pudo cerrar la sesión. Vuelve a intentarlo.", true); }
+      if (response.status === 401) { expiredSession(); return; }
+      if (response.status === 403) throw new Error(permissionMessage((await response.json()).detail));
+      if (!response.ok) throw new Error("No se pudo cerrar la sesión. Vuelve a intentarlo.");
+      location.replace("/login");
+    } catch (error) { toast(error.message, true); }
   });
+  let lastTouch = -Infinity;
+  function touch(event) {
+    if (!event.isTrusted || !state.me || performance.now() - lastTouch < 60000) return;
+    lastTouch = performance.now();
+    request("/api/session/touch", {}).catch((error) => toast(error.message, true));
+  }
+  for (const type of ["pointerdown", "pointermove", "wheel", "keydown"]) {
+    document.addEventListener(type, touch, { passive: true });
+  }
   setupMap();
   refresh();
   setInterval(refresh, POLL_MS);
+  setInterval(updateInventoryAge, 1000);
 }
 setup();

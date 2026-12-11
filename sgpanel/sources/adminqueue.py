@@ -25,8 +25,36 @@ from typing import Any
 
 CONTRACT_VERSION = 1
 STATUS_VERSION = 1
+STATUS_VERSION_V2 = 2
 
 ACTIONS = ("remove_member", "dissolve_group")
+
+# Contrato v2 (docs/SPEC-V2.md §1): el mod v2 acepta órdenes v1 y v2 y anuncia
+# en `status.json` lo que sabe hacer. V2a: `inventory_snapshot`; V2b: edición
+# (`inventory_remove`, `inventory_add`) y cancelación de una pendiente.
+SNAPSHOT_ACTION = "inventory_snapshot"
+REMOVE_ACTION = "inventory_remove"
+ADD_ACTION = "inventory_add"
+CANCEL_ACTION = "inventory_cancel"
+V2_ACTIONS = (
+    "remove_member",
+    "dissolve_group",
+    "inventory_snapshot",
+    "inventory_remove",
+    "inventory_add",
+    "inventory_cancel",
+)
+ENQUEUE_ACTIONS = ACTIONS + (SNAPSHOT_ACTION, REMOVE_ACTION, ADD_ACTION, CANCEL_ACTION)
+# Acciones v2 cuyo jugador va en `m_PlayerUid` y el grupo vacío.
+PLAYER_ONLY_ACTIONS = (SNAPSHOT_ACTION, REMOVE_ACTION, ADD_ACTION, CANCEL_ACTION)
+
+# Contrato v2: `outbox/<id>.json` de más de 256 KB se trata como fallo.
+MAX_RESULT_BYTES = 256 * 1024
+# `m_Args` es un objeto pequeño de parámetros, no un blob.
+MAX_ARGS_BYTES = 16 * 1024
+
+# §1.5: resultado NO final. La orden espera en `pending/<steam64>/`.
+QUEUED_RESULT = "queued"
 
 # `<32 hex>` minúscula: lo que el mod acepta en el nombre del fichero.
 ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
@@ -65,6 +93,11 @@ def inbox_dir(profile_dir: str | Path | None) -> Path:
 
 def outbox_dir(profile_dir: str | Path | None) -> Path:
     return admin_dir(profile_dir) / "outbox"
+
+
+def pending_dir(profile_dir: str | Path | None) -> Path:
+    """`admin/pending/<steam64>/<id>.json`: cola del mod (§1.5). El panel solo lee."""
+    return admin_dir(profile_dir) / "pending"
 
 
 def status_path(profile_dir: str | Path | None) -> Path:
@@ -108,21 +141,48 @@ def _check_actor(actor: Any) -> str:
     return str("" if actor is None else actor).replace("\x00", "")[:ACTOR_MAX]
 
 
-def _validate(action: Any, group_id: Any, player_uid: Any) -> tuple[str, str, str]:
+def _check_args(args: Any, action: str) -> dict[str, Any]:
+    """`m_Args` es un objeto JSON pequeño; las órdenes v1 no lo llevan."""
+    if action in ACTIONS:
+        if args is not None:
+            raise AdminQueueError("las órdenes v1 no llevan m_Args")
+        return {}
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise AdminQueueError(f"m_Args debe ser un objeto JSON, no {type(args).__name__}")
+    if any(not isinstance(key, str) for key in args):
+        raise AdminQueueError("m_Args solo admite claves de texto")
+    try:
+        encoded = json.dumps(args, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise AdminQueueError(f"m_Args no se puede serializar: {exc}") from exc
+    if len(encoded) > MAX_ARGS_BYTES:
+        raise AdminQueueError(f"m_Args demasiado grande ({len(encoded)} bytes, límite {MAX_ARGS_BYTES})")
+    return args
+
+
+def _validate(action: Any, group_id: Any, player_uid: Any, args: Any = None) -> tuple[str, str, str, dict[str, Any]]:
     name = "" if action is None else str(action)
-    if name not in ACTIONS:
-        raise AdminQueueError(f"acción no soportada: {name!r} (usa {', '.join(ACTIONS)})")
-    return name, _check_group_id(group_id), _check_player_uid(player_uid, name)
+    if name not in ENQUEUE_ACTIONS:
+        raise AdminQueueError(f"acción no soportada: {name!r} (usa {', '.join(ENQUEUE_ACTIONS)})")
+    if name in PLAYER_ONLY_ACTIONS:
+        # El jugador va en m_PlayerUid (Steam64) y el grupo queda vacío.
+        if str("" if group_id is None else group_id) != "":
+            raise AdminQueueError(f"{name} no lleva m_GroupId")
+        return name, "", _check_player_uid(player_uid, name), _check_args(args, name)
+    return name, _check_group_id(group_id), _check_player_uid(player_uid, name), _check_args(args, name)
 
 
 # -- latido ----------------------------------------------------------------
 
 
 def channel_status(profile_dir: str | Path | None, now: float | None = None) -> dict[str, Any]:
-    """Estado del canal según `status.json` (contrato §`status.json`).
+    """Estado del canal según `status.json` (contrato §`status.json`, v1 y v2).
 
-    Vivo = el fichero existe, parsea, `m_Version == 1` y su mtime tiene como
-    mucho `3 * m_PollSeconds + 5` segundos. Nunca lanza: devuelve el motivo.
+    Vivo = el fichero existe, parsea, `m_Version` es 1 o 2 y su mtime tiene como
+    mucho `3 * m_PollSeconds + 5` segundos. En v1 las acciones son las dos de
+    siempre; en v2 el mod anuncia `m_Actions` y es obligatorio. Nunca lanza.
     """
     stamp = time.time() if now is None else float(now)
     status: dict[str, Any] = {
@@ -130,6 +190,8 @@ def channel_status(profile_dir: str | Path | None, now: float | None = None) -> 
         "reason": "",
         "poll_seconds": None,
         "age_seconds": None,
+        "version": None,
+        "actions": [],
     }
     try:
         path = status_path(profile_dir)
@@ -167,9 +229,30 @@ def channel_status(profile_dir: str | Path | None, now: float | None = None) -> 
         return status
 
     version = doc.get("m_Version")
-    if version != STATUS_VERSION:
-        status["reason"] = f"status.json con m_Version {version!r}: se espera {STATUS_VERSION} (actualiza panel y mod juntos)"
+    if isinstance(version, bool) or not isinstance(version, int) or version not in (STATUS_VERSION, STATUS_VERSION_V2):
+        status["reason"] = (
+            f"status.json con m_Version {version!r}: se espera {STATUS_VERSION} o {STATUS_VERSION_V2} "
+            "(actualiza panel y mod juntos)"
+        )
         return status
+
+    if version == STATUS_VERSION:
+        actions = list(ACTIONS)
+    else:
+        raw_actions = doc.get("m_Actions")
+        if (
+            not isinstance(raw_actions, list)
+            or not raw_actions
+            or any(not isinstance(item, str) or not item for item in raw_actions)
+        ):
+            status["reason"] = (
+                "status.json con m_Version 2 sin m_Actions válido (lista de acciones): actualiza el mod"
+            )
+            return status
+        actions = list(dict.fromkeys(raw_actions))
+
+    status["version"] = version
+    status["actions"] = actions
 
     poll = doc.get("m_PollSeconds")
     if isinstance(poll, bool) or not isinstance(poll, int) or not (1 <= poll <= 3600):
@@ -186,8 +269,19 @@ def channel_status(profile_dir: str | Path | None, now: float | None = None) -> 
         return status
 
     status["alive"] = True
-    status["reason"] = f"canal activo: el mod sondea cada {poll} s"
+    if version == STATUS_VERSION_V2:
+        status["reason"] = f"canal v2 activo: el mod sondea cada {poll} s y anuncia {len(actions)} acciones"
+    else:
+        status["reason"] = f"canal activo: el mod sondea cada {poll} s"
     return status
+
+
+def supports(status: dict[str, Any] | None, action: str) -> bool:
+    """True si el canal está vivo y el mod anuncia `action` en `m_Actions`."""
+    if not status or status.get("alive") is not True:
+        return False
+    actions = status.get("actions")
+    return isinstance(actions, list) and action in actions
 
 
 def result_wait_seconds(poll_seconds: int | None) -> float:
@@ -205,20 +299,28 @@ def enqueue(
     group_id: str,
     player_uid: str,
     actor: str,
+    args: dict[str, Any] | None = None,
 ) -> str:
-    """Valida y escribe `inbox/<id>.json` de forma atómica. Devuelve el id."""
-    name, group, uid = _validate(action, group_id, player_uid)
+    """Valida y escribe `inbox/<id>.json` de forma atómica. Devuelve el id.
+
+    Las acciones v1 escriben el mismo JSON de siempre (sin `m_Args`, con
+    `m_Version: 1`); `inventory_snapshot` escribe `m_Version: 2` y `m_Args`.
+    """
+    name, group, uid, parsed_args = _validate(action, group_id, player_uid, args)
     actor_text = _check_actor(actor)
 
     order_id = uuid.uuid4().hex
-    doc = {
-        "m_Version": CONTRACT_VERSION,
+    is_v2 = name not in ACTIONS
+    doc: dict[str, Any] = {
+        "m_Version": 2 if is_v2 else CONTRACT_VERSION,
         "m_Id": order_id,
         "m_Action": name,
         "m_GroupId": group,
         "m_PlayerUid": uid,
         "m_Actor": actor_text,
     }
+    if is_v2:
+        doc["m_Args"] = parsed_args
     payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
 
     directory = inbox_dir(profile_dir)
@@ -238,11 +340,26 @@ def enqueue(
 
 
 def read_result(profile_dir: str | Path | None, order_id: str) -> dict[str, Any] | None:
-    """`outbox/<id>.json` parseado y con `m_Id` correcto, o None (aún no hay)."""
+    """`outbox/<id>.json` parseado y con `m_Id` correcto, o None (aún no hay).
+
+    Devuelve el documento entero, incluido `m_Data` cuando el mod lo escribe.
+    Un fichero de más de 256 KB (contrato v2) se rechaza como `failed` sin
+    cargarlo en memoria, para que el panel no se coma un blob desmedido.
+    """
     try:
         path = outbox_dir(profile_dir) / f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    if size > MAX_RESULT_BYTES:
+        return {
+            "m_Id": order_id,
+            "m_Result": "failed",
+            "m_Detail": "snapshot too large",
+        }
     try:
         raw = path.read_bytes()
     except OSError:
@@ -287,7 +404,11 @@ def consume_result(profile_dir: str | Path | None, order_id: str) -> bool:
 
 
 def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: float | None = None) -> int:
-    """Borra los `outbox/*.json` con más de `max_age_days` días (mtime). Devuelve cuántos."""
+    """Borra los `outbox/*.json` con más de `max_age_days` días (mtime). Devuelve cuántos.
+
+    No borra los que digan `m_Result = "queued"`: esa orden sigue esperando al
+    jugador (§1.5) y su outbox es el único sitio donde llegará el resultado final.
+    """
     stamp = time.time() if now is None else float(now)
     try:
         directory = outbox_dir(profile_dir)
@@ -303,9 +424,21 @@ def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: f
         if not entry.name.endswith(".json") or not entry.is_file():
             continue
         try:
-            if entry.stat().st_mtime < with_age_limit:
-                entry.unlink()
-                removed += 1
+            if entry.stat().st_mtime >= with_age_limit:
+                continue
+            if _is_queued_result(entry):
+                continue
+            entry.unlink()
+            removed += 1
         except OSError:
             continue
     return removed
+
+
+def _is_queued_result(path: Path) -> bool:
+    """True si `outbox/<id>.json` contiene el resultado no final `queued`."""
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8-sig"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    return isinstance(doc, dict) and doc.get("m_Result") == QUEUED_RESULT

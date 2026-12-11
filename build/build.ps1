@@ -65,6 +65,7 @@ Step "Compilando sgpanel-server.exe (--onefile --console)"
     --specpath $SpecDir `
     --paths $Root `
     --collect-all uvicorn `
+    --collect-data tzdata `
     --add-data "$Root\sgpanel\static;sgpanel\static" `
     (Join-Path $BuildDir "entry_server.py")
 if ($LASTEXITCODE -ne 0) { Fail "PyInstaller (servidor) falló" }
@@ -91,6 +92,13 @@ Copy-Item -LiteralPath (Join-Path $Root "deploy\install-windows.ps1") -Destinati
 Copy-Item -LiteralPath (Join-Path $Root "deploy\install.cmd") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\uninstall.cmd") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\LEEME.txt") -Destination $ServerStage -Force
+# V3: despliegue tras Caddy (DEPLOY.md lo sigue el dueño en el servidor, sin el repo a mano).
+$V3Deploy = Join-Path $ServerStage "v3-deploy"
+New-Item -ItemType Directory -Force -Path $V3Deploy | Out-Null
+foreach ($f in @("Caddyfile", "DEPLOY.md", "New-PanelServiceAccount.ps1")) {
+    Copy-Item -LiteralPath (Join-Path $Root "deploy\$f") -Destination $V3Deploy -Force
+}
+Copy-Item -LiteralPath (Join-Path $Root "panel.example.toml") -Destination $V3Deploy -Force
 
 Copy-Item -LiteralPath (Join-Path $PyiDist "sgpanel-client.exe") -Destination $ClientStage -Force
 

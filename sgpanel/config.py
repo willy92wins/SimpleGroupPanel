@@ -6,10 +6,14 @@ Fail-closed: si `auth.password_hash` está vacío o falta `dayz.profile_dir`,
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python >= 3.11
     import tomllib
@@ -18,6 +22,13 @@ except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
 
 
 RESET_MODES = ("delete", "pending", "alive0", "update", "queued")
+# V3 §2: dos modos de acceso. «password» es la rama de compatibilidad V2.
+AUTH_MODES = ("steam", "password")
+# V3 §2: «proxy» = Caddy termina TLS y el panel escucha en loopback; «self» = V2.
+TLS_MODES = ("proxy", "self")
+CONFLICT_SCOPES = ("privileged", "all")
+# V3 §2 y §3: Steam64 sintáctico (sin la parte de cuenta individual de Steam).
+STEAM64_RE = re.compile(r"^7656119[0-9]{10}$")
 
 
 class ConfigError(Exception):
@@ -29,6 +40,12 @@ class ServerConfig:
     bind: str = "0.0.0.0"
     port: int = 8443
     data_dir: Path = Path("data")
+    # V3 §2: obligatoria con `mode = "steam"`; base de `openid.return_to`/`realm`.
+    public_url: str = ""
+    # V3 §2/§11: solo de estos peers se cree `X-Forwarded-For`.
+    trusted_proxies: tuple[str, ...] = ("127.0.0.1/32", "::1/128")
+    # V3 §2: «proxy» (Caddy termina TLS) | «self» (V2, certificado propio).
+    tls: str = "self"
 
 
 @dataclass
@@ -37,6 +54,42 @@ class AuthConfig:
     max_failures: int = 5
     lockout_minutes: int = 15
     session_hours: int = 12
+    # V3 §2: «steam» (V3) | «password» (V2, compatibilidad).
+    mode: str = "password"
+    # V3 §2/§4: dueños irrevocables. Vacío por defecto: en V2 no hay dueños.
+    owner_steam64: tuple[str, ...] = ()
+    # V3 §5: vencimiento de sesión por inactividad y en absoluto.
+    idle_minutes: int = 30
+    absolute_hours: int = 12
+    # V3 §12: permite `python -m sgpanel emergency-link`.
+    emergency_link: bool = False
+
+
+@dataclass
+class RateLimitConfig:
+    """V3 §11: límites por IP (y por Steam64, que aplica la capa web)."""
+
+    per_ip_per_minute: int = 120
+    login_per_ip_per_minute: int = 10
+
+
+@dataclass
+class ConflictConfig:
+    """V3 §10: alerta «conectado al panel y jugando»."""
+
+    # «privileged» = cuentas con algún permiso; «all» = todos.
+    scope: str = "privileged"
+    include_owner: bool = True
+    grace_seconds: int = 60
+    # >0 activa el aviso menor «salió del panel y entró al juego».
+    recent_logout_minutes: int = 0
+
+
+@dataclass
+class AuditConfig:
+    """V3 §6: retención de la auditoría (purga diaria)."""
+
+    retention_days: int = 180
 
 
 @dataclass
@@ -44,6 +97,12 @@ class DayzConfig:
     profile_dir: Path | None = None
     players_db: Path | None = None
     adm_glob: str = "*.ADM"
+    # V2b §8.3: `types.xml` de la misión (ruta o glob) para el buscador de clases.
+    types_xml: Path | None = None
+    # BRIEF h4-admtime: zona en la que DayZ escribe la hora del `.ADM`.
+    # "local" = la máquina del panel (que es la del servidor: lee sus ficheros);
+    # o un nombre IANA ("Europe/Madrid") vía `zoneinfo`.
+    adm_timezone: str = "local"
 
 
 @dataclass
@@ -59,6 +118,18 @@ class RconConfig:
 class ResetConfig:
     # Verificado en DayZ: "delete" es el modo por defecto (ver actions.reset_character).
     mode: str = "delete"
+
+
+@dataclass
+class IncidentsConfig:
+    """Umbrales de las reglas de la bandeja de incidencias (SPEC-V2 §4)."""
+
+    build_blocked_per_day: int = 20
+    # Soltar en sitio prohibido pasa jugando normal (el cliente no lo impide): umbral aparte.
+    drop_blocked_per_day: int = 60
+    flag_expiry_hours: float = 24.0
+    # Sondeo del motor de reglas (lifespan). Configurable para tests.
+    interval_seconds: float = 30.0
 
 
 @dataclass
@@ -78,6 +149,15 @@ class Config:
     rcon: RconConfig = field(default_factory=RconConfig)
     reset: ResetConfig = field(default_factory=ResetConfig)
     map: MapConfig = field(default_factory=MapConfig)
+    incidents: IncidentsConfig = field(default_factory=IncidentsConfig)
+    ratelimit: RateLimitConfig = field(default_factory=RateLimitConfig)
+    conflict: ConflictConfig = field(default_factory=ConflictConfig)
+    audit: AuditConfig = field(default_factory=AuditConfig)
+
+    @property
+    def auth_mode(self) -> str:
+        """Modo de acceso normalizado (`steam` | `password`)."""
+        return (self.auth.mode or "").strip().lower()
 
     # -- rutas derivadas -------------------------------------------------
     @property
@@ -122,25 +202,102 @@ class Config:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.backups_dir.mkdir(parents=True, exist_ok=True)
 
-    def validate(self) -> None:
+    def validate(self, *, effective_bind: str | None = None) -> None:
+        """Fail-closed (SPEC-V2 §2 + SPEC-V3 §2).
+
+        `effective_bind` permite comprobar el bind realmente usado cuando
+        `__main__.py` aplica `--host` después de cargar el fichero; sin él se
+        valida `server.bind`.
+        """
         problems: list[str] = []
+        mode = self.auth_mode
+
+        if mode not in AUTH_MODES:
+            problems.append(
+                f'auth.mode inválido: {self.auth.mode!r} (usa uno de {", ".join(AUTH_MODES)})'
+            )
 
         password_hash = (self.auth.password_hash or "").strip()
-        if not password_hash:
-            problems.append(
-                "auth.password_hash está vacío: genera uno con "
-                "`python -m sgpanel set-password` (nunca se sirve sin auth)"
-            )
-        elif not password_hash.startswith("$argon2"):
-            problems.append("auth.password_hash no parece un hash argon2 (debe empezar por $argon2)")
+        if mode == "password":
+            # Rama V2, sin cambios: el panel no arranca sin contraseña.
+            if not password_hash:
+                problems.append(
+                    "auth.password_hash está vacío: genera uno con "
+                    "`python -m sgpanel set-password` (nunca se sirve sin auth)"
+                )
+            elif not password_hash.startswith("$argon2"):
+                problems.append(
+                    "auth.password_hash no parece un hash argon2 (debe empezar por $argon2)"
+                )
 
         if self.dayz.profile_dir is None or str(self.dayz.profile_dir).strip() == "":
             problems.append("falta dayz.profile_dir (carpeta -profiles= del servidor)")
         elif not Path(self.dayz.profile_dir).is_dir():
             problems.append(f"dayz.profile_dir no es un directorio: {self.dayz.profile_dir}")
 
+        # BRIEF h4-admtime: la hora del ADM se lee en esta zona.
+        adm_timezone = (self.dayz.adm_timezone or "").strip() or "local"
+        if adm_timezone.lower() != "local":
+            try:
+                ZoneInfo(adm_timezone)
+            except (ZoneInfoNotFoundError, ValueError):
+                problems.append(
+                    f"dayz.adm_timezone desconocida: {self.dayz.adm_timezone!r} "
+                    '(usa "local" o un nombre IANA como "Europe/Madrid"; en Windows '
+                    "los nombres IANA necesitan el paquete tzdata)"
+                )
+
         if not (0 < int(self.server.port) < 65536):
             problems.append(f"server.port fuera de rango: {self.server.port}")
+
+        # -- V3 §2: bind efectivo y TLS ---------------------------------------
+        tls = (self.server.tls or "").strip().lower()
+        if tls not in TLS_MODES:
+            problems.append(
+                f'server.tls inválido: {self.server.tls!r} (usa uno de {", ".join(TLS_MODES)})'
+            )
+
+        bind = (effective_bind if effective_bind is not None else self.server.bind) or ""
+        bind = bind.strip()
+        if not bind:
+            problems.append("server.bind está vacío: indica una dirección (p. ej. 127.0.0.1)")
+        elif tls == "proxy" and not _is_loopback(bind):
+            problems.append(
+                f'server.tls = "proxy" exige server.bind en loopback (efectivo {bind!r}): '
+                "Caddy termina TLS y el panel no debe ser alcanzable directamente"
+            )
+
+        public_url = (self.server.public_url or "").strip()
+        if public_url:
+            problem = _public_url_problem(public_url)
+            if problem:
+                problems.append(f"server.public_url {problem}: {public_url!r}")
+        elif mode == "steam":
+            problems.append(
+                'auth.mode = "steam" exige server.public_url '
+                '(p. ej. "https://panel.example.duckdns.org")'
+            )
+
+        for entry in self.server.trusted_proxies:
+            if not _is_ip_or_cidr(entry):
+                problems.append(
+                    f"server.trusted_proxies tiene una entrada que no es IP/CIDR: {entry!r}"
+                )
+
+        # -- V3 §2: dueños (solo en modo steam, §4 dueños irrevocables) -------
+        if mode == "steam":
+            owners = [o.strip() for o in self.auth.owner_steam64 if o.strip()]
+            if not owners:
+                problems.append(
+                    'auth.mode = "steam" exige al menos un auth.owner_steam64 '
+                    "(Steam64 de los dueños irrevocables)"
+                )
+            invalid = [o for o in owners if not STEAM64_RE.match(o)]
+            if invalid:
+                problems.append(
+                    "auth.owner_steam64 contiene Steam64 no válidos "
+                    f"(^7656119[0-9]{{10}}$): {', '.join(invalid)}"
+                )
 
         if self.auth.max_failures < 1:
             problems.append("auth.max_failures debe ser >= 1")
@@ -148,6 +305,10 @@ class Config:
             problems.append("auth.lockout_minutes debe ser >= 1")
         if self.auth.session_hours < 1:
             problems.append("auth.session_hours debe ser >= 1")
+        if self.auth.idle_minutes < 1:
+            problems.append("auth.idle_minutes debe ser >= 1")
+        if self.auth.absolute_hours < 1:
+            problems.append("auth.absolute_hours debe ser >= 1")
 
         if self.reset.mode not in RESET_MODES:
             problems.append(
@@ -158,6 +319,52 @@ class Config:
             problems.append(f"map.world_size debe ser > 0: {self.map.world_size}")
         if self.map.image is not None and not Path(self.map.image).is_file():
             problems.append(f"map.image no existe o no es un fichero: {self.map.image}")
+
+        if self.incidents.drop_blocked_per_day < 1:
+            problems.append(
+                f"incidents.drop_blocked_per_day debe ser >= 1: {self.incidents.drop_blocked_per_day}"
+            )
+        if self.incidents.build_blocked_per_day < 1:
+            problems.append(
+                f"incidents.build_blocked_per_day debe ser >= 1: {self.incidents.build_blocked_per_day}"
+            )
+        if not self.incidents.flag_expiry_hours > 0:
+            problems.append(
+                f"incidents.flag_expiry_hours debe ser > 0: {self.incidents.flag_expiry_hours}"
+            )
+        if not self.incidents.interval_seconds > 0:
+            problems.append(
+                f"incidents.interval_seconds debe ser > 0: {self.incidents.interval_seconds}"
+            )
+
+        # -- V3 §2: secciones nuevas ------------------------------------------
+        if self.ratelimit.per_ip_per_minute < 1:
+            problems.append(
+                f"ratelimit.per_ip_per_minute debe ser >= 1: {self.ratelimit.per_ip_per_minute}"
+            )
+        if self.ratelimit.login_per_ip_per_minute < 1:
+            problems.append(
+                "ratelimit.login_per_ip_per_minute debe ser >= 1: "
+                f"{self.ratelimit.login_per_ip_per_minute}"
+            )
+
+        if self.conflict.scope not in CONFLICT_SCOPES:
+            problems.append(
+                f"conflict.scope inválido: {self.conflict.scope!r} "
+                f"(usa uno de {', '.join(CONFLICT_SCOPES)})"
+            )
+        if self.conflict.grace_seconds < 0:
+            problems.append(
+                f"conflict.grace_seconds debe ser >= 0: {self.conflict.grace_seconds}"
+            )
+        if self.conflict.recent_logout_minutes < 0:
+            problems.append(
+                "conflict.recent_logout_minutes debe ser >= 0: "
+                f"{self.conflict.recent_logout_minutes}"
+            )
+
+        if self.audit.retention_days < 1:
+            problems.append(f"audit.retention_days debe ser >= 1: {self.audit.retention_days}")
 
         if problems:
             raise ConfigError("\n".join(problems))
@@ -184,6 +391,70 @@ def _as_int(value: Any, where: str, default: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ConfigError(f"{where} debe ser un entero")
     return value
+
+
+def _as_float(value: Any, where: str, default: float) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where} debe ser un número")
+    return float(value)
+
+
+def _as_bool(value: Any, where: str, default: bool) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ConfigError(f"{where} debe ser true o false")
+    return value
+
+
+def _as_str_list(value: Any, where: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Lista TOML de textos → tupla sin espacios y sin elementos vacíos."""
+    if value is None:
+        return default
+    if not isinstance(value, (list, tuple)):
+        raise ConfigError(f"{where} debe ser una lista de textos")
+    out: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ConfigError(f"{where} debe ser una lista de textos (hay un {type(item).__name__})")
+        item = item.strip()
+        if item:
+            out.append(item)
+    return tuple(out)
+
+
+def _is_loopback(bind: str) -> bool:
+    """`127.0.0.0/8`, `::1` y `localhost` cuentan como loopback."""
+    value = (bind or "").strip()
+    if value.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_ip_or_cidr(entry: str) -> bool:
+    try:
+        ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return False
+    return True
+
+
+def _public_url_problem(url: str) -> str | None:
+    """Describe por qué `url` no sirve como `[server] public_url` (o None)."""
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https":
+        scheme = parts.scheme or "sin esquema"
+        return f'debe ser una URL https:// (es {scheme})'
+    if not parts.netloc:
+        return "no tiene host"
+    if parts.query or parts.fragment:
+        return "no debe llevar query ni fragmento"
+    return None
 
 
 def _resolve(value: Any, where: str, base: Path, default: str | None = None) -> Path | None:
@@ -218,23 +489,49 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     rcon = _section(doc, "rcon")
     reset = _section(doc, "reset")
     map_section = _section(doc, "map")
+    incidents = _section(doc, "incidents")
+    ratelimit = _section(doc, "ratelimit")
+    conflict = _section(doc, "conflict")
+    audit = _section(doc, "audit")
+
+    # §2: el modo se lee antes que `[server]` porque cambia sus valores por
+    # defecto. `password` reproduce V2 tal cual (0.0.0.0, TLS propio); `steam`
+    # asume Caddy delante (loopback, TLS en el proxy).
+    mode = (_as_str(auth.get("mode"), "auth.mode", "password") or "password").strip().lower()
+    default_bind = "127.0.0.1" if mode == "steam" else "0.0.0.0"
+    default_tls = "proxy" if mode == "steam" else "self"
 
     cfg = Config(path=cfg_path)
     cfg.server = ServerConfig(
-        bind=_as_str(server.get("bind"), "server.bind", "0.0.0.0"),
+        bind=_as_str(server.get("bind"), "server.bind", default_bind).strip(),
         port=_as_int(server.get("port"), "server.port", 8443),
         data_dir=_resolve(server.get("data_dir"), "server.data_dir", base, "data") or (base / "data"),
+        public_url=_as_str(server.get("public_url"), "server.public_url", "").strip().rstrip("/"),
+        trusted_proxies=_as_str_list(
+            server.get("trusted_proxies"),
+            "server.trusted_proxies",
+            ("127.0.0.1/32", "::1/128"),
+        ),
+        tls=(_as_str(server.get("tls"), "server.tls", default_tls) or default_tls).strip().lower(),
     )
     cfg.auth = AuthConfig(
         password_hash=_as_str(auth.get("password_hash"), "auth.password_hash", "").strip(),
         max_failures=_as_int(auth.get("max_failures"), "auth.max_failures", 5),
         lockout_minutes=_as_int(auth.get("lockout_minutes"), "auth.lockout_minutes", 15),
         session_hours=_as_int(auth.get("session_hours"), "auth.session_hours", 12),
+        mode=mode,
+        owner_steam64=_as_str_list(auth.get("owner_steam64"), "auth.owner_steam64", ()),
+        idle_minutes=_as_int(auth.get("idle_minutes"), "auth.idle_minutes", 30),
+        absolute_hours=_as_int(auth.get("absolute_hours"), "auth.absolute_hours", 12),
+        emergency_link=_as_bool(auth.get("emergency_link"), "auth.emergency_link", False),
     )
     cfg.dayz = DayzConfig(
         profile_dir=_resolve(dayz.get("profile_dir"), "dayz.profile_dir", base),
         players_db=_resolve(dayz.get("players_db"), "dayz.players_db", base),
         adm_glob=_as_str(dayz.get("adm_glob"), "dayz.adm_glob", "*.ADM") or "*.ADM",
+        types_xml=_resolve(dayz.get("types_xml"), "dayz.types_xml", base),
+        adm_timezone=_as_str(dayz.get("adm_timezone"), "dayz.adm_timezone", "local").strip()
+        or "local",
     )
     cfg.rcon = RconConfig(
         host=_as_str(rcon.get("host"), "rcon.host", "127.0.0.1"),
@@ -246,6 +543,41 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     cfg.map = MapConfig(
         world_size=_as_int(map_section.get("world_size"), "map.world_size", 15360),
         image=_resolve(map_section.get("image"), "map.image", base),
+    )
+    cfg.incidents = IncidentsConfig(
+        build_blocked_per_day=_as_int(
+            incidents.get("build_blocked_per_day"), "incidents.build_blocked_per_day", 20
+        ),
+        drop_blocked_per_day=_as_int(
+            incidents.get("drop_blocked_per_day"), "incidents.drop_blocked_per_day", 60
+        ),
+        flag_expiry_hours=_as_float(
+            incidents.get("flag_expiry_hours"), "incidents.flag_expiry_hours", 24.0
+        ),
+        interval_seconds=_as_float(
+            incidents.get("interval_seconds"), "incidents.interval_seconds", 30.0
+        ),
+    )
+    cfg.ratelimit = RateLimitConfig(
+        per_ip_per_minute=_as_int(
+            ratelimit.get("per_ip_per_minute"), "ratelimit.per_ip_per_minute", 120
+        ),
+        login_per_ip_per_minute=_as_int(
+            ratelimit.get("login_per_ip_per_minute"), "ratelimit.login_per_ip_per_minute", 10
+        ),
+    )
+    cfg.conflict = ConflictConfig(
+        scope=(_as_str(conflict.get("scope"), "conflict.scope", "privileged") or "privileged")
+        .strip()
+        .lower(),
+        include_owner=_as_bool(conflict.get("include_owner"), "conflict.include_owner", True),
+        grace_seconds=_as_int(conflict.get("grace_seconds"), "conflict.grace_seconds", 60),
+        recent_logout_minutes=_as_int(
+            conflict.get("recent_logout_minutes"), "conflict.recent_logout_minutes", 0
+        ),
+    )
+    cfg.audit = AuditConfig(
+        retention_days=_as_int(audit.get("retention_days"), "audit.retention_days", 180)
     )
 
     # El env gana sobre el fichero (SPEC §2).
