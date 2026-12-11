@@ -60,3 +60,66 @@ Lista viva: el dueño va añadiendo puntos. Las decisiones de diseño se cerraro
 - **Revisión de seguridad:** las herramientas de lectura en el agente son superficie nueva (rutas fuera de la
   carpeta, enlaces simbólicos y los secretos bloqueados). Llevan revisión de otra familia.
 - **Prueba real contra el GB10:** antes de darlo por hecho, comprobando ocupación con `gx10_occupancy.py`.
+
+## Arreglos del panel (despliegue real, 2026-12-12)
+
+### Datos de los servidores
+
+- **Jugadores en línea a 0 con 30-40 conectados.**
+  - `RconClient.command` (`sgpanel/rcon.py:253-294`) devuelve `""` sin error si se agota el tiempo, y el
+    agente lo publica como «RCon correcto, 0 jugadores».
+  - Al trocear BattlEye la respuesta, se pegan los trozos sin quitar su cabecera de 3 bytes (`00`, total,
+    índice) y sin ordenarlos.
+  - Arreglo:
+    - el tiempo agotado es un error;
+    - los trozos se reensamblan por índice;
+    - el número de conectados sale del latido de StorageLogger (`identities`) cuando RCon no da datos.
+- **Posiciones mal en el mapa en mapas que no son Chernarus:** el agente manda `world_size` 15360 por defecto
+  porque `install-agent.ps1` no escribe `[map] world_size`. Tamaños: Namalsk 12800 y The Moon 10240.
+- **La línea de FPS de la barra lateral desaparece:**
+  - solo se mide el servidor seleccionado;
+  - la línea se borra si la última lectura tiene más de 30 s;
+  - el sondeo va cada 15 s.
+
+  Arreglo: los FPS del último latido de cada servidor en `/api/servers` y refresco más frecuente de la barra.
+- **Nombres de Steam como «Sin nombre» o «Cuenta de Steam»:** hay que investigar el refresco de perfiles en el
+  central.
+
+### Interfaz
+
+- **Eventos del mapa:** un clic en el jugador abre su ficha y un clic en el evento centra el mapa en su
+  posición.
+- **«+2 objetos» y textos parecidos:** al pasar el ratón se ve el detalle.
+- **Lista de Jugadores:** un clic en el jugador abre su ficha.
+
+### Instaladores
+
+- **`install-windows.ps1`:**
+  - `Set-PrivateAcl` aplica herencia `(OI)(CI)` a un fichero, deja `panel.toml` sin ACL y falla
+    `check-config`;
+  - la comprobación final con `curl.exe` (Schannel) da 43/`000` contra TLS propio aunque el panel responde.
+- **`DEPLOY.md` §3:** Caddy para Windows se descarga como `.exe`, no como zip.
+- **`New-PanelServiceAccount.ps1`:**
+  - la descripción pasa de los 48 caracteres de `New-LocalUser`;
+  - con S4U da «Acceso denegado», pero el script dice «Hecho», sale con 0 y ya ha borrado la tarea anterior;
+  - no da lectura sobre un `panel.toml` sin herencia.
+- **`install-agent.ps1`:**
+  - dos agentes en una máquina chocan en carpeta, tarea, puerto e id;
+  - la parada del proceso busca por prefijo de ruta;
+  - no escribe `[map] world_size`.
+
+## Mod de servidor (StorageLogger): datos de jugadores sin SimpleGroup
+
+Los servidores sin SimpleGroup no tienen Steam64, nombre persistente ni posiciones fiables, porque `players.db`
+solo guarda el UID y el ADM solo cubre desde el último reinicio. Propuesta:
+
+1. Ampliar el contrato de StorageLogger (nuevo `schema`) con:
+   - la lista de conectados: Steam64, UID, nombre, posición, vivo y hora de conexión;
+   - un fichero persistente UID ↔ Steam64 ↔ nombre.
+2. Que el agente use esos datos primero, y RCon y el ADM solo como respaldo.
+3. Más adelante:
+   - eventos en JSONL estructurado;
+   - fotos de inventario y la cola de órdenes en el mod de servidor, con el mismo contrato.
+
+   Los grupos se quedan en SimpleGroup.
+4. Escritura atómica (el latido de hoy no lo es) y tamaño acotado.
