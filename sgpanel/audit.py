@@ -165,10 +165,13 @@ INVENTORY_OP_MIGRATIONS: dict[str, str] = {
 
 # Columnas que la V3 añade a `audit` (docs/SPEC-V3.md §6). Aditivas: las filas de
 # la V2 se quedan como están y reciben la cadena vacía; `actor` se mantiene.
+# `server_id` (Panel 2.0, F1) es NULL en lo global y el id del servidor en lo que
+# hace el central por un servidor concreto.
 AUDIT_MIGRATIONS: dict[str, str] = {
     "steam64": "TEXT NOT NULL DEFAULT ''",
     "session_id": "TEXT NOT NULL DEFAULT ''",
     "ip": "TEXT NOT NULL DEFAULT ''",
+    "server_id": "TEXT",
 }
 
 
@@ -177,6 +180,9 @@ AUDIT_MIGRATIONS: dict[str, str] = {
 INCIDENT_MIGRATIONS: dict[str, str] = {
     "first_event_at": "REAL",
     "last_event_at": "REAL",
+    # Panel 2.0 (F1): servidor de una incidencia propia del central (NULL en el
+    # panel 1.x y en las que no son de ningún servidor).
+    "server_id": "TEXT",
 }
 
 
@@ -328,7 +334,7 @@ def _iso(ts: float) -> str:
 # escritores de la V3 no hacen commit: escriben con la conexión del llamador
 # (contrato de `sgpanel/auditmodel.py`).
 
-AUDIT_QUERY_COLUMNS = "id, at, action, actor, steam64, session_id, ip, target, result, detail"
+AUDIT_QUERY_COLUMNS = "id, at, action, actor, steam64, session_id, ip, server_id, target, result, detail"
 AUDIT_QUERY_LIMIT_MAX = 500
 
 
@@ -369,21 +375,33 @@ def log_v3(
     result: str = "ok",
     detail: str = "",
     at: float | None = None,
+    server_id: str | None = None,
 ) -> int:
     """Como `log`, pero con las columnas de la V3. Devuelve el `id` de la fila.
 
     `actor` es el texto libre de la V2; `steam64`/`session_id`/`ip` son las
     columnas nuevas. No sustituye a `log`: ese sigue igual para no romper a los
-    llamadores de la V2.
+    llamadores de la V2. `server_id` (Panel 2.0) queda NULL en lo global.
     """
     stamp = time.time() if at is None else float(at)
     init_db(db_path)
     conn = connect(db_path)
     try:
         cursor = conn.execute(
-            "INSERT INTO audit (at, action, actor, steam64, session_id, ip, target, result, detail) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (stamp, action, actor, steam64, session_id, ip, target, result, detail),
+            "INSERT INTO audit (at, action, actor, steam64, session_id, ip, server_id, target, "
+            "result, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                stamp,
+                action,
+                actor,
+                steam64,
+                session_id,
+                ip,
+                None if server_id is None else str(server_id),
+                target,
+                result,
+                detail,
+            ),
         )
         conn.commit()
         return int(cursor.lastrowid or 0)
@@ -1053,7 +1071,7 @@ def events_of_type(
 
 INCIDENT_COLUMNS = (
     "id, rule, severity, entity_kind, entity_key, title, evidence, state, "
-    "opened_at, updated_at, closed_at, closed_by, note, first_event_at, last_event_at"
+    "opened_at, updated_at, closed_at, closed_by, note, first_event_at, last_event_at, server_id"
 )
 
 

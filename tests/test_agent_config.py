@@ -231,3 +231,14 @@ def test_agent_token_cli_prints_token_and_sha256(capsys: pytest.CaptureFixture[s
     assert len(token) >= 43  # 32 bytes en base64url
     assert len(digest) == 64 and all(character in "0123456789abcdef" for character in digest)
     assert hashlib.sha256(token.encode("utf-8")).hexdigest() == digest
+
+
+def test_agent_in_steam_mode_needs_no_public_url(tmp_path: Path) -> None:
+    """Regresión (devstack 2.0): el agente no sirve login; `public_url` no se exige."""
+    _token_file(tmp_path)
+    path = _toml(tmp_path, agent=_valid_agent())
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + '\n[auth]\nmode = "steam"\nowner_steam64 = ["76561190000000001"]\n', encoding="utf-8")
+    cfg = load_config(path, env={})
+    assert cfg.auth_mode == "steam"
+    cfg.validate()

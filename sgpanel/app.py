@@ -14,6 +14,7 @@ import datetime as dt
 import sqlite3
 import threading
 import time
+import types
 from typing import Any, Callable, Iterable
 
 from fastapi import FastAPI, Request
@@ -86,8 +87,15 @@ def _iso(value: dt.datetime | None) -> str | None:
     return value.isoformat(timespec="seconds") if value else None
 
 
-def _is_whitelisted(path: str, method: str) -> bool:
-    return (path, method.upper()) in WHITELIST or path.startswith(WHITELIST_PREFIXES)
+def _is_whitelisted(
+    path: str,
+    method: str,
+    whitelist: set[tuple[str, str]] | frozenset[tuple[str, str]] | None = None,
+    prefixes: tuple[str, ...] | None = None,
+) -> bool:
+    entries = WHITELIST if whitelist is None else whitelist
+    allowed_prefixes = WHITELIST_PREFIXES if prefixes is None else prefixes
+    return (path, method.upper()) in entries or path.startswith(allowed_prefixes)
 
 
 def _dependency_names(route: APIRoute) -> set[str]:
@@ -102,14 +110,23 @@ def is_route_protected(route: APIRoute) -> bool:
     return bool(_dependency_names(route) & POLICY_DEPENDENCIES)
 
 
-def unprotected_routes(app: FastAPI) -> list[tuple[str, str]]:
-    """Rutas fuera de la lista blanca que no exigen `require_session`."""
+def unprotected_routes(
+    app: FastAPI,
+    *,
+    whitelist: set[tuple[str, str]] | frozenset[tuple[str, str]] | None = None,
+    prefixes: tuple[str, ...] | None = None,
+) -> list[tuple[str, str]]:
+    """Rutas fuera de la lista blanca que no exigen `require_session`.
+
+    En modo central se le pasa la lista blanca ampliada con `/agent/v1/*` (esas
+    rutas se protegen con el Bearer, no con sesión).
+    """
     found: list[tuple[str, str]] = []
     for route in app.routes:
         if not isinstance(route, APIRoute):
             continue
         for method in sorted(route.methods or ()):
-            if _is_whitelisted(route.path, method):
+            if _is_whitelisted(route.path, method, whitelist, prefixes):
                 continue
             if not is_route_protected(route):
                 found.append((method, route.path))
@@ -186,12 +203,16 @@ class NetGate:
         clock: Callable[[], float],
         limiter_ip: netguard.RateLimiter,
         limiter_login: netguard.RateLimiter,
+        max_body_bytes: int = netguard.MAX_BODY_BYTES,
     ) -> None:
         self.app = app
         self.cfg = cfg
         self.clock = clock
         self.limiter_ip = limiter_ip
         self.limiter_login = limiter_login
+        # Panel 2.0 (F1): el central acepta cuerpos de agente de hasta 4 MiB; el
+        # panel 1.x mantiene su tope (64 KiB).
+        self.max_body_bytes = int(max_body_bytes)
         self.enforce_rate = cfg.auth_mode == "steam"
         # Subidas con el cuerpo pendiente, por IP. Vive en el bucle de eventos (mismo hilo).
         self._pending_bodies: dict[str, int] = {}
@@ -226,7 +247,7 @@ class NetGate:
                 return
 
         declared = headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > netguard.MAX_BODY_BYTES:
+        if declared and declared.isdigit() and int(declared) > self.max_body_bytes:
             await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
             return
 
@@ -243,7 +264,7 @@ class NetGate:
 
         try:
             body, too_big, disconnected = await asyncio.wait_for(
-                _read_body(receive, netguard.MAX_BODY_BYTES), BODY_READ_TIMEOUT_SECONDS
+                _read_body(receive, self.max_body_bytes), BODY_READ_TIMEOUT_SECONDS
             )
         except asyncio.TimeoutError:
             await _reject(send, scope, receive, 408, "el cuerpo de la petición tardó demasiado")
@@ -807,9 +828,20 @@ def create_app(
         from .agent.app import create_agent_app
 
         return create_agent_app(cfg)
-
-    panel = Panel(cfg)
     clock = clock if clock is not None else time.time
+    # Panel 2.0 (F1): en modo central no hay tailers, ni RCon, ni ficheros de
+    # DayZ. `Central` implementa lo que el `lifespan` y las rutas globales usan
+    # (`auth`, `fingerprint`, `maintenance`, `evaluate_incidents`).
+    central = None
+    if cfg.role == "central":
+        from .central import Central
+        from .central import config as central_config
+
+        central = Central(cfg, central_config.load(cfg), clock=clock)
+        panel: Any = central
+        queued_poll_interval = None  # la cola del mod no existe aquí
+    else:
+        panel = Panel(cfg)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -845,7 +877,10 @@ def create_app(
                 await asyncio.to_thread(panel.evaluate_incidents)
             except Exception:  # noqa: BLE001 - una BD rota no impide servir el panel
                 pass
-            incidents_task = asyncio.create_task(incidents.evaluate_poller(panel.incidents, interval))
+            # El central no tiene motor de reglas propio: su ciclo es `evaluate_incidents`
+            # (regla panel_while_playing entre servidores + retención de eventos).
+            engine = panel.incidents if central is None else types.SimpleNamespace(evaluate=central.evaluate_incidents)
+            incidents_task = asyncio.create_task(incidents.evaluate_poller(engine, interval))
             tasks.append(incidents_task)
 
         sweeper: asyncio.Task[None] | None = None
@@ -891,6 +926,8 @@ def create_app(
     # Estado que leen los routers a través de `sgpanel/deps.py`.
     app.state.panel = panel
     app.state.config = cfg
+    # Panel 2.0 (F1): None en standalone; en central, el estado del modo central.
+    app.state.central = central
     # Reloj del proceso (inyectable en tests) y límites en memoria de §11.
     app.state.clock = clock
     app.state.ratelimit_ip = netguard.RateLimiter(cfg.ratelimit.per_ip_per_minute)
@@ -915,7 +952,12 @@ def create_app(
         )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        if not request.cookies.get(CSRF_COOKIE) and request.url.path != "/login":
+        if (
+            not request.cookies.get(CSRF_COOKIE)
+            and request.url.path != "/login"
+            # Las rutas del agente no usan cookies ni CSRF (solo Bearer).
+            and not request.url.path.startswith("/agent/")
+        ):
             response.set_cookie(
                 CSRF_COOKIE,
                 new_csrf_token(),
@@ -928,6 +970,9 @@ def create_app(
         return response
 
     # Rutas: un router por área (`sgpanel/routes/`), en el orden de `ALL_ROUTERS`.
+    # En modo central solo se montan las globales (auth, usuarios, sesiones,
+    # auditoría) y las del central; las de 1.x que dependen de un servidor se
+    # sustituyen por respuestas 404 con la pista.
     #
     # Se aplanan las rutas en vez de usar `include_router`: el FastAPI de este
     # proyecto difiere la inclusión en envoltorios (`_IncludedRouter`) que no son
@@ -936,11 +981,36 @@ def create_app(
     # ruta sin `require_session`. `APIRouter` ya ha aplicado su prefijo y sus
     # dependencias al construir cada `APIRoute`, así que aplanar es equivalente a
     # lo que hacía `include_router` (que también solo copiaba las `APIRoute`).
-    for router in (*routes.ALL_ROUTERS, serverlog_router):
+    whitelist: set[tuple[str, str]] | frozenset[tuple[str, str]] = WHITELIST
+    whitelist_prefixes: tuple[str, ...] = WHITELIST_PREFIXES
+    max_body_bytes = netguard.MAX_BODY_BYTES
+    if central is not None:
+        from .central import api_agent
+        from .central import routes as central_routes
+
+        application_routers = (
+            routes.auth_pages_router,
+            routes.steam_auth.router,
+            routes.me.router,
+            routes.access.router,
+            routes.sessions.router,
+            routes.audit.router,
+            central_routes.router,
+            api_agent.router,
+        )
+        # Solo con `role == "central"`: las rutas del agente no usan cookie ni
+        # CSRF; se protegen con el Bearer (ver `central/api_agent.py`).
+        whitelist = WHITELIST | frozenset(api_agent.UNPROTECTED)
+        whitelist_prefixes = WHITELIST_PREFIXES + ("/agent/v1/",)
+        max_body_bytes = api_agent.MAX_BODY_BYTES
+    else:
+        application_routers = (*routes.ALL_ROUTERS, serverlog_router)
+
+    for router in application_routers:
         for route in router.routes:
             app.router.routes.append(route)
 
-    bad = unprotected_routes(app)
+    bad = unprotected_routes(app, whitelist=whitelist, prefixes=whitelist_prefixes)
     if bad:  # fail-closed en el propio arranque del objeto app
         raise RuntimeError(f"rutas sin auth fuera de la lista blanca: {bad}")
 
@@ -952,6 +1022,7 @@ def create_app(
         clock=clock,
         limiter_ip=app.state.ratelimit_ip,
         limiter_login=app.state.ratelimit_login,
+        max_body_bytes=max_body_bytes,
     )
 
     return app

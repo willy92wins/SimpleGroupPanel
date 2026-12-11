@@ -1,0 +1,281 @@
+"""Cola de órdenes del central (Panel 2.0, F1).
+
+Una cola por servidor, en memoria: las órdenes son de corta vida
+(`command_ttl_seconds`) y su resultado lo devuelve el agente por
+`POST /agent/v1/results`. El contrato fija:
+
+- `kind` y `args` de lista cerrada (un `kind` o unos `args` que no encajen no se
+  encolan);
+- entrega por long-poll: el agente recibe la orden en cuanto existe;
+- una orden se entrega hasta que llega su resultado;
+- resultados idempotentes: para un id ya terminado, el segundo se ignora;
+- pasado `expires_at`, la orden deja de entregarse y su estado es `expired`.
+
+Los avisos entre la ruta de la interfaz y la del agente usan
+`threading.Condition` (no un bucle de eventos): las rutas `async` esperan en
+`asyncio.to_thread`, así que el long-poll no bloquea el bucle de Uvicorn y la
+cola sirve igual con varios bucles/procesos de test.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from .config import COMMAND_WAIT_MAX, CentralSpec
+
+#: Forma de una cuenta de Steam (la misma de `[auth] owner_steam64`).
+STEAM64_RE = re.compile(r"^7656119[0-9]{10}$")
+
+#: Lista cerrada de `kind` y de sus `args` (contrato, «Allowed kind values»).
+COMMAND_ARGS: dict[str, frozenset[str]] = {
+    "kick": frozenset({"steam64", "reason"}),
+    "ban": frozenset({"steam64", "minutes", "reason"}),
+    "unban": frozenset({"guid"}),
+    "bans_list": frozenset(),
+}
+
+#: Permiso del panel que hace falta para consultar/emitir cada tipo de orden.
+COMMAND_PERMS: dict[str, str] = {
+    "kick": "players.kick",
+    "ban": "players.ban",
+    "unban": "players.ban",
+    "bans_list": "players.ban",
+}
+
+MAX_BAN_MINUTES = 5_256_000
+
+STATUS_PENDING = "pending"
+STATUS_DONE = "done"
+STATUS_EXPIRED = "expired"
+
+
+class InvalidCommand(ValueError):
+    """El `kind` o los `args` no encajan con la lista cerrada del contrato."""
+
+
+def iso_utc(epoch: float) -> str:
+    """ISO 8601 UTC con `Z` (el formato de `issued_at`/`expires_at`)."""
+    return dt.datetime.fromtimestamp(float(epoch), dt.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+@dataclass
+class Command:
+    """Una orden en la cola. `created`/`expires` son epoch; el JSON usa ISO."""
+
+    id: str
+    server_id: str
+    kind: str
+    args: dict[str, Any]
+    issued_by: str
+    created: float
+    expires: float
+    status: str = STATUS_PENDING
+    result: dict[str, Any] | None = None
+
+    def public(self) -> dict[str, Any]:
+        """Forma que recibe el agente (`tests/fixtures/agent/commands.json`)."""
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "args": dict(self.args),
+            "issued_by": self.issued_by,
+            "issued_at": iso_utc(self.created),
+            "expires_at": iso_utc(self.expires),
+        }
+
+    def state(self) -> dict[str, Any]:
+        """Forma que da `GET /api/servers/{id}/commands/{cid}`."""
+        item = self.public()
+        item.update(
+            {
+                "server_id": self.server_id,
+                "status": self.status,
+                "result": None if self.result is None else dict(self.result),
+            }
+        )
+        return item
+
+
+def validate_args(kind: str, args: dict[str, Any] | None) -> dict[str, Any]:
+    """Comprueba `kind` y `args` contra la lista cerrada; devuelve una copia.
+
+    La identidad (`steam64`) se valida aquí porque es lo que el agente no puede
+    resolver si llega mal; `reason` y `minutes` los vuelve a revisar el agente.
+    """
+    if kind not in COMMAND_ARGS:
+        raise InvalidCommand(f"kind desconocido: {kind!r}")
+    expected = COMMAND_ARGS[kind]
+    provided = set((args or {}).keys())
+    missing = sorted(expected - provided)
+    extra = sorted(provided - expected)
+    if missing or extra:
+        raise InvalidCommand(
+            f"args de {kind!r} inválidos (faltan {missing or '-'}, sobran {extra or '-'})"
+        )
+    clean = dict(args or {})
+    if "steam64" in expected:
+        text = str(clean["steam64"] if clean.get("steam64") is not None else "").strip()
+        if not STEAM64_RE.match(text):
+            raise InvalidCommand(f"steam64 inválido: {clean.get('steam64')!r}")
+        clean["steam64"] = text
+    if "guid" in expected:
+        text = str(clean["guid"] or "").strip().lower()
+        if len(text) != 32 or any(char not in "0123456789abcdef" for char in text):
+            raise InvalidCommand(f"guid inválido (32 hex): {clean['guid']!r}")
+        clean["guid"] = text
+    if "minutes" in expected:
+        value = clean["minutes"]
+        if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+            value = int(value.strip())
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise InvalidCommand("minutes debe ser un entero entre 0 y 5256000")
+        if value < 0 or value > MAX_BAN_MINUTES:
+            raise InvalidCommand(f"minutes fuera de rango [0, {MAX_BAN_MINUTES}]: {value}")
+        clean["minutes"] = value
+    if "reason" in expected:
+        value = clean.get("reason")
+        clean["reason"] = "" if value is None else str(value)
+    return clean
+
+
+class CommandQueue:
+    """Órdenes por servidor con long-poll, TTL y resultados idempotentes."""
+
+    def __init__(self, spec: CentralSpec, clock=time.time) -> None:
+        self.spec = spec
+        self._clock = clock
+        self._cond = threading.Condition()
+        self._commands: dict[str, Command] = {}
+        self._pending: dict[str, list[str]] = {server.id: [] for server in spec.servers}
+
+    # -- emisión ----------------------------------------------------------
+    def submit(
+        self,
+        server_id: str,
+        kind: str,
+        args: dict[str, Any] | None,
+        issued_by: str = "",
+    ) -> Command:
+        """Encola una orden. Lanza `InvalidCommand` si no encaja con el contrato."""
+        clean = validate_args(kind, args)
+        now = float(self._clock())
+        command = Command(
+            id="c_" + uuid.uuid4().hex,
+            server_id=server_id,
+            kind=kind,
+            args=clean,
+            issued_by=str(issued_by or ""),
+            created=now,
+            expires=now + float(self.spec.command_ttl_seconds),
+        )
+        with self._cond:
+            self._commands[command.id] = command
+            self._pending.setdefault(server_id, []).append(command.id)
+            self._cond.notify_all()
+        return command
+
+    # -- entrega al agente -------------------------------------------------
+    def wait_commands(self, server_id: str, wait: float) -> list[dict[str, Any]]:
+        """Long-poll: órdenes pendientes de ese servidor, o [] al vencer `wait`."""
+        try:
+            remaining = max(0.0, min(float(wait), COMMAND_WAIT_MAX))
+        except (TypeError, ValueError):
+            remaining = 0.0
+        deadline = time.monotonic() + remaining
+        with self._cond:
+            while True:
+                self._expire_locked()
+                pending = [
+                    self._commands[cid].public()
+                    for cid in self._pending.get(server_id, [])
+                    if self._commands[cid].status == STATUS_PENDING
+                ]
+                if pending:
+                    return pending
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return []
+                self._cond.wait(left)
+
+    # -- resultados --------------------------------------------------------
+    def record_results(self, server_id: str, results: list[Any]) -> int:
+        """Guarda resultados. Ignora ids desconocidos o ya terminados (idempotente)."""
+        stored = 0
+        with self._cond:
+            self._expire_locked()
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                cid = str(item.get("id") or "")
+                command = self._commands.get(cid)
+                if command is None or command.server_id != server_id:
+                    continue
+                if command.result is not None:
+                    continue
+                data = item.get("data")
+                command.result = {
+                    "ok": bool(item.get("ok")),
+                    "detail": str(item.get("detail") or ""),
+                    "data": data if isinstance(data, dict) else {},
+                }
+                command.status = STATUS_DONE
+                stored += 1
+            if stored:
+                self._cond.notify_all()
+        return stored
+
+    # -- consulta ----------------------------------------------------------
+    def wait_result(self, command_id: str, timeout: float) -> dict[str, Any] | None:
+        """Espera el resultado hasta `timeout` segundos; None si no llega."""
+        try:
+            remaining = max(0.0, float(timeout))
+        except (TypeError, ValueError):
+            remaining = 0.0
+        deadline = time.monotonic() + remaining
+        with self._cond:
+            while True:
+                self._expire_locked()
+                command = self._commands.get(command_id)
+                if command is None:
+                    return None
+                if command.result is not None:
+                    return command.state()
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                self._cond.wait(left)
+
+    def get(self, command_id: str) -> dict[str, Any] | None:
+        with self._cond:
+            self._expire_locked()
+            command = self._commands.get(command_id)
+            return None if command is None else command.state()
+
+    # -- vencimiento -------------------------------------------------------
+    def _expire_locked(self) -> None:
+        """Marca `expired` las órdenes cuya hora ya pasó (sin resultado)."""
+        now = float(self._clock())
+        changed = False
+        for command in self._commands.values():
+            if command.status != STATUS_PENDING or now < command.expires:
+                continue
+            command.status = STATUS_EXPIRED
+            command.result = {"ok": False, "detail": "expired", "data": {}}
+            changed = True
+        if changed:
+            self._cond.notify_all()
+
+
+def command_perm(kind: str) -> str:
+    """Permiso que exige el `kind` (p. ej. `players.kick`)."""
+    return COMMAND_PERMS.get(kind, "players.ban")

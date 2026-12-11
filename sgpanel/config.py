@@ -313,7 +313,8 @@ class Config:
             problem = _public_url_problem(public_url)
             if problem:
                 problems.append(f"server.public_url {problem}: {public_url!r}")
-        elif mode == "steam":
+        elif mode == "steam" and not is_agent:
+            # El agente no sirve login ni interfaz: no necesita URL pública.
             problems.append(
                 'auth.mode = "steam" exige server.public_url '
                 '(p. ej. "https://panel.example.duckdns.org")'

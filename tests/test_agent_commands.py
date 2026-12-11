@@ -94,7 +94,8 @@ def test_bans_list_returns_bans_data(executor: CommandExecutor) -> None:
 
     assert result["ok"] is True, result
     assert result["detail"] == ""
-    bans = result["data"]["bans"]
+    assert set(result["data"]) == {"guid_bans", "ip_bans"}  # contrato v1: lo mismo que GET /api/bans
+    bans = result["data"]["guid_bans"]
     assert bans[0]["guid"] == BE_GUID
     assert bans[0]["reason"] == "viejo"
     assert bans[0]["steam64"] == "76561190000000001"

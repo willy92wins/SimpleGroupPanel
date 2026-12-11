@@ -229,9 +229,9 @@ class CommandExecutor:
                 detail = "unbanned"
             else:  # bans_list
                 listed = actions.list_bans(self.cfg, self._groups_reader())
-                # Contrato: `data` es `{"bans": [...]}` con la forma de
-                # `GET /api/bans` (filas de bans por GUID).
-                data = {"bans": listed.get("guid_bans") or []}
+                # Contrato v1: `data` es lo que devuelve `actions.list_bans`
+                # (`guid_bans` e `ip_bans`), el mismo cuerpo que `GET /api/bans`.
+                data = {"guid_bans": listed.get("guid_bans") or [], "ip_bans": listed.get("ip_bans") or []}
                 detail = ""
         except actions.ActionError as exc:
             # Única familia de `detail` de error que define el contrato.

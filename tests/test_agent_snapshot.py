@@ -206,3 +206,20 @@ def test_serverlog_since_limit_advances_cursor(panel: FakePanel) -> None:
     assert len(items2) == 2
     assert cursor2 != cursor
     assert items2[0]["uid"] != items[0]["uid"]
+
+
+def test_each_event_item_carries_its_own_cursor(panel: FakePanel) -> None:
+    # Contrato v1: el central deduplica por (server_id, item.cursor).
+    _feed(
+        panel,
+        [
+            _line(1, 'Player "Dev" (id=uid-1 pos=<1.0, 2.0, 3.0>) is connected'),
+            _line(2, 'Player "Dev" (id=uid-1 pos=<1.0, 2.0, 3.0>) has been disconnected'),
+        ],
+    )
+    body = SnapshotBuilder(clock=lambda: NOW).build(panel, AGENT)
+    items = body["events"]["items"]
+    assert len(items) == 2
+    cursors = [item["cursor"] for item in items]
+    assert len(set(cursors)) == 2
+    assert cursors[-1] == body["events"]["cursor"]

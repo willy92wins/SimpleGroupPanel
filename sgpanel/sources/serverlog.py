@@ -646,7 +646,10 @@ class ServerLog:
                     continue
                 if len(rows) >= size:
                     break
-                rows.append(event.as_dict())
+                row = event.as_dict()
+                # Contrato v1: cada entrada lleva su propio cursor (deduplicación por entrada).
+                row["cursor"] = f"{self._boot}:{event.seq}"
+                rows.append(row)
                 last = event.seq
             if not rows and self._events:
                 # Nada nuevo: el cursor sigue siendo al menos el de la última
