@@ -667,10 +667,9 @@ function renderDetail() {
   $("#player-tab-inventory").hidden = !manages;
   if (!manages) { selected.inventory = null; switchPlayerTab($("#player-tab-summary")); return; }
   if (!selected.inventory) {
-    selected.inventory = { steam: card.steam64, name: card.name || card.steam64, pending: false, message: "" };
-    $("#inventory-layout").hidden = true;
-    $("#inventory-truncated").hidden = true;
-    for (const selector of ["#inventory-tree", "#inventory-object", "#inventory-cargo", "#inventory-pending-list", "#inventory-order-results"]) put($(selector), "");
+    selected.inventory = { steam: card.steam64, name: card.name || card.steam64, mode: "doll", pending: false, message: "" };
+    clearInventoryPhoto(selected.inventory);
+    for (const selector of ["#inventory-pending-list", "#inventory-order-results"]) put($(selector), "");
     $("#inventory-orders-summary").textContent = "";
     $("#inventory-orders-jump").hidden = true;
     notice($("#inventory-orders-error"), "");
@@ -846,8 +845,11 @@ const inventorySlots = {
   shoulder: "Hombro", melee: "Cuerpo a cuerpo", gloves: "Guantes", hips: "Cintura",
   armband: "Brazalete", mag: "Cargador", weaponmagazine: "Cargador", optic: "Óptica", weaponoptics: "Óptica",
 };
+function rawInventorySlot(item) {
+  return item.slot || item.path?.at(-1)?.slot || "";
+}
 function inventorySlot(item) {
-  const slot = item.slot || item.path?.at(-1)?.slot;
+  const slot = rawInventorySlot(item);
   if (!slot) return "Ranura sin especificar";
   const key = slot.toLowerCase();
   return Object.hasOwn(inventorySlots, key) ? inventorySlots[key] : slot;
@@ -887,12 +889,18 @@ function inventoryGate(view, verb) {
   return verb === "inventory_snapshot" ? inventoryUnsupported : `Esta versión del mod no permite ${inventoryVerbs[verb]}.`;
 }
 function updateInventoryControls(view) {
+  if (view.photo && !mayUseInventory(view)) clearInventoryPhoto(view);
   const gate = inventoryGate(view, "inventory_snapshot");
   const addGate = inventoryGate(view, "inventory_add"), removeGate = inventoryGate(view, "inventory_remove");
   const busy = view.pending || !!view.editing;
   const button = $("#inventory-load");
   button.hidden = !mayUseInventory(view);
-  $("#inventory-add").hidden = $("#inventory-remove").hidden = !mayUseInventory(view, true);
+  const editable = mayUseInventory(view, true);
+  const inDoll = view.mode === "doll" && !!view.photo;
+  $("#inventory-add").hidden = !editable || inDoll;
+  $("#inventory-list-actions").hidden = !editable || inDoll;
+  $("#inventory-remove").hidden = !editable || inDoll;
+  $("#inventory-to-list").textContent = editable ? "Editar en la lista" : "Ver en la lista";
   button.disabled = !!gate || !!view.editing;
   button.setAttribute("aria-disabled", String(!!gate || busy));
   button.setAttribute("aria-busy", String(view.pending));
@@ -980,6 +988,17 @@ function inventoryOrigin(photo, stale = false) {
 function markInventoryStale(view) {
   if (view.photo) put($("#inventory-origin"), inventoryOrigin(view.photo, true));
 }
+function clearInventoryPhoto(view) {
+  view.photo = null;
+  view.entries = null;
+  view.index = 0;
+  $("#inventory-layout").hidden = true;
+  $("#inventory-truncated").hidden = true;
+  $("#paperdoll-count").textContent = "";
+  for (const id of ["inventory-tree", "inventory-object", "inventory-cargo", "inventory-contents", "paperdoll-slots", "paperdoll-other-slots"]) {
+    put($("#" + id), "");
+  }
+}
 function withheldInventoryPhoto(view, applied) {
   const message = applied ? "Edición aplicada; la foto no se muestra porque ya no tienes permiso." :
     "La foto no se muestra porque ya no tienes permiso.";
@@ -996,6 +1015,87 @@ function inventoryQuantity(item) {
   return item.quantity == null ? null : String(item.quantity);
 }
 function cargoPosition(place) { return `Fila ${place.row + 1}, col. ${place.col + 1}`; }
+
+// Por filas, de izquierda a derecha. Las coordenadas pertenecen al SVG propio.
+const paperdollSlots = new Map([
+  ["headgear", ["Cabeza", 85, 24]],        ["eyewear", ["Gafas", 85, 44]],
+  ["mask", ["Cara / Máscara", 85, 57]],    ["back", ["Espalda", 108, 99]],
+  ["shoulder", ["Hombro · Shoulder", 52, 94]], ["melee", ["Hombro · Melee", 118, 94]],
+  ["body", ["Cuerpo", 85, 143]],           ["vest", ["Chaleco", 85, 112]],
+  ["armband", ["Brazalete", 43, 120]],     ["gloves", ["Manos · Guantes", 26, 201]],
+  ["hips", ["Cadera / Cinturón", 85, 195]], ["hands", ["En las manos", 145, 215]],
+  ["legs", ["Piernas", 70, 260]],          ["feet", ["Pies", 69, 402]],
+]);
+function paperdollSlotKey(view, item) {
+  if (item === view.photo.data.hands) return "hands";
+  const key = rawInventorySlot(item).toLowerCase();
+  if (key === "head") return "headgear";
+  if (key === "face") return "mask";
+  return key;
+}
+function inventoryItemName(item) {
+  return [item.display_name, item.displayName, item.name].find((name) => typeof name === "string" && name.trim()) || item.type;
+}
+// La foto da salud relativa. Los cortes corresponden a los valores de daño vanilla.
+const inventoryHealthLevels = [
+  [0, "ruined", "Ruinoso"], [0.3, "badly-damaged", "Muy dañado"], [0.5, "damaged", "Dañado"],
+  [0.7, "worn", "Usado"], [1, "pristine", "Prístino"],
+];
+function inventoryCondition(item) {
+  const health = item.health01;
+  const level = Number.isFinite(health) && inventoryHealthLevels.find(([limit]) => health <= limit);
+  const [, tone, label] = level || [null, "unknown", "Estado desconocido"];
+  return `<span class="inventory-condition ${tone}">${label}</span>`;
+}
+function containedLabel(view, entry) {
+  const n = entry.contained;
+  const partial = view.photo.data.truncated || entry.partial;
+  return `${n} ${n === 1 ? "objeto" : "objetos"}${partial ? (n === 1 ? " visible" : " visibles") : ""}`;
+}
+function renderPaperdoll(view) {
+  const slots = new Map(), other = [];
+  function occupied(label, index) {
+    const entry = view.entries[index], { item } = entry;
+    const count = item.cargo || entry.contained || entry.partial ? `<span class="slot-count">${containedLabel(view, entry)}</span>` : "";
+    return `<button type="button" class="paperdoll-slot occupied" data-doll-item="${index}" aria-controls="inventory-inspector" aria-pressed="false">
+      <span class="slot-label">${esc(label)}</span><strong>${esc(inventoryItemName(item))}</strong>
+      <span class="slot-meta">${inventoryCondition(item)}${count}</span></button>`;
+  }
+  view.entries.forEach(({ item, parent }, index) => {
+    if (parent !== null) return;
+    const key = paperdollSlotKey(view, item);
+    if (!paperdollSlots.has(key)) {
+      other.push(occupied(rawInventorySlot(item) || "Ranura sin especificar", index));
+      return;
+    }
+    if (!slots.has(key)) slots.set(key, []);
+    slots.get(key).push(occupied(paperdollSlots.get(key)[0], index));
+  });
+  const emptyLabel = view.photo.data.truncated ? "Sin confirmar" : "Vacía";
+  const rows = Array.from(paperdollSlots, ([key, [label]]) => {
+    const buttons = slots.get(key);
+    return buttons ? `<div class="paperdoll-stack">${buttons.join("")}</div>` :
+      `<div class="paperdoll-slot vacant"><span class="slot-label">${label}</span><span>${emptyLabel}</span></div>`;
+  });
+  put($("#paperdoll-slots"), rows.join(""));
+  put($("#paperdoll-other-slots"), other.join(""));
+  $("#paperdoll-other").hidden = !other.length;
+  const summary = view.photo.data.truncated ? "con objeto visible" : "ocupadas";
+  $("#paperdoll-count").textContent = `${slots.size} de ${paperdollSlots.size} ranuras ${summary}`;
+  $("#paperdoll-marker").setAttribute("visibility", "hidden");
+}
+function inventoryBranch(view, index) {
+  const { item, slot, parent, place, cargoNumber, children } = view.entries[index];
+  const location = place ? "Carga · " + cargoPosition(place) : parent !== null ? "Adjunto · " + slot : slot;
+  const health = inventoryHealth(item), quantity = inventoryQuantity(item);
+  const metrics = [health && "Salud " + health, quantity && "Cantidad " + quantity].filter(Boolean).join(" · ");
+  const reference = place ? `<span class="inventory-ref"><span class="sr-only">Objeto </span>${cargoNumber}</span> ` : "";
+  const hideSlot = parent === null && item === view.photo.data.hands;
+  return `<li><button type="button" class="inventory-item" data-inventory-item="${index}" aria-pressed="false">
+    <span class="${hideSlot ? "sr-only" : "inventory-location"}">${reference}${esc(location)}</span><strong>${esc(inventoryItemName(item))}</strong>
+    ${metrics ? '<span class="inventory-metrics">' + esc(metrics) + "</span>" : ""}</button>
+    ${children.length ? "<ul>" + children.map((child) => inventoryBranch(view, child)).join("") + "</ul>" : ""}</li>`;
+}
 function renderInventoryPhoto(view, photo) {
   const { hands, attachments, truncated } = photo.data;
   const previous = view.entries?.[view.index]?.item;
@@ -1005,27 +1105,23 @@ function renderInventoryPhoto(view, photo) {
   view.message = "";
   view.error = false;
   view.entries = [];
-  function branch(item, slot, parent = null, place = null, cargoNumber = null) {
+  function indexItem(item, slot, parent = null, place = null, cargoNumber = null) {
     const index = view.entries.length;
-    view.entries.push({ item, slot, parent, place, cargoNumber });
-    const location = place ? "Carga · " + cargoPosition(place) : parent !== null ? "Adjunto · " + slot : slot;
-    const health = inventoryHealth(item), quantity = inventoryQuantity(item);
-    const metrics = [health && "Salud " + health, quantity && "Cantidad " + quantity].filter(Boolean).join(" · ");
-    const children = (item.attachments || []).map((child) => branch(child, inventorySlot(child), index))
-      .concat((item.cargo?.items || []).map((cell, n) => branch(cell.item, "Carga", index, cell, n + 1)));
-    const reference = place ? `<span class="inventory-ref"><span class="sr-only">Objeto </span>${cargoNumber}</span> ` : "";
-    const hideSlot = parent === null && item === hands;
-    return `<li><button type="button" class="inventory-item" data-inventory-item="${index}" aria-pressed="false">
-      <span class="${hideSlot ? "sr-only" : "inventory-location"}">${reference}${esc(location)}</span><strong>${esc(item.type)}</strong>
-      ${metrics ? '<span class="inventory-metrics">' + esc(metrics) + "</span>" : ""}</button>
-      ${children.length ? '<ul>' + children.join("") + "</ul>" : ""}</li>`;
+    const entry = { item, slot, parent, place, cargoNumber, root: parent === null ? index : view.entries[parent].root };
+    view.entries.push(entry);
+    entry.children = (item.attachments || []).map((child) => indexItem(child, inventorySlot(child), index))
+      .concat((item.cargo?.items || []).map((cell, n) => indexItem(cell.item, "Carga", index, cell, n + 1)));
+    entry.contained = view.entries.length - index - 1;
+    entry.partial = item.truncated || entry.children.some((child) => view.entries[child].partial);
+    return index;
   }
-  const handsList = hands ? branch(hands, "Manos") : "";
-  const equipment = attachments.map((item) => branch(item, inventorySlot(item))).join("");
+  const handsList = hands ? inventoryBranch(view, indexItem(hands, "Manos")) : "";
+  const equipment = attachments.map((item) => inventoryBranch(view, indexItem(item, inventorySlot(item)))).join("");
   function section(title, rows, emptyLabel) {
     return `<section><h3>${title}</h3>${rows ? "<ul>" + rows + "</ul>" : '<p class="meta">' + emptyLabel + "</p>"}</section>`;
   }
   put($("#inventory-tree"), section("Manos", handsList, "Manos vacías.") + section("Equipo", equipment, "Sin equipo en las ranuras."));
+  renderPaperdoll(view);
   put($("#inventory-origin"), inventoryOrigin(photo));
   $("#inventory-truncated").hidden = !truncated;
   $("#inventory-inspector").hidden = !view.entries.length;
@@ -1034,7 +1130,7 @@ function renderInventoryPhoto(view, photo) {
   const selected = sameSource && previous?.[key] ? view.entries.findIndex(({ item }) =>
     item.type === previous.type && JSON.stringify(item[key]) === JSON.stringify(previous[key])) : -1;
   view.index = Math.max(0, selected);
-  if (view.entries.length) selectInventoryItem(view.index);
+  switchInventoryMode($("#inventory-tab-" + view.mode));
 }
 function renderInventoryCargo(view, owner) {
   const target = $("#inventory-cargo");
@@ -1062,16 +1158,55 @@ function renderInventoryCargo(view, owner) {
     cell.style.gridRow = `${p.row + 1} / span ${p.h}`;
   }
 }
+function switchInventoryMode(tab) {
+  const view = state.selected?.inventory;
+  if (!view?.photo) return;
+  view.mode = tab.id === "inventory-tab-doll" ? "doll" : "list";
+  $("#inventory-layout").dataset.view = view.mode;
+  for (const button of $$("#inventory-views [role=tab]")) {
+    const active = button === tab;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+    $("#" + button.getAttribute("aria-controls")).hidden = !active;
+  }
+  if (view.entries.length) selectInventoryItem(view.index);
+  else {
+    for (const id of ["inventory-object", "inventory-contents", "inventory-cargo"]) put($("#" + id), "");
+    updateInventoryControls(view);
+  }
+}
+function showPaperdollContents(view, rootIndex) {
+  const root = view.entries[rootIndex], { item, children } = root;
+  const position = paperdollSlots.get(paperdollSlotKey(view, item));
+  const marker = $("#paperdoll-marker");
+  marker.setAttribute("visibility", position ? "visible" : "hidden");
+  if (position) marker.setAttribute("transform", `translate(${position[1]} ${position[2]})`);
+  for (const button of $$("#inventory-doll [data-doll-item]")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.dollItem) === rootIndex));
+  }
+  const heading = rootIndex === view.index ? "Contenido" : "Contenido de " + inventoryItemName(item);
+  const empty = root.partial || view.photo.data.truncated ? "Sin objetos visibles en esta foto." : "Sin contenido.";
+  put($("#inventory-contents"), `<h4>${esc(heading)}</h4>` + (children.length ?
+    "<ul>" + children.map((child) => inventoryBranch(view, child)).join("") + "</ul>" : `<p class="meta">${empty}</p>`));
+}
 function selectInventoryItem(index, opener) {
   const view = state.selected?.inventory, entry = view?.entries?.[index];
   if (!entry) return;
   view.index = index;
   const { item, slot, parent, place } = entry;
-  const fields = [["Ranura", slot], ["Salud", inventoryHealth(item)], ["Cantidad", inventoryQuantity(item)], ["Net", item.net.join(", "), true]];
+  const doll = view.mode === "doll";
+  const name = doll ? inventoryItemName(item) : item.type;
+  const position = doll && parent === null ? paperdollSlots.get(paperdollSlotKey(view, item)) : null;
+  const fields = [["Ranura", position ? position[0] : slot], ["Salud", inventoryHealth(item)]];
+  if (!doll || inventoryQuantity(item) != null) fields.push(["Cantidad", inventoryQuantity(item)]);
+  if (name !== item.type) fields.push(["Clase", item.type, true]);
+  if (!doll) fields.push(["Net", item.net.join(", "), true]);
   if (parent !== null) fields.push(["Contenedor", view.entries[parent].item.type, true]);
   if (place) fields.push(["Posición", `${cargoPosition(place)} · ${place.w} × ${place.h}`]);
-  put($("#inventory-object"), `<h4 class="inventory-class"><span class="sr-only">Clase </span>${esc(item.type)}</h4>${facts(fields)}`);
-  renderInventoryCargo(view, item.cargo ? index : place ? parent : null);
+  put($("#inventory-object"), `<h4 class="inventory-class">${esc(name)}</h4>${doll ? inventoryCondition(item) : ""}${facts(fields)}`);
+  $("#inventory-doll-actions").hidden = $("#inventory-contents").hidden = !doll;
+  if (doll) showPaperdollContents(view, entry.root);
+  renderInventoryCargo(view, doll ? null : item.cargo ? index : place ? parent : null);
   for (const button of $$("#inventory-layout [data-inventory-item]")) {
     button.setAttribute("aria-pressed", String(Number(button.dataset.inventoryItem) === index));
   }
@@ -2524,6 +2659,12 @@ function setup() {
     else openDetail(inbox.detail.entity.kind, entity.key, event.currentTarget);
   });
   bindTabs($$("#player-tabs [role=tab]"), switchPlayerTab);
+  bindTabs($$("#inventory-views [role=tab]"), switchInventoryMode);
+  $("#inventory-to-list").addEventListener("click", () => {
+    switchInventoryMode($("#inventory-tab-list"));
+    $("#inventory-tree [aria-pressed=true]")?.focus();
+  });
+  $("#inventory-to-slots").addEventListener("click", () => $("#inventory-doll [aria-pressed=true]")?.focus());
   $("#inventory-load").addEventListener("click", consultInventory);
   $("#inventory-add").addEventListener("click", (event) => addInventoryItem(event.currentTarget));
   $("#inventory-remove").addEventListener("click", (event) => removeInventoryItem(event.currentTarget));
@@ -2539,6 +2680,14 @@ function setup() {
     consultInventory();
   });
   $("#inventory-layout").addEventListener("click", (event) => {
+    const slot = event.target.closest("button[data-doll-item]");
+    if (slot) {
+      selectInventoryItem(Number(slot.dataset.dollItem));
+      const heading = $("#inventory-detail-title");
+      heading.focus({ preventScroll: true });
+      if (getComputedStyle($("#inventory-inspector")).position === "static") heading.scrollIntoView({ block: "start" });
+      return;
+    }
     const item = event.target.closest("button[data-inventory-item]");
     if (item) selectInventoryItem(Number(item.dataset.inventoryItem), item);
   });

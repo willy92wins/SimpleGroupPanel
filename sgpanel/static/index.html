@@ -320,12 +320,62 @@
         <p id="inventory-status" role="status" aria-atomic="true"></p>
         <p id="inventory-truncated" class="notice warn" hidden>Inventario recortado (más de 400 objetos o 6 niveles).</p>
         <div id="inventory-layout" class="inventory-layout" hidden>
-          <div id="inventory-tree" class="inventory-tree"></div>
+          <div id="inventory-views" class="inventory-views" role="tablist" aria-label="Vista del inventario">
+            <button type="button" id="inventory-tab-doll" role="tab" aria-selected="true" aria-controls="inventory-doll"><span data-icon="user"></span>Muñeco</button>
+            <button type="button" id="inventory-tab-list" role="tab" aria-selected="false" aria-controls="inventory-tree" tabindex="-1"><span data-icon="log"></span>Lista</button>
+          </div>
+          <div id="inventory-doll" role="tabpanel" aria-labelledby="inventory-tab-doll">
+            <div class="paperdoll-board">
+              <div class="paperdoll-heading"><h3>Equipo</h3><span id="paperdoll-count"></span></div>
+              <div class="paperdoll-map">
+                <svg class="paperdoll-figure" viewBox="0 0 170 436" aria-hidden="true" focusable="false">
+                  <defs>
+                    <linearGradient id="figure-fabric" x2="1" y2=".18" gradientUnits="objectBoundingBox">
+                      <stop stop-color="#565650"/><stop offset=".48" stop-color="#424440"/><stop offset="1" stop-color="#323431"/>
+                    </linearGradient>
+                  </defs>
+                  <g class="figure-guides" fill="none">
+                    <path d="M85 8v408" stroke-dasharray="2 6"/>
+                    <path d="M9 33h12m128 0h12M9 110h12m128 0h12M9 202h12m128 0h12M9 310h12m128 0h12M9 416h12m128 0h12"/>
+                    <ellipse cx="85" cy="413" rx="51" ry="7"/>
+                  </g>
+                  <g stroke-linejoin="round" stroke-linecap="round">
+                    <g class="figure-silhouette" fill="url(#figure-fabric)">
+                      <path id="figure-arm" d="M55 87Q42 85 37 104L30 146Q30 153 26 162L18 192 16 201Q11 207 11 216L12 226Q14 231 17 227L19 224Q19 231 22 228L29 215Q33 207 29 201L42 173Q47 165 48 157L59 123 64 101Z"/>
+                      <use href="#figure-arm" transform="translate(170 0) scale(-1 1)"/>
+                      <path id="figure-boot" d="M65 378L80 378 78 396 81 404 80 410H55Q51 408 55 403L61 397Z"/>
+                      <use href="#figure-boot" transform="translate(170 0) scale(-1 1)"/>
+                      <path d="M58 185Q85 194 112 185Q117 209 114 233L108 277Q106 289 110 302Q112 315 108 331L102 382Q96 386 90 382L89 325Q92 310 89 295L85 247 81 295Q78 310 81 325L80 382Q74 386 68 382L62 331Q58 315 60 302Q64 289 62 277L56 233Q53 209 58 185Z"/>
+                      <path d="M76 58H94L97 78 104 84 85 99 66 84 73 78Z"/>
+                      <path d="M72 77Q78 84 85 86Q92 84 98 77L116 84Q128 88 129 101L123 123 113 128 107 158Q106 174 112 188Q100 195 85 195Q70 195 58 188Q64 174 63 158L57 128 47 123 41 101Q42 88 54 84Z"/>
+                      <path d="M67 39C67 24 74 16 85 16S103 24 103 39L102 52Q100 61 94 66L89 70Q85 72 81 70L76 66Q70 61 68 52Z"/>
+                    </g>
+                    <g class="figure-panels">
+                      <path d="M68 79Q78 91 85 92Q92 91 102 79M51 88Q58 98 57 112M119 88Q112 98 113 112M61 118Q73 123 81 119M109 118Q97 123 89 119M65 168Q76 172 83 171M67 175L78 178M58 196Q85 204 112 196"/>
+                      <path d="M58 207L68 218 74 219M112 207L102 218 96 219M85 202V222M58 236L66 240 69 271M112 236L104 240 101 271M62 302L71 297 78 300M108 302L99 297 92 300M65 395L77 396M105 395L93 396M53 406H79M117 406H91M18 194L29 197M152 194L141 197"/>
+                      <path d="M70 42L77 40 82 43M100 42L93 40 88 43M85 46L83 54 87 54M80 61H90"/>
+                    </g>
+                  </g>
+                  <g id="paperdoll-marker" visibility="hidden"><circle r="8"/><circle r="2.5"/></g>
+                </svg>
+                <div id="paperdoll-slots"></div>
+              </div>
+            </div>
+            <section id="paperdoll-other" aria-labelledby="paperdoll-other-title" hidden>
+              <h3 id="paperdoll-other-title">Otras</h3><div id="paperdoll-other-slots"></div>
+            </section>
+          </div>
+          <div id="inventory-tree" class="inventory-tree" role="tabpanel" aria-labelledby="inventory-tab-list" hidden></div>
           <section id="inventory-inspector" class="card" aria-labelledby="inventory-detail-title">
-            <h3 id="inventory-detail-title">Detalle del objeto</h3>
+            <h3 id="inventory-detail-title" tabindex="-1">Detalle del objeto</h3>
             <div id="inventory-object" aria-live="polite" aria-atomic="true"></div>
+            <div id="inventory-doll-actions" class="inventory-object-actions" hidden>
+              <button id="inventory-to-list" type="button" class="button small" aria-controls="inventory-tree">Ver en la lista</button>
+              <button id="inventory-to-slots" type="button" class="inventory-return" aria-controls="inventory-doll">Volver a las ranuras</button>
+            </div>
+            <div id="inventory-contents" class="inventory-tree" hidden></div>
             <div id="inventory-cargo"></div>
-            <div class="inventory-object-actions">
+            <div id="inventory-list-actions" class="inventory-object-actions">
               <button id="inventory-remove" type="button" class="button small danger" aria-haspopup="dialog"><span data-icon="minus"></span>Quitar del inventario</button>
               <p id="inventory-address-note" class="meta" hidden></p>
             </div>

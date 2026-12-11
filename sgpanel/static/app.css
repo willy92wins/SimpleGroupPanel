@@ -249,6 +249,71 @@ fieldset { padding: 0; border: 0; min-width: 0; }
 #inventory-load[aria-busy="true"] { color: var(--muted); cursor: progress; }
 #player-inventory .notice { margin-bottom: var(--s4); }
 .inventory-layout { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); align-items: start; gap: var(--s5); }
+.drawer.inventory-open:has(.inventory-layout[data-view="doll"]:not([hidden])) { width: min(1120px, 98vw); }
+.inventory-layout[data-view="doll"] { grid-template-columns: minmax(0, 1.85fr) minmax(245px, 1fr); }
+.inventory-views {
+  display: inline-flex; grid-column: 1 / -1; justify-self: start; gap: 3px; padding: 3px;
+  background: var(--inset); border: 1px solid var(--line); border-radius: var(--small-radius);
+}
+.inventory-views button {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 13px;
+  min-height: 34px; border: 1px solid transparent; border-radius: 4px; color: var(--muted);
+}
+.inventory-views .icon { width: 15px; height: 15px; }
+.inventory-views button:hover { color: var(--text); background: var(--raised); }
+.inventory-views [aria-selected="true"] { border-color: var(--accent-edge); color: var(--text); background: var(--accent-bg); }
+.inventory-views [aria-selected="true"] .icon { color: var(--accent-ink); }
+.paperdoll-board { border: 1px solid var(--line); border-radius: var(--radius); background: var(--inset); }
+.paperdoll-heading {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s2);
+  padding: 11px var(--s4); border-bottom: 1px solid var(--line);
+}
+.paperdoll-heading h3, .drawer .paperdoll-heading h3 { margin: 0; }
+.paperdoll-heading span { color: var(--muted); font-size: 12px; }
+.paperdoll-map {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 28%) minmax(0, 1fr);
+  gap: 6px 10px; padding: var(--s3); border-radius: 0 0 var(--radius) var(--radius);
+  background-image: linear-gradient(#ffffff04 1px, transparent 1px), linear-gradient(90deg, #ffffff04 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+#paperdoll-slots { display: contents; }
+.paperdoll-figure { grid-row: 1 / span 7; grid-column: 2; width: 100%; height: 100%; min-height: 0; }
+.figure-guides { stroke: #494542; }
+.figure-silhouette { stroke: #a59f94; stroke-width: 1.3; }
+.figure-panels { fill: none; stroke: #75736c; stroke-width: 1.3; }
+#paperdoll-marker circle:first-child { fill: var(--accent-bg); stroke: var(--accent-ink); stroke-width: 1.5; }
+#paperdoll-marker circle:last-child { fill: var(--accent-ink); }
+.paperdoll-stack, #paperdoll-other-slots { display: grid; gap: 6px; min-width: 0; }
+.paperdoll-slot {
+  position: relative; display: grid; align-content: center; gap: 2px; min-width: 0; min-height: 48px;
+  padding: 6px 10px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--surface); text-align: left; overflow-wrap: anywhere;
+}
+.slot-label { color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .035em; }
+.paperdoll-slot strong { font-size: 14px; line-height: 1.25; }
+.paperdoll-slot.vacant { color: var(--dim); background: var(--inset); border-style: dashed; font-size: 12px; }
+.paperdoll-slot.occupied { border-inline-start: 2px solid #827c73; }
+.paperdoll-slot.occupied:hover { border-color: var(--edge); background: var(--raised); }
+.paperdoll-slot.occupied[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent-edge); border-inline-start-color: var(--accent-ink); }
+.paperdoll-slot[aria-pressed="true"] .slot-label { color: var(--accent-ink); }
+.slot-meta { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; font-size: 11.5px; }
+.slot-count { color: var(--muted); }
+.inventory-condition { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); }
+.inventory-condition::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.inventory-condition.pristine { color: var(--green); }
+.inventory-condition.worn { color: #c4d29a; }
+.inventory-condition.damaged { color: #e7c283; }
+.inventory-condition.badly-damaged { color: #f0a184; }
+.inventory-condition.ruined { color: var(--danger); }
+.inventory-condition.ruined::before { border-radius: 1px; }
+#paperdoll-other h3 { margin: var(--s4) 0 var(--s2); }
+#paperdoll-other-slots { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
+#inventory-contents { padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); }
+#inventory-contents h4 { margin: 0 0 var(--s2); }
+#inventory-doll-actions { border: 0; padding-top: 0; }
+#inventory-to-list { color: var(--accent-ink); border-color: var(--accent-edge); }
+.inventory-return { color: var(--muted); font-size: 12px; padding: 6px 2px; text-decoration: underline; text-underline-offset: 3px; }
+#inventory-object > .inventory-condition { margin-top: 4px; font-size: 12px; }
 .inventory-tree { min-width: 0; }
 .inventory-tree h3, #inventory-inspector h3 { margin: 0; }
 .inventory-tree h3 { margin-bottom: var(--s2); }
@@ -455,6 +520,18 @@ tr[data-incident]:hover { background: var(--raised); }
   .metric { padding: 16px; gap: 12px; }
   .clock { max-width: 135px; white-space: normal; text-align: right; }
   .top-actions { gap: var(--s3); }
+}
+@media (max-width: 850px), (pointer: coarse) and (max-width: 1000px) {
+  .inventory-layout[data-view="doll"] { grid-template-columns: minmax(0, 1fr); }
+  .inventory-layout[data-view="doll"] #inventory-inspector { position: static; }
+  .paperdoll-map, #paperdoll-other-slots { grid-template-columns: minmax(0, 1fr); }
+  .paperdoll-figure { display: none; }
+  .paperdoll-slot { grid-template-columns: minmax(92px, .88fr) minmax(0, 1.12fr); align-items: center; gap: 1px 9px; }
+  .paperdoll-slot .slot-label { grid-column: 1; grid-row: 1 / span 2; font-size: 12px; }
+  .paperdoll-slot strong, .paperdoll-slot .slot-meta { grid-column: 2; }
+  .paperdoll-slot.vacant { min-height: 40px; }
+  #inventory-contents { max-height: none; overflow: visible; }
+  .inventory-return, #inventory-to-list { min-height: 42px; }
 }
 @media (max-width: 850px) {
   :root { --gutter: 16px; }
