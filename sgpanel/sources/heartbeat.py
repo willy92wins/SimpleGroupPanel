@@ -170,7 +170,7 @@ def _build_state(
 
     identities = _int(doc.get("identities"))
     players_raw = _int(doc.get("players"))
-    # «En línea» sale de `identities`: en `stopping` el mod deja `players` a 1.
+    # «En línea» sale de `identities` (contrato de StorageLogger).
     players = identities if identities is not None and identities >= 0 else players_raw
 
     world = doc.get("world")
@@ -181,8 +181,9 @@ def _build_state(
         ts_utc=ts_text,
         age_s=age_s,
         uptime_s=_int(doc.get("uptime_s")),
-        fps_avg=_fps(doc.get("fps_avg")),
-        fps_min=_fps(doc.get("fps_min")),
+        # En `stopping` el FPS incluye el cierre del servidor: no es representativo.
+        fps_avg=None if state == "stopping" else _fps(doc.get("fps_avg")),
+        fps_min=None if state == "stopping" else _fps(doc.get("fps_min")),
         players=players,
         identities=identities,
         world=world if isinstance(world, str) else "",

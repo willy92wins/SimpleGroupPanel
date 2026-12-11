@@ -156,3 +156,14 @@ def test_unsupported_schema_is_unknown(tmp_path: Path):
 
     assert state.status == "unknown"
     assert "schema" in state.error
+
+
+def test_stopping_hides_fps_because_it_includes_the_shutdown(tmp_path: Path):
+    # StorageLogger: en la escritura `stopping` el FPS incluye el cierre y no es representativo.
+    _write(tmp_path, _beat(state="stopping", fps_avg=12.5, fps_min=0))
+
+    state = heartbeat.read_heartbeat(tmp_path, now=NOW)
+
+    assert state.status == "stopped"
+    assert state.fps_avg is None
+    assert state.fps_min is None
