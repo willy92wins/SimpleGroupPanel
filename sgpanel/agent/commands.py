@@ -18,20 +18,43 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import json
+import logging
 import re
+import sqlite3
+import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Callable
 
-from .. import actions
+from .. import actions, audit
 from ..config import STEAM64_RE
 from ..sources import groups as groups_source
+
+logger = logging.getLogger("sgpanel.agent")
 
 #: Tipos admitidos (orden del contrato).
 ALLOWED_KINDS: tuple[str, ...] = ("kick", "ban", "unban", "bans_list")
 
 #: Últimos ids recordados: el central puede reentregar mientras no reciba el resultado.
 REMEMBERED_IDS = 1000
+
+#: Tabla local del agente con los resultados ya ejecutados (P1-4). Persistirla
+#: en `panel.db` evita reejecutar una orden si el agente se reinicia antes de
+#: que `POST /agent/v1/results` llegue al central.
+RESULTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_command_results (
+    command_id  TEXT PRIMARY KEY,
+    result_json TEXT NOT NULL,
+    recorded_at REAL NOT NULL
+);
+"""
+
+#: Última memoria del proceso cuando no hay `panel.db` (una config de pruebas
+#: sin `db_path`): cubre recrear el `CommandExecutor` dentro del mismo proceso.
+_PROCESS_RESULTS: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_PROCESS_LOCK = threading.Lock()
 
 _GUID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
@@ -159,16 +182,110 @@ class CommandExecutor:
         *,
         clock: Callable[[], float] | None = None,
         groups_reader: Callable[[], Any] | None = None,
+        db_path: str | Path | None = None,
     ) -> None:
         self.cfg = cfg
         self._clock = clock if clock is not None else time.time
         self._groups_reader = groups_reader or (
             lambda: groups_source.read_groups(cfg.dayz.profile_dir)
         )
-        self._results: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._db_path = self._resolve_db_path(cfg, db_path)
+        self._results: OrderedDict[str, dict[str, Any]] = self._load_results()
 
     def __len__(self) -> int:
         return len(self._results)
+
+    # -- memoria persistida (P1-4) ---------------------------------------
+    @staticmethod
+    def _resolve_db_path(cfg, db_path: str | Path | None) -> Path | None:
+        """Ruta de `panel.db`: la explícita, la de la config o None (sin BD)."""
+        candidate = db_path if db_path is not None else getattr(cfg, "db_path", None)
+        if candidate is None:
+            return None
+        try:
+            return Path(candidate)
+        except TypeError:  # una config de pruebas sin ruta utilizable
+            return None
+
+    def _load_results(self) -> OrderedDict[str, dict[str, Any]]:
+        """Carga los últimos `REMEMBERED_IDS` resultados guardados."""
+        stored: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        if self._db_path is None:
+            with _PROCESS_LOCK:
+                for cid, result in _PROCESS_RESULTS.items():
+                    stored[cid] = copy.deepcopy(result)
+            return stored
+        try:
+            conn = audit.connect(self._db_path)
+            try:
+                conn.executescript(RESULTS_SCHEMA)
+                rows = conn.execute(
+                    "SELECT command_id, result_json FROM agent_command_results "
+                    "ORDER BY recorded_at DESC, rowid DESC LIMIT ?",
+                    (REMEMBERED_IDS,),
+                ).fetchall()
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            # Sin BD no se pierde la ventana en RAM: se avisa y se sigue.
+            logger.warning(
+                "no se pudo cargar la memoria de órdenes de %s: %s", self._db_path, exc
+            )
+            self._db_path = None
+            return stored
+        for row in reversed(rows):
+            try:
+                value = json.loads(row["result_json"])
+            except (TypeError, ValueError):
+                continue
+            cid = str(row["command_id"])
+            if cid and isinstance(value, dict):
+                stored[cid] = value
+        return stored
+
+    def _remember(self, cid: str, result: dict[str, Any]) -> None:
+        """Recuerda el resultado (RAM y disco): la ventana de `REMEMBERED_IDS`."""
+        self._results[cid] = copy.deepcopy(result)
+        self._results.move_to_end(cid)
+        while len(self._results) > REMEMBERED_IDS:
+            self._results.popitem(last=False)
+        self._persist(cid, result)
+
+    def _persist(self, cid: str, result: dict[str, Any]) -> None:
+        """Guarda `(command_id, result_json, recorded_at)` en la `panel.db` local."""
+        if self._db_path is None:
+            with _PROCESS_LOCK:
+                _PROCESS_RESULTS[cid] = copy.deepcopy(result)
+                _PROCESS_RESULTS.move_to_end(cid)
+                while len(_PROCESS_RESULTS) > REMEMBERED_IDS:
+                    _PROCESS_RESULTS.popitem(last=False)
+            return
+        try:
+            conn = audit.connect(self._db_path)
+            try:
+                conn.executescript(RESULTS_SCHEMA)
+                conn.execute(
+                    "INSERT OR REPLACE INTO agent_command_results "
+                    "(command_id, result_json, recorded_at) VALUES (?, ?, ?)",
+                    (
+                        cid,
+                        json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                        float(self._clock()),
+                    ),
+                )
+                conn.execute(
+                    "DELETE FROM agent_command_results WHERE command_id IN ("
+                    "SELECT command_id FROM agent_command_results "
+                    "ORDER BY recorded_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
+                    (REMEMBERED_IDS,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as exc:
+            # Igual que al cargar: la orden ya se ejecutó; no se rompe el bucle.
+            logger.warning("no se pudo persistir el resultado de %s: %s", cid, exc)
 
     def remembered(self, command: object) -> dict[str, Any] | None:
         """Resultado guardado de ese id (sin ejecutar), si lo hay."""
@@ -189,10 +306,7 @@ class CommandExecutor:
         cid = command_id(command)
         result = self._execute(command, cid)
         if cid:
-            self._results[cid] = copy.deepcopy(result)
-            self._results.move_to_end(cid)
-            while len(self._results) > REMEMBERED_IDS:
-                self._results.popitem(last=False)
+            self._remember(cid, result)
         return result
 
     # -- ejecución --------------------------------------------------------

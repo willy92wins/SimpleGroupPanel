@@ -142,7 +142,12 @@ async def api_agent_snapshot(
         raise HTTPException(400, "seq inválido")
 
     central = _central(request)
-    cursor = await asyncio.to_thread(central.store.apply_snapshot, body)
+    # Identidad impuesta por el token (`docs/AGENT-PROTOCOL.md`): el cuerpo
+    # nunca decide su propio `agent_id` ni el `server_id` con espacios.
+    payload = dict(body)
+    payload["server_id"] = server_id
+    payload["agent_id"] = agent.id
+    cursor = await asyncio.to_thread(central.store.apply_snapshot, payload)
     return JSONResponse({"ok": True, "events_cursor": cursor})
 
 

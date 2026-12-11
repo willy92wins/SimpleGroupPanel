@@ -199,9 +199,11 @@ def _parse_agents(raw: Any, server_ids: set[str]) -> tuple[AgentSpec, ...]:
 
         token_hash = _text(item.get("token_sha256"), f"{where}.token_sha256")
         if not TOKEN_HASH_RE.match(token_hash):
+            # El valor rechazado nunca se refleja: puede ser el token en claro
+            # pegado por error (P1-5). Solo metadatos inocuos.
             raise ConfigError(
                 f"{where}.token_sha256 debe ser sha256 en hex minúsculas "
-                f"(64 caracteres), es {token_hash!r}"
+                f"(64 caracteres); el valor recibido tiene longitud={len(token_hash)}"
             )
         if token_hash in seen_hashes:
             raise ConfigError(f"agents repite el token_sha256 de {agent_id!r}")

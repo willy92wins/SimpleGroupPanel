@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import ssl
 import threading
 import time
 import urllib.error
@@ -76,8 +77,33 @@ class HttpResponse:
             return None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """No sigue **ningún** 3xx (mismo criterio que `names._NoRedirect`).
+
+    Devolver ``None`` de ``redirect_request`` hace que ``urllib`` no siga la
+    redirección y lance ``HTTPError`` con el código 3xx: el `Authorization` con
+    el token del agente jamás se reenvía a otro origen ni a `http://`, y el
+    cuerpo de un destino redirigido nunca se ejecuta como órdenes.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    """Opener con TLS verificado, sin redirecciones y sin proxy del sistema."""
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        _NoRedirect(),
+    )
+
+
 class UrllibTransport:
     """Transporte HTTP con `urllib` (TLS verificado, sin dependencias)."""
+
+    def __init__(self) -> None:
+        self._opener = _build_opener()
 
     def request(
         self,
@@ -99,7 +125,9 @@ class UrllibTransport:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(target, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            # Opener propio: 3xx = error (no se sigue ni se reenvía el token) y
+            # sin proxy del sistema (`ProxyHandler({})`).
+            with self._opener.open(request, timeout=timeout) as response:
                 return HttpResponse(int(response.status), response.read())
         except urllib.error.HTTPError as exc:
             # El central respondió con 4xx/5xx: es una respuesta, no un corte.
