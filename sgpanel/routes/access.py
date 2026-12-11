@@ -153,10 +153,11 @@ def _bool_body(value: Any) -> bool:
 async def api_users(request: Request, principal: Principal = Depends(require_perm("users.view"))):
     """Todos los usuarios con sus permisos efectivos, `owner`, `disabled` y último login.
 
-    `name` es el de DayZ y, si no hay, el de Steam; además van `dayz_name` y
-    `steam_name` (BRIEF H1 §4). Antes de responder se piden en segundo plano los
-    nombres de Steam que faltan y tocan (> 24 h desde el último intento), como
-    mucho un lote a la vez y sin bloquear esta respuesta (§3).
+    `name` es el de DayZ y, si no hay, el de Steam; además van `dayz_name`,
+    `steam_name` y `avatar_url` (BRIEF H1 §4, H3 §1). Antes de responder se piden
+    en segundo plano los perfiles de Steam que tocan (24 h desde el último éxito,
+    1 h desde el último fallo), como mucho un lote a la vez y sin bloquear esta
+    respuesta (§3).
     """
     require_steam_mode(request)
     db_path = get_config(request).db_path
@@ -165,7 +166,7 @@ async def api_users(request: Request, principal: Principal = Depends(require_per
     records = users.list_users(db_path)
     dayz_by_steam = names.dayz_names_of(request.app.state)
     now = request_now(request)
-    pending = names.due_records(records, users.name_attempts(db_path), now)
+    pending = names.due_records(records, users.name_attempt_states(db_path), now)
     if pending:
         names.refresher_for(request.app.state, db_path).refresh(pending, now)
     out: list[dict[str, Any]] = []
@@ -175,7 +176,9 @@ async def api_users(request: Request, principal: Principal = Depends(require_per
         out.append(
             {
                 "steam64": row["steam64"],
-                **names.resolve(dayz_by_steam.get(row["steam64"]), row["name"]),
+                **names.resolve(
+                    dayz_by_steam.get(row["steam64"]), row["name"], row["avatar_url"]
+                ),
                 "owner": is_owner,
                 "disabled": bool(row["disabled"]),
                 "last_login": row["last_login"],

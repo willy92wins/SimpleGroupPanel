@@ -15,8 +15,19 @@ De dónde sale cada uno:
   login y una lectura de ``/api/users`` nunca esperan a Steam.
 
 Todo lo que toca red o reloj se inyecta (``http_get``, ``now``), así que los
-tests recorren esto sin red y sin esperas. ``fetch_steam_name`` **nunca lanza**:
-cualquier fallo es ``None`` y el panel sigue funcionando sin nombre.
+tests recorren esto sin red y sin esperas. ``fetch_steam_profile`` **nunca
+lanza**: cualquier fallo es ``None`` y el panel sigue funcionando sin nombre.
+
+La **foto** (BRIEF H3) sale de la misma respuesta: ``<avatarMedium>`` del XML
+del perfil. Una sola petición da nombre y foto (``fetch_steam_profile``); la
+URL solo se acepta si es ``https`` en ``*.steamstatic.com`` (``urlsplit``, no
+un ``startswith`` sobre el texto), sin credenciales ni puerto raro y de como
+mucho 512 caracteres (``clean_avatar_url``), y se guarda en
+``users.avatar_url`` junto al nombre.
+
+Un intento que **falla** (red, 429, XML sin nombre) se reintenta a la hora; uno
+que **acierta**, dentro de 24 h (y así se refresca también la foto). El
+resultado del último intento vive en ``steam_name_attempts.ok``.
 """
 
 from __future__ import annotations
@@ -25,8 +36,10 @@ import re
 import sqlite3
 import threading
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
@@ -46,11 +59,29 @@ MAX_RESPONSE_BYTES = 256 * 1024
 #: El nombre se recorta y no pasa de aquí (cabe en cualquier columna/vista).
 MAX_NAME_CHARS = 64
 
+#: La URL de la foto que se acepta no pasa de aquí (una URL real ronda los 90).
+MAX_AVATAR_CHARS = 512
+
+#: Etiqueta del XML del perfil con la foto cuadrada de 64 px (BRIEF H3): la
+#: bastante grande para una lista o una ficha y la bastante pequeña para que no
+#: pese. `avatarIcon` (32 px) se ve pixelada y `avatarFull` (184 px) pesa de más
+#: para una lista.
+AVATAR_TAG = "avatarMedium"
+
+#: Hosts de la foto: `https` y el host **acaba** en `.steamstatic.com`
+#: (`avatars.akamai.steamstatic.com`, `avatars.fastly.steamstatic.com`, ...).
+AVATAR_HOST_SUFFIX = ".steamstatic.com"
+
 #: Plazo de la lectura del perfil (BRIEF H1: ``timeout=5.0``).
 DEFAULT_TIMEOUT = 5.0
 
-#: No se repite el intento de un usuario sin nombre antes de 24 h (BRIEF H1 §3).
+#: No se repite el intento de un usuario después de un **éxito** antes de 24 h
+#: (BRIEF H3 §2): así se refresca también la foto una vez al día.
 ATTEMPT_INTERVAL_SECONDS = 24 * 3600.0
+
+#: Tras un **fallo** (red, 429, XML sin nombre) el siguiente intento toca a la
+#: hora, no a las 24 h (BRIEF H3 §2).
+FAILED_ATTEMPT_INTERVAL_SECONDS = 3600.0
 
 USER_AGENT = "sgpanel/1.0 (+names)"
 
@@ -92,30 +123,57 @@ def http_get(url: str, timeout: float = DEFAULT_TIMEOUT) -> bytes:
         return response.read(MAX_RESPONSE_BYTES + 1)
 
 
-def _steam_id_element(body: bytes) -> str | None:
-    """Texto de ``<steamID>`` del XML del perfil, o ``None`` si no está."""
+@dataclass(frozen=True)
+class SteamProfile:
+    """Lo que el XML del perfil da de una persona: nombre y foto (BRIEF H3).
+
+    ``name`` es el ``<steamID>`` ya limpio (nunca vacío: sin nombre no hay
+    perfil) y ``avatar_url`` la ``<avatarMedium>`` ya validada (``""`` si no
+    hay o no pasa ``clean_avatar_url``).
+    """
+
+    name: str
+    avatar_url: str = ""
+
+
+def _profile_elements(body: bytes, *tags: str) -> dict[str, str | None]:
+    """Texto de cada ``tag`` en el XML del perfil; ``None`` si el XML no se lee.
+
+    Una sola pasada por el árbol para todas las etiquetas que se pidan: el
+    nombre y la foto salen de la **misma** respuesta (BRIEF H3 §1), sin una
+    segunda petición a Steam. Tolerante a namespaces: compara el nombre local.
+    """
     try:
         root = ET.fromstring(body)
     except (ET.ParseError, ValueError):
-        return None
+        return {tag: None for tag in tags}
+    found: dict[str, str | None] = {tag: None for tag in tags}
     for element in root.iter():
-        # Tolerante a namespaces: compara el nombre local de la etiqueta.
-        if isinstance(element.tag, str) and element.tag.rsplit("}", 1)[-1] == "steamID":
-            return element.text
-    return None
+        if not isinstance(element.tag, str):
+            continue
+        local = element.tag.rsplit("}", 1)[-1]
+        if local in found and found[local] is None:
+            found[local] = element.text
+        if all(value is not None for value in found.values()):
+            break
+    return found
 
 
-def fetch_steam_name(
+def fetch_steam_profile(
     steam64: str,
     *,
     http_get: HttpGet,
     timeout: float = DEFAULT_TIMEOUT,
-) -> str | None:
-    """Nombre de Steam del perfil público, o ``None``. **Nunca lanza.**
+) -> SteamProfile | None:
+    """Nombre y foto del perfil público, con **una** petición. **Nunca lanza.**
 
-    ``None`` en todos los casos que no dan un nombre utilizable: Steam64
-    inválido (sin llegar a llamar a ``http_get``), respuesta de más de 256 KB,
-    XML roto, ``<steamID>`` ausente o vacío, error de red y plazo agotado.
+    ``None`` en todos los casos que no dan un nombre utilizable —que es lo que
+    el BRIEF H3 §2 cuenta como intento fallido—: Steam64 inválido (sin llegar a
+    llamar a ``http_get``), respuesta de más de 256 KB, XML roto, ``<steamID>``
+    ausente o vacío, error de red (incluido el 429 de Steam) y plazo agotado.
+
+    Un perfil con nombre pero sin foto (o con una URL que no pasa
+    ``clean_avatar_url``) sí es éxito: ``avatar_url`` viene ``""``.
     """
     if not is_steam64(steam64):
         return None
@@ -131,57 +189,133 @@ def fetch_steam_name(
         return None
     if len(body) > MAX_RESPONSE_BYTES:
         return None
-    return clean_name(_steam_id_element(bytes(body))) or None
+    fields = _profile_elements(bytes(body), "steamID", AVATAR_TAG)
+    name = clean_name(fields.get("steamID"))
+    if not name:
+        return None
+    return SteamProfile(name=name, avatar_url=clean_avatar_url(fields.get(AVATAR_TAG)))
 
 
-def resolve(dayz_name: object = "", steam_name: object = "") -> dict[str, str]:
-    """Los tres campos de identidad: ``name`` (DayZ, si no Steam) y las dos fuentes.
+def fetch_steam_name(
+    steam64: str,
+    *,
+    http_get: HttpGet,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> str | None:
+    """Solo el nombre de Steam del perfil; ``None`` si no hay. **Nunca lanza.**
+
+    Envoltorio de ``fetch_steam_profile`` para quien no necesita la foto; el
+    refresco del panel usa el perfil entero.
+    """
+    profile = fetch_steam_profile(steam64, http_get=http_get, timeout=timeout)
+    return None if profile is None else profile.name
+
+
+def clean_avatar_url(value: object) -> str:
+    """URL de la foto lista para guardarse y servirse, o ``""`` (BRIEF H3 §1).
+
+    Solo pasa una URL ``https`` cuyo **host** acabe en ``.steamstatic.com``, sin
+    credenciales y sin puerto (o con el 443 implícito) y de como mucho 512
+    caracteres. Se mira el resultado de ``urlsplit`` y no el texto: es lo único
+    que distingue ``https://avatars.akamai.steamstatic.com/a.jpg`` de
+    ``https://steamstatic.com.evil.example/a.jpg`` (que acaba igual en
+    ``.jpg``) o de ``https://evil.example/?r=.steamstatic.com``.
+    """
+    if not value:
+        return ""
+    text = str(value).strip()
+    if not text or len(text) > MAX_AVATAR_CHARS:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:  # URL que urlsplit no sabe ni partir
+        return ""
+    if parsed.scheme.lower() != "https":
+        return ""
+    if parsed.username is not None or parsed.password is not None:
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:  # puerto no numérico o fuera de rango
+        return ""
+    if port not in (None, 443):
+        return ""
+    host = (parsed.hostname or "").lower()
+    if not host.endswith(AVATAR_HOST_SUFFIX):
+        return ""
+    return text
+
+
+def resolve(dayz_name: object = "", steam_name: object = "", avatar_url: object = "") -> dict[str, str]:
+    """Los campos de identidad de una persona: los tres nombres y la foto.
 
     Es el único sitio donde se decide la prioridad del BRIEF H1, para que
     ``/api/users``, ``/api/me``, ``/api/sessions`` y ``/api/state`` no puedan
-    discrepar.
+    discrepar. ``avatar_url`` va siempre (``""`` si no hay) y se vuelve a
+    validar aquí: lo guardado en la base ya pasó ``clean_avatar_url``, pero una
+    respuesta nunca puede colar una URL que la CSP no admitiría.
     """
     dayz = clean_name(dayz_name)
     steam = clean_name(steam_name)
-    return {"name": dayz or steam, "dayz_name": dayz, "steam_name": steam}
+    return {
+        "name": dayz or steam,
+        "dayz_name": dayz,
+        "steam_name": steam,
+        "avatar_url": clean_avatar_url(avatar_url),
+    }
 
 
 def due_for_attempt(
-    steam_name: object,
     attempted_at: float | None,
     now: float,
     *,
+    ok: bool = False,
     interval: float = ATTEMPT_INTERVAL_SECONDS,
+    failed_interval: float = FAILED_ATTEMPT_INTERVAL_SECONDS,
 ) -> bool:
-    """¿Toca preguntar a Steam por este usuario?
+    """¿Toca preguntar a Steam por este usuario? (BRIEF H3 §2)
 
-    Solo a quien **no tiene** nombre de Steam y cuyo último intento (si hubo)
-    queda a más de 24 h.
+    Sin intento previo, sí. Con uno, cuando ha pasado su plazo: ``interval``
+    si acertó (24 h: así se refresca también la foto) y ``failed_interval`` si
+    falló (1 h: un 429 o una caída de red no dejan la foto sin nombre un día
+    entero). Un ``attempted_at`` que no es número se trata como «sin intento».
     """
-    if clean_name(steam_name):
-        return False
     if attempted_at is None:
         return True
     try:
-        return float(now) - float(attempted_at) > interval
+        elapsed = float(now) - float(attempted_at)
     except (TypeError, ValueError):
         return True
+    return elapsed > (interval if ok else failed_interval)
 
 
 def due_records(
     records: Iterable[dict],
-    attempts: dict[str, float],
+    attempts: dict[str, tuple[float, bool]],
     now: float,
     *,
     interval: float = ATTEMPT_INTERVAL_SECONDS,
+    failed_interval: float = FAILED_ATTEMPT_INTERVAL_SECONDS,
 ) -> list[str]:
-    """Steam64 de las fichas de ``users.list_users`` que toca reintentar."""
+    """Steam64 de las fichas de ``users.list_users`` que toca intentar.
+
+    ``attempts`` es ``users.name_attempt_states``: ``steam64 -> (hora, ok)``.
+    Ya no importa si la ficha tiene nombre: un éxito se refresca cada 24 h para
+    que la foto no se quede vieja (BRIEF H3 §2).
+    """
     out: list[str] = []
     for record in records:
         steam64 = str(record.get("steam64") or "")
         if not is_steam64(steam64):
             continue
-        if due_for_attempt(record.get("name"), attempts.get(steam64), now, interval=interval):
+        attempted_at, ok = attempts.get(steam64, (None, False))
+        if due_for_attempt(
+            attempted_at,
+            now,
+            ok=ok,
+            interval=interval,
+            failed_interval=failed_interval,
+        ):
             out.append(steam64)
     return out
 
@@ -244,8 +378,8 @@ class SteamNameRefresher:
 
     # -- interno ----------------------------------------------------------
 
-    def _fetch(self, steam64: str) -> str | None:
-        return fetch_steam_name(
+    def _fetch(self, steam64: str) -> SteamProfile | None:
+        return fetch_steam_profile(
             steam64, http_get=http_getter(self._state), timeout=self._timeout
         )
 
@@ -264,8 +398,15 @@ class SteamNameRefresher:
         try:
             for steam64 in steam64s:
                 try:
-                    name = self._fetch(steam64)
-                    users.record_name_attempt(self._db, steam64, name or "", now)
+                    profile = self._fetch(steam64)
+                    users.record_name_attempt(
+                        self._db,
+                        steam64,
+                        "" if profile is None else profile.name,
+                        now,
+                        avatar_url="" if profile is None else profile.avatar_url,
+                        ok=profile is not None,
+                    )
                 except Exception:  # noqa: BLE001 - un fallo en uno no para el lote
                     continue
         finally:
@@ -321,19 +462,43 @@ def steam_names_of(db: Path) -> dict[str, str]:
     return {str(record["steam64"]): str(record["name"] or "") for record in records}
 
 
+def avatars_of(db: Path) -> dict[str, str]:
+    """``steam64 -> foto`` guardada por el refresco (``users.avatar_url``).
+
+    ``""`` en quien no tiene foto o no tiene ficha; en modo `password` la tabla
+    `users` no existe y el mapa sale vacío.
+    """
+    try:
+        records = users.list_users(db)
+    except sqlite3.OperationalError:
+        return {}
+    return {
+        str(record["steam64"]): clean_avatar_url(record.get("avatar_url"))
+        for record in records
+    }
+
+
 __all__ = [
     "ATTEMPT_INTERVAL_SECONDS",
+    "AVATAR_HOST_SUFFIX",
+    "AVATAR_TAG",
     "DEFAULT_TIMEOUT",
+    "FAILED_ATTEMPT_INTERVAL_SECONDS",
+    "MAX_AVATAR_CHARS",
     "MAX_NAME_CHARS",
     "MAX_RESPONSE_BYTES",
     "PROFILE_URL",
     "STEAM64_PATTERN",
     "SteamNameRefresher",
+    "SteamProfile",
+    "avatars_of",
+    "clean_avatar_url",
     "clean_name",
     "dayz_names_of",
     "due_for_attempt",
     "due_records",
     "fetch_steam_name",
+    "fetch_steam_profile",
     "http_get",
     "http_getter",
     "is_steam64",

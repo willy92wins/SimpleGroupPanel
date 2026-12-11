@@ -2,13 +2,15 @@
 
 Política `self` en las dos: el objetivo sale de la sesión, nunca de la query.
 
-`GET /api/me` devuelve el JSON de §7 más los nombres de persona del BRIEF H1:
+`GET /api/me` devuelve el JSON de §7 más los nombres de persona del BRIEF H1 y
+la foto del BRIEF H3:
 
-    {"steam64", "name", "dayz_name", "steam_name", "owner": bool, "perms": [..],
-     "session": {"session_id", "created_at", "idle_minutes", "absolute_hours"}}
+    {"steam64", "name", "dayz_name", "steam_name", "avatar_url", "owner": bool,
+     "perms": [..], "session": {"session_id", "created_at", "idle_minutes", "absolute_hours"}}
 
-`name` es el de DayZ y, si no hay, el de Steam; `dayz_name` y `steam_name` van
-siempre (``""`` si no hay). Es la única diferencia con §7, pedida por el dueño.
+`name` es el de DayZ y, si no hay, el de Steam; `dayz_name`, `steam_name` y
+`avatar_url` van siempre (``""`` si no hay). Es la única diferencia con §7,
+pedida por el dueño.
 
 En modo `password` el principal es el de la V2 (deps.current_principal): `steam64`
 vacío, `owner` true y el catálogo entero de permisos. La sesión también es la de
@@ -47,23 +49,29 @@ def public_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _steam_name_of(db_path, principal: Principal) -> str:
-    """Nombre de Steam: el del principal; si viene vacío, el último guardado en `users`."""
-    if principal.name:
-        return principal.name
+def _stored_identity(db_path, principal: Principal) -> tuple[str, str]:
+    """``(nombre de Steam, foto)`` del principal; de `users` si no vienen en él.
+
+    El `Principal` trae el nombre de la cookie validada (`users.name`) pero no la
+    foto; las dos se leen de una vez para no inventar lo que no está guardado.
+    """
     if not principal.steam64:
-        return ""
+        return (principal.name, "")
     try:
         record = users.get(db_path, principal.steam64)
-    except sqlite3.OperationalError:  # `users` la crea el login; sin tabla no hay nombre
-        return ""
-    return "" if record is None else str(record["name"])
+    except sqlite3.OperationalError:  # `users` la crea el login; sin tabla no hay nada
+        return (principal.name, "")
+    if record is None:
+        return (principal.name, "")
+    return (principal.name or str(record["name"] or ""), str(record["avatar_url"] or ""))
 
 
-def identity_names(request: Request, steam64: str, steam_name: str) -> dict[str, str]:
-    """`name` (DayZ, si no Steam), `dayz_name` y `steam_name` de un Steam64 (BRIEF H1 §4)."""
+def identity_names(
+    request: Request, steam64: str, steam_name: str, avatar_url: str = ""
+) -> dict[str, str]:
+    """`name` (DayZ, si no Steam), `dayz_name`, `steam_name` y `avatar_url` (BRIEF H1 §4, H3)."""
     dayz_by_steam = names.dayz_names_of(request.app.state)
-    return names.resolve(dayz_by_steam.get(steam64), steam_name)
+    return names.resolve(dayz_by_steam.get(steam64), steam_name, avatar_url)
 
 
 def _steam_session_created_at(db_path, session_id: str) -> float | None:
@@ -107,12 +115,11 @@ async def _session_block(request: Request, principal: Principal) -> dict[str, An
 @router.get("/api/me")
 async def api_me(request: Request, principal: Principal = Depends(current_principal)):
     cfg = get_config(request)
+    steam_name, avatar_url = _stored_identity(cfg.db_path, principal)
     return JSONResponse(
         {
             "steam64": principal.steam64,
-            **identity_names(
-                request, principal.steam64, _steam_name_of(cfg.db_path, principal)
-            ),
+            **identity_names(request, principal.steam64, steam_name, avatar_url),
             "owner": principal.owner,
             "perms": sorted(perms.effective(principal.perms, principal.owner)),
             "session": await _session_block(request, principal),

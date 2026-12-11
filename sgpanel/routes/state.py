@@ -28,13 +28,16 @@ def me_payload(principal: Principal, request: Request) -> dict[str, Any]:
     aquí no hay más fuente que el principal, así que no se inventa.
 
     `name` es el de DayZ y, si no hay, el de Steam (`principal.name` viene de
-    `users.name`); además van `dayz_name` y `steam_name` (BRIEF H1 §4).
+    `users.name`); además van `dayz_name`, `steam_name` y `avatar_url` (BRIEF H1
+    §4, H3 §1). La foto no viaja en el principal: se lee de `users`.
     """
     auth = get_config(request).auth
     return {
         "steam64": principal.steam64,
         **names.resolve(
-            names.dayz_names_of(request.app.state).get(principal.steam64), principal.name
+            names.dayz_names_of(request.app.state).get(principal.steam64),
+            principal.name,
+            names.avatars_of(get_config(request).db_path).get(principal.steam64, ""),
         ),
         "owner": principal.owner,
         "perms": sorted(principal.perms),

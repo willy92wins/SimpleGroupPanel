@@ -400,18 +400,29 @@ class Panel:
                 audit.set_state(cfg.db_path, PURGE_STATE_KEY, day)
         return {"closed": closed, "purged": purged}
 
-    # -- nombres de las personas (BRIEF H1) --------------------------------
-    def steam_names(self) -> dict[str, str]:
-        """`steam64 -> nombre de Steam` que guardó el login (`users.name`).
+    # -- nombres de las personas (BRIEF H1, H3) ----------------------------
+    def steam_profiles(self) -> dict[str, dict]:
+        """`steam64 -> {"name", "avatar_url"}` de lo que guardó el login/refresco.
 
-        En modo `password` la tabla `users` no existe: se devuelve vacío en vez
-        de romper el estado (que también sirve ahí).
+        `users.name` es el nombre de Steam y `users.avatar_url` su foto (BRIEF
+        H3). En modo `password` la tabla `users` no existe: se devuelve vacío en
+        vez de romper el estado (que también sirve ahí).
         """
         try:
             records = users.list_users(self.cfg.db_path)
         except sqlite3.OperationalError:
             return {}
-        return {str(record["steam64"]): str(record["name"] or "") for record in records}
+        return {
+            str(record["steam64"]): {
+                "name": str(record["name"] or ""),
+                "avatar_url": str(record["avatar_url"] or ""),
+            }
+            for record in records
+        }
+
+    def steam_names(self) -> dict[str, str]:
+        """`steam64 -> nombre de Steam` que guardó el login (`users.name`)."""
+        return {steam: item["name"] for steam, item in self.steam_profiles().items()}
 
     @staticmethod
     def dayz_by_steam(
@@ -560,8 +571,10 @@ class Panel:
 
         # BRIEF H1: `name` = nombre DayZ (grupo, si no ADM), si no el de Steam
         # (`users.name`); `dayz_name` y `steam_name` van siempre. Se reutiliza lo
-        # que `build_state` ya leyó: grupos, ADM y miembros.
-        steam_by_steam = self.steam_names()
+        # que `build_state` ya leyó: grupos, ADM y miembros. La foto (BRIEF H3)
+        # sale de `users.avatar_url`, la misma ficha que el nombre de Steam.
+        steam_profiles = self.steam_profiles()
+        steam_by_steam = {steam: item["name"] for steam, item in steam_profiles.items()}
         candidates = set(membership)
         candidates.update(steam_by_steam)
         dayz_by_steam = self.dayz_by_steam(gstate, adm_state, candidates)
@@ -580,9 +593,12 @@ class Panel:
             )
             # El nombre que ya traía la fila (ADM de un jugador sin Steam64
             # conocido) cuenta como DayZ: `resolve` solo decide la prioridad.
+            profile = steam_profiles.get(steam) or {}
             entry.update(
                 names.resolve(
-                    dayz_by_steam.get(steam) or entry["name"], steam_by_steam.get(steam)
+                    dayz_by_steam.get(steam) or entry["name"],
+                    steam_by_steam.get(steam),
+                    profile.get("avatar_url", ""),
                 )
             )
             players_json.append(entry)
@@ -807,7 +823,13 @@ def create_app(
         response = await call_next(request)
         response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
         response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Content-Security-Policy", "default-src 'self'")
+        # BRIEF H3 §3: la foto de Steam se sirve desde `*.steamstatic.com`, así
+        # que `img-src` lo permite; el resto sigue en `default-src 'self'` (nada
+        # de scripts, estilos o conexiones de terceros).
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' https://*.steamstatic.com",
+        )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         if not request.cookies.get(CSRF_COOKIE) and request.url.path != "/login":
