@@ -1,0 +1,192 @@
+{
+ "server_id": "nexo-1",
+ "agent_id": "machine-a",
+ "agent_version": "2.0.0a1",
+ "sent_at": "2026-12-11T18:00:00Z",
+ "seq": 1,
+ "state": {
+  "now": 1797014551.9287972,
+  "health": {
+   "groups": {
+    "status": "ok",
+    "source": "C:\\DayZServer\\profiles\\groups.json",
+    "error": "",
+    "corrupt_marker": false,
+    "red": false
+   },
+   "vehicles": {
+    "status": "ok",
+    "error": ""
+   },
+   "rcon": {
+    "ok": false,
+    "error": "RCon no responde en 127.0.0.1:1: [WinError 10054] Se ha forzado la interrupción de una conexión existente por el host remoto",
+    "players": 0
+   },
+   "players_db": {
+    "ok": true,
+    "error": "",
+    "rows": 1
+   },
+   "adm": {
+    "status": "ok",
+    "file": "sample.ADM",
+    "last_event": "2026-12-03T18:31:18",
+    "age_seconds": 695473.9,
+    "error": ""
+   },
+   "identities": {
+    "ok": null,
+    "matched": 0,
+    "checked": 0,
+    "text": "RCon caído: no se pueden cruzar identidades"
+   },
+   "server": {
+    "status": "unknown",
+    "state": "",
+    "seq": null,
+    "ts_utc": "",
+    "age_s": null,
+    "uptime_s": null,
+    "fps_avg": null,
+    "fps_min": null,
+    "players": null,
+    "identities": null,
+    "world": "",
+    "interval_s": 10,
+    "error": "no existe C:\\DayZServer\\profiles\\StorageLogger\\status.json (¿mod sin instalar?)"
+   },
+   "reset_mode": "pending",
+   "server_time": "2026-12-11T19:42:31"
+  },
+  "players": [
+   {
+    "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+    "steam64": "76561190000000001",
+    "name": "Dev",
+    "group_id": "grp_167104_167104_96732_000001",
+    "group_name": "Nexo",
+    "role": "leader",
+    "join_uptime_ms": 167104,
+    "alive": 0,
+    "in_players_db": true,
+    "adm_name": "TestPlayerA",
+    "online": false,
+    "last_event": {
+     "kind": "disconnected",
+     "at": "2026-12-03T18:31:18",
+     "text": "has been disconnected",
+     "position": [
+      4319.0,
+      4915.0,
+      266.8
+     ]
+    },
+    "dead": true,
+    "dayz_name": "Dev"
+   },
+   {
+    "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+    "steam64": null,
+    "name": "TestPlayerB",
+    "group_id": "",
+    "group_name": "",
+    "role": "",
+    "join_uptime_ms": null,
+    "alive": null,
+    "in_players_db": false,
+    "adm_name": "TestPlayerB",
+    "online": false,
+    "last_event": {
+     "kind": "disconnected",
+     "at": "2026-12-02T16:51:07",
+     "text": "has been disconnected",
+     "position": [
+      12953.8,
+      8421.8,
+      5.6
+     ]
+    },
+    "dead": null,
+    "dayz_name": "TestPlayerB"
+   }
+  ],
+  "groups": [
+   {
+    "id": "grp_167104_167104_96732_000001",
+    "name": "Nexo",
+    "leader_uid": "76561190000000001",
+    "leader_name": "Dev",
+    "members": [
+     {
+      "steam64": "76561190000000001",
+      "name": "Dev",
+      "join_uptime_ms": 167104,
+      "online": false
+     }
+    ],
+    "member_count": 1,
+    "members_online": 0,
+    "tier": 3,
+    "deployed_count": 0,
+    "deploy_limit": 16,
+    "garden_plot_count": 0,
+    "vehicles": 4,
+    "storage": null,
+    "flag_position": [
+     12913.6787109375,
+     5.233400344848633,
+     9299.7041015625
+    ],
+    "flag_expires_at": 0
+   }
+  ],
+  "config": {
+   "m_ConfigVersion": 5,
+   "m_MaxGroupSize": 6,
+   "m_TierDeployLimits": [
+    8,
+    12,
+    16
+   ],
+   "m_BuildRadiusMeters": 30,
+   "m_TerritoryRadiusMeters": 500,
+   "m_InviteDurationSeconds": 10,
+   "m_MaxGardenPlotsPerFlag": 3,
+   "m_ValidationTickSeconds": 60,
+   "m_RecalibrationIntervalSeconds": 1800,
+   "m_GroupNameMaxLength": 24,
+   "hot_reload": false,
+   "note": "El mod carga config.json al arrancar; no hay hot reload: los cambios requieren reiniciar el servidor.",
+   "available": true
+  },
+  "storage_meta": {
+   "written_at": "",
+   "scan_interval_s": null,
+   "scope": "",
+   "available": false
+  },
+  "admin_channel": {
+   "alive": false,
+   "reason": "no existe C:\\DayZServer\\profiles\\admin: activa m_AdminQueueEnabled en config.json del mod",
+   "poll_seconds": null,
+   "age_seconds": null,
+   "version": null,
+   "actions": []
+  },
+  "counts": {
+   "players": 2,
+   "groups": 1,
+   "online": 0
+  }
+ },
+ "map": {
+  "note": "build_map(...) result; filled by the agent lane"
+ },
+ "events": {
+  "after": null,
+  "items": [],
+  "cursor": null
+ },
+ "incidents": []
+}

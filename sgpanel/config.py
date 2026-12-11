@@ -31,6 +31,10 @@ CONFLICT_SCOPES = ("privileged", "all")
 STEAM64_RE = re.compile(r"^7656119[0-9]{10}$")
 
 
+#: Papeles del panel 2.0 (SPEC-F1).
+ROLES = ("standalone", "agent", "central")
+
+
 class ConfigError(Exception):
     """Configuración ausente, mal formada o insegura para arrancar."""
 
@@ -173,6 +177,11 @@ class Config:
     conflict: ConflictConfig = field(default_factory=ConflictConfig)
     audit: AuditConfig = field(default_factory=AuditConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
+    #: Panel 2.0 (SPEC-F1): standalone | agent | central. `standalone` es el panel 1.x.
+    role: str = "standalone"
+    #: Documento TOML completo: `[agent]`, `[central]`, `[[servers]]` y `[[agents]]` los
+    #: parsean y validan sus propios paquetes (`sgpanel.agent`, `sgpanel.central`).
+    raw: dict[str, Any] = field(default_factory=dict)
 
     @property
     def auth_mode(self) -> str:
@@ -231,6 +240,8 @@ class Config:
         """
         problems: list[str] = []
         mode = self.auth_mode
+        if self.role not in ROLES:
+            problems.append(f"role.mode debe ser uno de {', '.join(ROLES)} (es {self.role!r})")
 
         if mode not in AUTH_MODES:
             problems.append(
@@ -250,7 +261,9 @@ class Config:
                     "auth.password_hash no parece un hash argon2 (debe empezar por $argon2)"
                 )
 
-        if self.dayz.profile_dir is None or str(self.dayz.profile_dir).strip() == "":
+        if self.role == "central":
+            pass  # el central no lee ficheros de DayZ (SPEC-F1)
+        elif self.dayz.profile_dir is None or str(self.dayz.profile_dir).strip() == "":
             problems.append("falta dayz.profile_dir (carpeta -profiles= del servidor)")
         elif not Path(self.dayz.profile_dir).is_dir():
             problems.append(f"dayz.profile_dir no es un directorio: {self.dayz.profile_dir}")
@@ -585,6 +598,8 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     default_tls = "proxy" if mode == "steam" else "self"
 
     cfg = Config(path=cfg_path)
+    cfg.raw = doc
+    cfg.role = (_as_str(_section(doc, "role").get("mode"), "role.mode", "standalone") or "standalone").strip().lower()
     cfg.server = ServerConfig(
         bind=_as_str(server.get("bind"), "server.bind", default_bind).strip(),
         port=_as_int(server.get("port"), "server.port", 8443),
