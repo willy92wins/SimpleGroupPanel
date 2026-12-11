@@ -570,10 +570,10 @@ async function drawCardMap(card) {
   const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
   const scale = w / 4000, left = Math.floor(point.x / 500) * 500 - 1750, north = Math.ceil(point.z / 500) * 500 + 500;
   function draw(terrain) {
-    ctx.fillStyle = "#1b2c30";
+    ctx.fillStyle = "#1a1a1a";
     ctx.fillRect(0, 0, w, h);
     if (terrain?.bitmap) ctx.drawImage(terrain.bitmap, -left * scale, (north - terrain.size) * scale, terrain.size * scale, terrain.size * scale);
-    ctx.strokeStyle = terrain?.bitmap ? "rgba(255,255,255,.48)" : "#40575b";
+    ctx.strokeStyle = terrain?.bitmap ? "rgba(240,236,228,.48)" : "#505050";
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = Math.ceil(left / 500) * 500; (x - left) * scale <= w; x += 500) {
@@ -583,11 +583,11 @@ async function drawCardMap(card) {
       ctx.moveTo(0, (north - z) * scale); ctx.lineTo(w, (north - z) * scale);
     }
     ctx.stroke();
-    ctx.fillStyle = "#132126"; ctx.fillRect(9, 8, 39, 29);
-    ctx.fillStyle = "#edf2f2"; ctx.font = "18px sans-serif"; ctx.fillText("↑ N", 14, 29);
+    ctx.fillStyle = "#111111"; ctx.fillRect(9, 8, 39, 29);
+    ctx.fillStyle = "#f0ece4"; ctx.font = "18px sans-serif"; ctx.fillText("↑ N", 14, 29);
     const px = (point.x - left) * scale, py = (north - point.z) * scale;
     ctx.beginPath(); ctx.arc(px, py, 12, 0, Math.PI * 2);
-    ctx.fillStyle = "#f1bc72"; ctx.fill(); ctx.strokeStyle = "#182027"; ctx.lineWidth = 4; ctx.stroke();
+    ctx.fillStyle = "#ed9183"; ctx.fill(); ctx.strokeStyle = "#111111"; ctx.lineWidth = 4; ctx.stroke();
   }
   draw(null);
   if (!has("map.view")) return;
@@ -1380,6 +1380,10 @@ function cancelInventoryOrder(id, opener) {
 
 let action = null;
 let sending = false;
+function renderActionSubmit(button, label, danger) {
+  button.className = "button " + (danger ? "danger-primary" : "accent");
+  put(button, (danger ? icon("alert") : "") + esc(label));
+}
 function openAction(spec, opener) {
   if (sending) { toast("Hay una orden en curso."); return; }
   action = spec;
@@ -1391,8 +1395,7 @@ function openAction(spec, opener) {
   $("#action-cancel").textContent = spec.dismiss || "Cancelar";
   $("#action-consult").hidden = true;
   const submit = $("#action-submit");
-  submit.className = "button " + (spec.positive || spec.verb === "inventory_add" ? "accent" : "danger-primary");
-  submit.textContent = spec.submit;
+  renderActionSubmit(submit, spec.submit, !spec.positive && spec.verb !== "inventory_add");
   submit.hidden = false;
   submit.disabled = false;
   notice($("#action-status"), "");
@@ -1707,7 +1710,7 @@ function setupServerEvents() {
 }
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 function tierColor(tier) {
-  const palette = ["#f1bc72", "#8ccdea", "#c5a5ed", "#f29d9a", "#b8d487", "#f1abcb"];
+  const palette = ["var(--accent-ink)", "#8ccdea", "#c5a5ed", "var(--text)", "#b8d487", "#f1abcb"];
   return palette[Math.abs(Math.trunc(Number(tier) || 1) - 1) % palette.length];
 }
 function mapView() {
@@ -1816,10 +1819,10 @@ async function prepareImage(configured, retryMissing) {
 function drawGrid(ctx, view) {
   const { w, h, left, top, scale } = view;
   const size = camera.size, side = size * scale;
-  ctx.fillStyle = "#1e3033";
+  ctx.fillStyle = "#1a1a1a";
   ctx.fillRect(left, top, side, side);
   if (background.bitmap) ctx.drawImage(background.bitmap, left, top, side, side);
-  ctx.strokeStyle = "#65797b";
+  ctx.strokeStyle = "#888888";
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, side, side);
   ctx.save();
@@ -1832,11 +1835,11 @@ function drawGrid(ctx, view) {
   const sw = worldAt(view, 0, h), ne = worldAt(view, w, 0);
   const labelY = clamp(Math.min(top + side, h) - 6, 12, h - 4);
   const labelX = Math.max(left, 0) + 4;
-  ctx.font = "11px Consolas, monospace";
+  ctx.font = '11px "Share Tech Mono", Consolas, monospace';
   const label = (value, x, y) => {
-    ctx.strokeStyle = "#172326"; ctx.lineWidth = 3;
+    ctx.strokeStyle = "#111111"; ctx.lineWidth = 3;
     ctx.strokeText(value, x, y);
-    ctx.fillStyle = "#cedbd8"; ctx.fillText(value, x, y);
+    ctx.fillStyle = "#f0ece4"; ctx.fillText(value, x, y);
   };
   function ticks(low, high, draw) {
     const first = Math.max(0, Math.ceil(low / step)), last = Math.floor(Math.min(size, high) / step);
@@ -1844,7 +1847,7 @@ function drawGrid(ctx, view) {
   }
   function line(x1, y1, x2, y2, major) {
     ctx.beginPath();
-    ctx.strokeStyle = background.bitmap ? (major ? "rgba(227,242,241,.34)" : "rgba(227,242,241,.16)") : (major ? "#455d60" : "#334b4e");
+    ctx.strokeStyle = background.bitmap ? (major ? "rgba(240,236,228,.34)" : "rgba(240,236,228,.16)") : (major ? "#505050" : "#3a3a3a");
     ctx.lineWidth = 1; ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
   }
   ticks(sw.x, ne.x, (m, major) => {
@@ -1887,7 +1890,7 @@ function syncMarkers(data) {
     node.setAttribute("aria-label", markerLabel(kind, item).replaceAll("\n", ". "));
     put(node, kind === "flag" ? icon("flag") : `<i class="key ${node.layer}" aria-hidden="true"></i>`);
     if (kind === "flag") node.style.color = tierColor(item.tier);
-    node.style.opacity = node.layer === "offline" ? String(.58 + .42 * Math.exp(-item.age_seconds / 86400)) : "1";
+    node.firstElementChild.style.opacity = node.layer === "offline" ? String(.58 + .42 * Math.exp(-item.age_seconds / 86400)) : "1";
   }
   for (const f of data.flags) sync("flag", f.group_id, f);
   for (const p of data.players) sync("player", p.uid, p);
@@ -2160,6 +2163,10 @@ function renderAccess(users) {
       <td class="mono">${esc(cardDate(u.last_login))}</td><td>${permissions}</td><td><div class="actions">${edit}${manageAlts}${disable}</div></td></tr>`;
   }).join("") || empty(5, "Todavía no hay cuentas registradas."));
 }
+function updatePermissionSubmit() {
+  const removesGrant = !!$('#action-fields input[name="perm"][checked]:enabled:not(:checked)');
+  renderActionSubmit($("#action-submit"), removesGrant ? "Guardar y quitar permisos" : action.submit, removesGrant);
+}
 function editPermissions(user, opener) {
   const allowed = editablePerms(user);
   if (!allowed.length) return;
@@ -2402,7 +2409,6 @@ function switchTab(name, load = true) {
     button.setAttribute("aria-selected", String(active));
     button.tabIndex = active ? 0 : -1;
     $("#" + button.getAttribute("aria-controls")).hidden = !active;
-    if (active) document.title = $("#tab-" + name + " h1").textContent + " · SimpleGroup Panel";
   }
   activeTip = null;
   if (name === "map") scheduleMap();
@@ -2612,6 +2618,7 @@ function setup() {
       if (button.dataset.template === "User") input.checked = false;
       else if (perms.includes(input.value)) input.checked = true;
     }
+    updatePermissionSubmit();
     $("#action-status").className = "notice";
     notice($("#action-status"), "Plantilla " + button.dataset.template + " seleccionada. Revisa los permisos y guarda los cambios.");
   });
@@ -2619,6 +2626,7 @@ function setup() {
   form.addEventListener("input", (event) => {
     const field = event.target;
     field.setCustomValidity("");
+    if (field.name === "perm") updatePermissionSubmit();
     if (action?.incidentId && field.name === "note") {
       const length = [...field.value.trim()].length;
       $("#incident-note-count").textContent = number.format(length);
