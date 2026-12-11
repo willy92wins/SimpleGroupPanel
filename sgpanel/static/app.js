@@ -24,6 +24,13 @@ function allowedView(name) {
   if (["access", "sessions"].includes(name) && isPassword()) return false;
   return has(view[3]);
 }
+function accountAccess({ name, dayz_name, steam_name, avatar_url, ...account }) {
+  return JSON.stringify(account);
+}
+function renderAccountIdentity(me) {
+  put($("#account-avatar"), steamAvatar(me.avatar_url));
+  $("#account-name").textContent = me.name || (me.steam64 ? "Cuenta de Steam" : isPassword() ? "Administración local" : "Acceso de emergencia");
+}
 function configureAccount(me) {
   state.me = me;
   let section = "";
@@ -36,7 +43,7 @@ function configureAccount(me) {
   put($(".tabs"), nav);
   bindTabs($$(".tab"), (button) => switchTab(button.dataset.tab));
   $(".account").hidden = false;
-  $("#account-name").textContent = me.name || (me.steam64 ? "Sin nombre" : isPassword() ? "Administración local" : "Acceso de emergencia");
+  renderAccountIdentity(me);
   put($("#account-steam"), steamProfileLink(me.steam64, "account-steam"));
   $("#account-role").hidden = !me.owner;
   $("#account-role").textContent = me.steam64 || isPassword() ? "Dueño" : "Emergencia";
@@ -79,6 +86,21 @@ function icon(name) {
 }
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+function steamAvatar(value) {
+  let photo = "";
+  if (typeof value === "string" && value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:" && /^(?:[a-z0-9-]+\.)+steamstatic\.com$/i.test(url.hostname) && !url.username && !url.password && !url.port) {
+        photo = `<img alt="" referrerpolicy="no-referrer" loading="lazy" src="${esc(url.href)}">`;
+      }
+    } catch { /* Una URL inválida conserva el icono local. */ }
+  }
+  return `<span class="steam-avatar" aria-hidden="true">${icon("user")}${photo}</span>`;
+}
+function accountCell(avatar, name, detail) {
+  return `<div class="account-cell">${steamAvatar(avatar)}<div>${name}<span class="secondary mono">${detail}</span></div></div>`;
 }
 function steamProfileLink(steam, focus) {
   const text = esc(steam);
@@ -1559,6 +1581,130 @@ const hiddenTiers = new Set();
 const markers = new Map();
 const background = { configured: null, version: 0, bitmap: null, phase: "idle", retry: 0 };
 let mapFrame = 0, mapError = "", activeTip = null, drag = null;
+let eventPin = null, eventPinTimer = 0;
+const eventCategories = {
+  connection: ["Conexiones", "Conexión", "good"], death: ["Muertes", "Muerte", "bad"],
+  hit: ["Golpes", "Golpe", "warn"], build: ["Construcción", "Construcción"], item: ["Objetos", "Objeto"],
+  interaction: ["Interacciones", "Interacción"], other: ["Otros", "Otro"],
+};
+const serverEventLimit = 5000; // Capacidad del anillo de ServerLog.
+const eventClock = new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const eventRows = new Map(), hiddenEventCategories = new Set();
+let eventSince = null, eventRowId = 0, eventsError = "";
+function renderEventStatus() {
+  const list = $("#event-list");
+  list.hidden = !list.querySelector("li:not([hidden])");
+  let message = eventsError;
+  if (!message) {
+    if (eventSince === null) message = "Cargando eventos…";
+    else if (!eventRows.size) message = "Todavía no hay eventos del servidor.";
+    else if (hiddenEventCategories.size === Object.keys(eventCategories).length) message = "Selecciona una categoría para ver eventos.";
+    else if (list.hidden) message = "Sin eventos en las categorías seleccionadas.";
+  }
+  notice($("#events-status"), message);
+}
+function renderEventRow(row, entry) {
+  const [, label, tone] = eventCategories[entry.category];
+  const date = new Date(entry.t * 1000);
+  const time = `<time datetime="${date.toISOString()}" title="${esc(date.toLocaleDateString("es-ES"))}">${eventClock.format(date)}</time>`;
+  const who = entry.name || entry.steam64 ? playerLink(entry.steam64, entry.name, row.id + "-player") + " " : "";
+  const pos = entry.pos;
+  row.eventPos = Array.isArray(pos) && pos.length === 2 && pos.every(Number.isFinite) ? pos : null;
+  const locate = row.eventPos ? `<button type="button" class="event-locate" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}" data-focus="${row.id}-locate"${state.map ? "" : " disabled"}>${icon("map")}</button>` : "";
+  row.dataset.category = entry.category;
+  row.hidden = hiddenEventCategories.has(entry.category);
+  put(row, `<div class="event-meta">${time}${badge(label, tone)}${locate}</div><div class="event-summary">${who}${esc(entry.text)}</div>`);
+}
+function mergeServerEvents({ events, categories }) {
+  const list = $("#event-list");
+  // Conserva también la fracción visible de la primera fila que se está leyendo.
+  const anchor = list.scrollTop > 0 && Array.from(list.children).find((row) =>
+    !row.hidden && row.offsetTop + row.offsetHeight > list.scrollTop);
+  const offset = anchor ? anchor.offsetTop - list.scrollTop : 0;
+  const fresh = document.createDocumentFragment();
+  for (const entry of events.sort((a, b) => b.t - a.t)) {
+    // since incluye su segundo límite. El anillo identifica cada línea por (t, raw).
+    const key = entry.t + "|" + entry.raw;
+    let row = eventRows.get(key);
+    if (!row) {
+      row = document.createElement("li");
+      row.id = "server-event-" + ++eventRowId;
+      row.eventKey = key;
+      row.title = entry.raw;
+      eventRows.set(key, row);
+      fresh.append(row);
+    }
+    renderEventRow(row, entry);
+    eventSince = Math.max(eventSince ?? entry.t, entry.t);
+  }
+  list.prepend(fresh);
+  while (eventRows.size > serverEventLimit) {
+    const oldest = list.lastElementChild;
+    eventRows.delete(oldest.eventKey);
+    oldest.remove();
+  }
+  if (!eventRows.size) eventSince = 0;
+  if (anchor?.isConnected) list.scrollTop = anchor.offsetTop - offset;
+  for (const key of Object.keys(eventCategories)) setCount("#event-count-" + key, categories[key]);
+}
+function clearServerEvents() {
+  eventRows.clear();
+  $("#event-list").replaceChildren();
+  eventSince = null;
+  eventPin = null;
+  scheduleMap();
+  for (const key of Object.keys(eventCategories)) setCount("#event-count-" + key, null);
+}
+async function loadServerEvents(sequence) {
+  const params = new URLSearchParams({ limit: String(serverEventLimit) });
+  if (eventSince !== null) params.set("since", String(eventSince));
+  try {
+    let data = await request("/api/server-events?" + params);
+    if (sequence !== viewRequests.map) return;
+    const total = Object.values(data.categories).reduce((sum, count) => sum + count, 0);
+    // Un anillo continuo no encoge y devuelve la línea del cursor o alguna posterior.
+    if (total < eventRows.size || (eventRows.size && total && !data.events.length)) {
+      clearServerEvents();
+      if (data.events.length < total) {
+        params.set("since", "0");
+        data = await request("/api/server-events?" + params);
+        if (sequence !== viewRequests.map) return;
+      }
+    }
+    mergeServerEvents(data);
+    eventsError = "";
+  } catch (error) {
+    if (sequence !== viewRequests.map) return;
+    eventsError = "No se pudieron actualizar los eventos. " + error.message;
+    if (error.status === 401 || error.status === 403) clearServerEvents();
+  }
+  renderEventStatus();
+}
+function setupServerEvents() {
+  const filters = $("#event-filters"), list = $("#event-list");
+  filters.insertAdjacentHTML("beforeend", Object.entries(eventCategories).map(([key, [label]]) =>
+    `<label class="preset"><input type="checkbox" class="sr-only" value="${key}" aria-controls="event-list" checked><span>${label} <b id="event-count-${key}">—</b></span></label>`
+  ).join(""));
+  filters.addEventListener("change", ({ target }) => {
+    if (target.checked) hiddenEventCategories.delete(target.value); else hiddenEventCategories.add(target.value);
+    for (const row of eventRows.values()) row.hidden = hiddenEventCategories.has(row.dataset.category);
+    list.scrollTop = 0;
+    renderEventStatus();
+  });
+  list.addEventListener("click", (event) => {
+    if (!state.map || event.target.closest("[data-card], a[href]")) return;
+    const pos = event.target.closest("li")?.eventPos;
+    if (!pos) return;
+    [camera.x, camera.z] = pos;
+    eventPin = pos;
+    clearTimeout(eventPinTimer);
+    eventPinTimer = setTimeout(() => { eventPin = null; scheduleMap(); }, 4000);
+    scheduleMap();
+    const stage = $("#map-stage"), bounds = stage.getBoundingClientRect();
+    const center = bounds.top + bounds.height / 2;
+    if (center < 0 || center > window.innerHeight) stage.scrollIntoView({ block: "center" });
+  });
+}
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 function tierColor(tier) {
   const palette = ["#f1bc72", "#8ccdea", "#c5a5ed", "#f29d9a", "#b8d487", "#f1abcb"];
@@ -1756,6 +1902,9 @@ function renderTierLayers() {
   $$(".tier-color").forEach((node, i) => { node.style.color = tierColor(tiers[i]); });
 }
 function updateMap(data, error, retryImage) {
+  if (Boolean(data) !== Boolean(state.map)) {
+    for (const button of $$("#event-list .event-locate")) button.disabled = !data;
+  }
   state.map = data;
   mapError = error ? "No se pudo cargar el mapa. " + error.message : "";
   $("#world-size").textContent = data ? "Mundo de " + number.format(data.world_size / 1000) + " km por lado" : "";
@@ -1792,9 +1941,16 @@ function drawMap() {
   ctx.setTransform(dpi, 0, 0, dpi, 0, 0);
   ctx.clearRect(0, 0, stage.clientWidth, stage.clientHeight);
   let enabled = 0;
+  const pin = $("#event-pin");
+  pin.hidden = !eventPin || !state.map;
   if (state.map) {
     const view = mapView();
     drawGrid(ctx, view);
+    if (eventPin) {
+      const pt = project(view, eventPin[0], eventPin[1]);
+      pin.style.left = pt.x + "px";
+      pin.style.top = pt.y + "px";
+    }
     for (const node of markers.values()) {
       const item = node.item;
       const visible = layers[node.layer] && (node.layer !== "flags" || !hiddenTiers.has(item.tier));
@@ -1804,7 +1960,8 @@ function drawMap() {
       if (!node.hidden) { node.style.left = pt.x + "px"; node.style.top = pt.y + "px"; }
     }
   }
-  const status = mapError || (!state.map ? "Cargando posiciones…" : !markers.size ? "Sin posiciones registradas." : !enabled ? "Sin marcadores en las capas visibles." : "");
+  const pinLabel = !pin.hidden ? `Posición del evento · X ${Math.round(eventPin[0])} · Z ${Math.round(eventPin[1])}` : "";
+  const status = mapError || pinLabel || (!state.map ? "Cargando posiciones…" : !markers.size ? "Sin posiciones registradas." : !enabled ? "Sin marcadores en las capas visibles." : "");
   const message = $("#map-status");
   if (message.textContent !== status || message.hidden !== !status) notice(message, status);
   $("#zoom-out").disabled = !state.map || camera.zoom <= 1;
@@ -1819,6 +1976,7 @@ function stagePoint(event) {
 }
 function setupMap() {
   const stage = $("#map-stage");
+  setupServerEvents();
   new ResizeObserver(scheduleMap).observe(stage);
   $("#zoom-in").addEventListener("click", () => zoomMap(1.5));
   $("#zoom-out").addEventListener("click", () => zoomMap(1 / 1.5));
@@ -1916,7 +2074,8 @@ function renderAccess(users) {
     const permissions = u.perms.length ? `<details class="permission-list"><summary>${u.perms.length} permisos</summary><ul>${u.perms.map((p) => "<li>" + esc(permissionNames[p] || p) + "</li>").join("")}</ul></details>` : '<span class="meta">Sin permisos</span>';
     const edit = editablePerms(u).length ? `<button class="button small" data-user-edit="${steam}" data-focus="edit:${steam}" aria-haspopup="dialog">Editar permisos</button>` : "";
     const disable = state.me.owner && !u.owner && u.steam64 !== state.me.steam64 ? `<button class="button small ${u.disabled ? "" : "danger"}" data-user-disable="${steam}" data-focus="disable:${steam}" aria-haspopup="dialog">${u.disabled ? "Rehabilitar" : "Deshabilitar"}</button>` : "";
-    return `<tr><td>${playerLink(u.steam64, u.name || "Sin nombre", "user:" + u.steam64)}<span class="secondary mono">${steamProfileLink(u.steam64, "user-steam:" + u.steam64)}</span></td>
+    const account = accountCell(u.avatar_url, playerLink(u.steam64, u.name || "Sin nombre", "user:" + u.steam64), steamProfileLink(u.steam64, "user-steam:" + u.steam64));
+    return `<tr><td>${account}</td>
       <td>${badge(u.disabled ? "Deshabilitada" : "Activa", u.disabled ? "bad" : "good")}${u.owner ? " " + badge("Dueño", "warn") : ""}</td>
       <td class="mono">${esc(cardDate(u.last_login))}</td><td>${permissions}</td><td><div class="actions">${edit}${disable}</div></td></tr>`;
   }).join("") || empty(5, "Todavía no hay cuentas registradas."));
@@ -1992,11 +2151,16 @@ function sessionList(key, rows) {
   const html = rows.map((s) => {
     const current = s.session_id === me.session.session_id;
     const open = s.ended_at == null, canClose = !own && me.owner && open;
-    const who = s.steam64 ? steamProfileLink(s.steam64, key + ":" + s.session_id) : s.kind === "emergency" ? "Emergencia" : "Acceso local";
+    const self = own && s.steam64 && s.steam64 === me.steam64 ? me : null;
+    const name = s.name ?? self?.name;
+    const profile = steamProfileLink(s.steam64, key + ":" + s.session_id);
+    const who = s.steam64 ? esc(name) || profile : s.kind === "emergency" ? "Emergencia" : "Acceso local";
+    const detail = (s.steam64 && name ? profile + " · " : "") + esc(s.session_id);
+    const account = accountCell(s.avatar_url ?? self?.avatar_url, who + (current ? " " + badge("Esta sesión") : ""), detail);
     const status = open ? badge("Activa", "good") : badge(endReasons[s.end_reason] || s.end_reason || unavailable);
     const end = open ? "En curso" : cardDate(s.ended_at);
     const close = canClose ? `<button class="button small danger" aria-haspopup="dialog" data-close-session="${esc(s.session_id)}" data-focus="close-session:${esc(s.session_id)}">Cerrar sesión</button>` : "";
-    return `<tr><td>${who}${current ? " " + badge("Esta sesión") : ""}<span class="secondary mono">${esc(s.session_id)}</span></td><td class="mono">${esc(s.ip || unavailable)}</td>
+    return `<tr><td>${account}</td><td class="mono">${esc(s.ip || unavailable)}</td>
       <td>${esc(cardDate(s.created_at))}</td><td>${esc(end)}</td><td>${status}</td>${!own && me.owner ? "<td>" + close + "</td>" : ""}</tr>`;
   }).join("");
   const emptyLabel = own && isPassword() ? "El modo contraseña no registra un historial personal." : "Sin sesiones para esta consulta.";
@@ -2056,6 +2220,7 @@ async function loadView(name, retryImage = false) {
   const sequence = ++viewRequests[name];
   const panel = $("#tab-" + name);
   panel.setAttribute("aria-busy", "true");
+  const eventsLoad = name === "map" ? loadServerEvents(sequence) : null;
   try {
     let path = name === "audit" || name === "sessions" ? historyPath(name) : "/api/" + name;
     if (name === "access") path = "/api/users";
@@ -2098,6 +2263,7 @@ async function loadView(name, retryImage = false) {
       } else if (inbox.detail) renderIncidentDetail(inbox.detail, "Detalle sin actualizar. " + error.message);
     }
   } finally {
+    if (eventsLoad) await eventsLoad;
     if (sequence === viewRequests[name]) panel.removeAttribute("aria-busy");
   }
 }
@@ -2115,10 +2281,13 @@ async function refresh(retryImage = false) {
       try {
         const me = await request("/api/me");
         if (!state.me) configureAccount(me);
-        else if (JSON.stringify(me) !== JSON.stringify(state.me)) {
+        else if (accountAccess(me) !== accountAccess(state.me)) {
           // Descarta también las fichas y los diálogos abiertos con los permisos anteriores.
           reloadAccount(me);
           return;
+        } else {
+          state.me = me;
+          renderAccountIdentity(me);
         }
         state.data = has("players.view") ? await request("/api/state") : null;
         if (state.data?.me) { reloadAccount(); return; }
@@ -2180,6 +2349,9 @@ function bindTabs(tabs, activate) {
   });
 }
 function setup() {
+  document.addEventListener("error", (event) => {
+    if (event.target instanceof HTMLImageElement && event.target.matches(".steam-avatar img")) event.target.remove();
+  }, true);
   $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
   pageState.sessions.filters = { active: "1" };
   for (const key of ["sessions", "audit"]) {

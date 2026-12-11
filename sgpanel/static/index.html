@@ -21,7 +21,7 @@
 </aside>
 <div class="shell">
   <header class="topbar">
-    <div class="account" hidden><span class="account-mark" data-icon="user"></span><div><strong id="account-name"></strong><small id="account-steam" class="mono"></small></div><span id="account-role" class="badge warn" hidden></span></div>
+    <div class="account" hidden><span id="account-avatar"></span><div><strong id="account-name"></strong><small id="account-steam" class="mono"></small></div><span id="account-role" class="badge warn" hidden></span></div>
     <div class="top-actions"><button id="open-incidents" class="button" aria-controls="tab-incidents" aria-label="Abrir incidencias" hidden><span data-icon="alert"></span><span id="header-incidents-count">— abiertas</span><span id="header-critical" class="badge bad" hidden></span></button><button id="refresh" class="icon-button" aria-label="Actualizar vista" title="Actualizar vista"><span data-icon="refresh"></span></button><button id="my-sessions" class="button" aria-haspopup="dialog" hidden><span data-icon="clock"></span>Mis sesiones</button><button id="logout" class="button"><span data-icon="logout"></span>Salir</button></div>
   </header>
   <main id="workspace" tabindex="-1">
@@ -69,6 +69,7 @@
           <div id="map-stage" role="region" aria-label="Mapa interactivo" aria-describedby="map-help" tabindex="0">
             <canvas id="terrain" aria-hidden="true"></canvas>
             <div id="markers"></div>
+            <span id="event-pin" aria-hidden="true" hidden></span>
             <span class="compass" aria-label="Norte arriba"><b>N</b><svg viewBox="0 0 20 24" aria-hidden="true"><path d="M10 1 18 21 10 16Z" fill="#dfa752"/><path d="M10 1 2 21 10 16Z" fill="#fff2d6"/></svg></span>
             <div id="map-status" class="map-message" role="status">Cargando posiciones…</div>
             <div id="map-tip" class="map-tip" role="tooltip" hidden></div>
@@ -84,12 +85,17 @@
           </div>
           <p id="map-help" class="card-note">Arrastra para mover y usa la rueda para acercar. Con el teclado, usa las flechas, + y −. Inicio encuadra el mundo.</p>
         </article>
+        <aside class="card server-events" aria-labelledby="events-title">
+          <div class="card-bar"><h2 id="events-title"><span data-icon="log"></span>Eventos del servidor</h2><span class="meta">Hora local</span></div>
+          <fieldset id="event-filters"><legend class="sr-only">Filtrar eventos por categoría</legend></fieldset>
+          <p id="events-status" class="card-note" role="status">Cargando eventos…</p>
+          <ol id="event-list" tabindex="0" aria-label="Eventos del servidor, más recientes primero" hidden></ol>
+        </aside>
         <aside class="card layers">
           <div class="card-bar"><h2><span data-icon="layers"></span>Capas y leyenda</h2></div>
           <fieldset id="map-layers"><legend class="sr-only">Elementos visibles en el mapa</legend>
             <label class="layer"><input type="checkbox" data-layer="flags" checked><span>Banderas</span><span class="layer-symbol flag-key" data-icon="flag"></span></label>
             <div id="tier-layers" class="tier-layers"></div>
-            <div class="layer-divider"></div>
             <label class="layer"><input type="checkbox" data-layer="online" checked><span>En línea</span><i class="key online"></i></label>
             <label class="layer"><input type="checkbox" data-layer="offline" checked><span>Desconectados</span><i class="key offline"></i></label>
             <label class="layer"><input type="checkbox" data-layer="unknown" checked><span>Sin confirmar</span><i class="key unknown"></i></label>
