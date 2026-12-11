@@ -642,3 +642,19 @@ def test_route_picks_up_lines_appended_after_startup(monkeypatch: pytest.MonkeyP
             handle.write(f'18:00:03 | Player "Dev" (id={DEV} pos=<1, 2, 3>) has been disconnected\n')
         body = client.get("/api/server-events").json()
     assert [event["kind"] for event in body["events"]] == ["disconnected", "connected"]
+
+
+# -- StorageLogger [SPAWN] (línea real de TESTING.md de StorageLogger, 2026-12-11) --
+
+
+@pytest.mark.parametrize(
+    "body, text",
+    [("respawn", "reapareció"), ("new", "apareció con un personaje nuevo")],
+)
+def test_spawn_is_a_connection_event(body, text):
+    line = f'02:14:50 | [StorageLog] [SPAWN] [{DEV_STEAM}] "Dev" [<4600, 338.921, 10400>] {body}'
+    event = _parse(line)
+    assert event is not None
+    assert (event.kind, event.category, event.text) == ("spawn", "connection", text)
+    assert event.steam64 == DEV_STEAM and event.name == "Dev"
+    assert event.pos is not None

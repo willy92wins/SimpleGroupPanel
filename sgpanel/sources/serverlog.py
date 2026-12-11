@@ -389,7 +389,14 @@ def _storage_event(t: float, rest: str) -> ServerEvent:
         text=_short(body),
     )
 
-    if kind == "action":
+    if kind == "spawn":
+        # `[SPAWN] ... new|respawn`: personaje nuevo en el mundo (README de StorageLogger).
+        event.category = "connection"
+        how = body.split()[0].lower() if body else ""
+        event.text = {"respawn": "reapareció", "new": "apareció con un personaje nuevo"}.get(
+            how, "apareció"
+        )
+    elif kind == "action":
         event.category = "interaction"
         parsed = ACTION_RE.match(body)
         if parsed:
