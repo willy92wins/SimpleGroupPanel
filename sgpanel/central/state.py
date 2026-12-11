@@ -190,7 +190,10 @@ class Central:
                 server_id = online.get(account)
                 if server_id:
                     self.store.set_incident_server(
-                        incidents.entity_key("player", steam64), server_id
+                        incidents.entity_key("player", steam64),
+                        server_id,
+                        accounts=accounts,
+                        now=moment,
                     )
                     break
         self.store.purge_events(moment)

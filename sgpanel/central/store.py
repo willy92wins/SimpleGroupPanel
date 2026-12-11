@@ -23,7 +23,7 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .. import audit
 from ..sources.serverlog import CATEGORIES
@@ -117,6 +117,14 @@ def _event_cursor(item: dict[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _entity_accounts(entity_key: str) -> list[str]:
+    """Cuentas de una entidad de incidencia: `player:<steam64>[@<día>]` -> [steam64]."""
+    kind, _, value = str(entity_key).partition(":")
+    if kind != "player" or not value:
+        return []
+    return [value.split("@", 1)[0].strip()]
+
+
 class Store:
     """Fotos, eventos e incidencias del agente, por servidor."""
 
@@ -153,7 +161,7 @@ class Store:
         guardado, aunque esta foto no traiga eventos (así un reintento sin
         novedades no hace retroceder al agente).
         """
-        server_id = str(payload["server_id"])
+        server_id = str(payload["server_id"]).strip()
         now = float(self._clock())
         raw_state = payload.get("state")
         state: dict[str, Any] = raw_state if isinstance(raw_state, dict) else {}
@@ -167,7 +175,7 @@ class Store:
         items: list[Any] = raw_items if isinstance(raw_items, list) else []
         batch_cursor = events.get("cursor")
         sent_at = str(payload.get("sent_at") or "")
-        agent_id = str(payload.get("agent_id") or "")
+        agent_id = str(payload.get("agent_id") or "").strip()
         agent_version = str(payload.get("agent_version") or "")
         seq = payload.get("seq")
         seq = int(seq) if isinstance(seq, int) and not isinstance(seq, bool) else 0
@@ -425,16 +433,64 @@ class Store:
             for row in rows
         ]
 
-    def set_incident_server(self, entity_key: str, server_id: str) -> None:
-        """Marca con `server_id` las incidencias activas de esa entidad (regla de conflicto)."""
+    def _players_online_on(self, server_id: str, now: float) -> set[str]:
+        """Steam64 con `online: true` en la foto **fresca** de ese servidor."""
+        if not self.is_fresh(server_id, now):
+            return set()
+        snap = self.latest(server_id)
+        state = (snap or {}).get("state") or {}
+        online: set[str] = set()
+        for player in state.get("players") or []:
+            if not isinstance(player, dict) or player.get("online") is not True:
+                continue
+            steam64 = str(player.get("steam64") or "").strip()
+            if steam64:
+                online.add(steam64)
+        return online
+
+    def set_incident_server(
+        self,
+        entity_key: str,
+        server_id: str,
+        *,
+        accounts: Iterable[str] | None = None,
+        now: float | None = None,
+    ) -> None:
+        """Marca con `server_id` las incidencias activas de esa entidad (regla de conflicto).
+
+        P1-3: una incidencia que ya tiene `server_id` **no** cambia de servidor
+        mientras ese servidor siga viendo online a alguna de las cuentas
+        implicadas. Así un agente con token válido para `srv-a` no puede
+        reclamar (ni ocultar) una incidencia abierta en `srv-b` publicando un
+        snapshot falso. Solo se reasigna si ese servidor sigue publicando y ya no
+        ve online a ninguna de las cuentas; si está caído (sin foto fresca) no
+        se mueve: la duda no da derechos al agente ajeno.
+        """
+        target = str(server_id).strip()
+        moment = float(self._clock() if now is None else now)
+        keys = {
+            str(item).strip()
+            for item in (accounts if accounts is not None else _entity_accounts(entity_key))
+            if str(item).strip()
+        }
         audit.init_db(self.db_path)
         conn = audit.connect(self.db_path)
         try:
-            conn.execute(
-                "UPDATE incidents SET server_id = ? WHERE entity_key = ? "
+            rows = conn.execute(
+                "SELECT id, server_id FROM incidents WHERE entity_key = ? "
                 "AND state IN ('open', 'seen')",
-                (server_id, entity_key),
-            )
+                (entity_key,),
+            ).fetchall()
+            for row in rows:
+                current = str(row["server_id"] or "").strip()
+                if current and current != target:
+                    if not keys or not self.is_fresh(current, moment):
+                        continue
+                    if self._players_online_on(current, moment).intersection(keys):
+                        continue
+                conn.execute(
+                    "UPDATE incidents SET server_id = ? WHERE id = ?", (target, row["id"])
+                )
             conn.commit()
         finally:
             conn.close()
