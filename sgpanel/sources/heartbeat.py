@@ -27,6 +27,10 @@ from typing import Any
 DEFAULT_INTERVAL_S = 10
 #: Un latido es viejo si supera este múltiplo de `interval_s` (spec F2).
 STALE_FACTOR = 3
+#: Arranque: el 2.º latido puede tardar más que el intervalo (27 s con 10 s, run 316b3341).
+#: Mientras el servidor lleve menos de BOOT_UPTIME_S encendido, se espera hasta BOOT_GRACE_S.
+BOOT_UPTIME_S = 120
+BOOT_GRACE_S = 90
 
 #: Última lectura buena por ruta, para no declarar caída por un JSON a medias.
 _last_good: dict[str, "HeartbeatState"] = {}
@@ -133,13 +137,18 @@ def _age_seconds(
     return max(0.0, (now - baselines[0]).total_seconds())
 
 
-def _derive_status(state: str, age_s: float | None, interval_s: int) -> str:
+def _derive_status(
+    state: str, age_s: float | None, interval_s: int, uptime_s: int | None = None
+) -> str:
     if state == "stopping":
         return "stopped"
     if state == "running":
         if age_s is None:
             return "unknown"
-        return "online" if age_s <= STALE_FACTOR * interval_s else "stale"
+        limit = STALE_FACTOR * interval_s
+        if uptime_s is not None and 0 <= uptime_s < BOOT_UPTIME_S:
+            limit = max(limit, BOOT_GRACE_S)
+        return "online" if age_s <= limit else "stale"
     return "unknown"
 
 
@@ -166,7 +175,7 @@ def _build_state(
     ts_text = doc.get("ts_utc")
     ts_text = ts_text if isinstance(ts_text, str) else ""
     age_s = _age_seconds(_timestamp(ts_text), mtime, now)
-    status = _derive_status(state, age_s, interval)
+    status = _derive_status(state, age_s, interval, _int(doc.get("uptime_s")))
 
     identities = _int(doc.get("identities"))
     players_raw = _int(doc.get("players"))

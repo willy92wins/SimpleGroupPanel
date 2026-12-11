@@ -167,3 +167,29 @@ def test_stopping_hides_fps_because_it_includes_the_shutdown(tmp_path: Path):
     assert state.status == "stopped"
     assert state.fps_avg is None
     assert state.fps_min is None
+
+
+def test_boot_gap_is_not_a_crash(tmp_path: Path):
+    # StorageLogger (run 316b3341): al arrancar, el 2.º latido llegó 27 s después del 1.º con intervalo 10.
+    # Durante el arranque se da margen hasta BOOT_GRACE_S antes de hablar de caída.
+    _write(tmp_path, _beat(seq=1, uptime_s=5, ts_utc="2026-12-11T11:59:35Z"))  # 35 s de edad
+
+    state = heartbeat.read_heartbeat(tmp_path, now=NOW)
+
+    assert state.status == "online"
+
+
+def test_boot_grace_has_an_end(tmp_path: Path):
+    _write(tmp_path, _beat(seq=1, uptime_s=5, ts_utc="2026-12-11T11:58:00Z"))  # 130 s de edad
+
+    state = heartbeat.read_heartbeat(tmp_path, now=NOW)
+
+    assert state.status == "stale"
+
+
+def test_no_grace_once_the_server_is_up(tmp_path: Path):
+    _write(tmp_path, _beat(seq=42, uptime_s=420, ts_utc="2026-12-11T11:59:35Z"))  # 35 s de edad
+
+    state = heartbeat.read_heartbeat(tmp_path, now=NOW)
+
+    assert state.status == "stale"
