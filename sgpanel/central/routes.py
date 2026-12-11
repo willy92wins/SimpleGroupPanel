@@ -1,0 +1,610 @@
+"""Rutas de la interfaz en modo central (Panel 2.0, F1): `/api/servers/...`.
+
+Todo cuelga del servidor: `/api/state`, `/api/map`, etc. de 1.x responden 404
+con `{"detail": "use /api/servers/{id}/…"}` (el panel central no tiene un
+servidor «propio»).
+
+Permisos: los mismos que las rutas 1.x equivalentes (`players.view`/`map.view`
+en el estado y el mapa, `players.ban` en bans, `players.kick`/`players.ban` en
+kick/ban). Los POST llevan CSRF. La auditoría de las órdenes lleva
+`server_id`. Un servidor desconocido es 404 y no revela nada de otro.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+
+from .. import audit, names
+from ..deps import (
+    Principal,
+    current_principal,
+    form_or_json,
+    get_config,
+    now,
+    require_csrf,
+    require_perm,
+)
+from ..routes.orders import actor_text
+from ..routes.state import me_payload, strip_positions
+from ..sources.serverlog import CATEGORIES
+from .commands import InvalidCommand, command_perm
+
+router = APIRouter()
+
+#: Detalle de las rutas 1.x que dependen de un servidor (texto del BRIEF).
+LEGACY_DETAIL = "use /api/servers/{id}/…"
+
+#: Tipos de incidencia que la API acepta (`incidents.STATE_VALUES`).
+INCIDENT_STATES = ("open", "seen", "closed", "all")
+INCIDENT_SEVERITIES = ("critical", "warning")
+
+
+def _central(request: Request) -> Any:
+    return request.app.state.central
+
+
+def _server_or_404(request: Request, server_id: str) -> Any:
+    server = _central(request).spec.server(server_id)
+    if server is None:
+        raise HTTPException(404, "servidor desconocido")
+    return server
+
+
+def _legacy() -> JSONResponse:
+    return JSONResponse({"detail": LEGACY_DETAIL}, status_code=404)
+
+
+# -- rutas 1.x que dependen de un servidor: 404 con la pista ------------------
+# Se registran en modo central en lugar de los routers de 1.x. Exigen sesión
+# (no son públicas), pero no tocan ficheros, RCon ni un `Panel` que no existe.
+
+
+@router.get("/api/state")
+async def legacy_state(request: Request, principal: Principal = Depends(current_principal)):
+    return _legacy()
+
+
+@router.get("/api/map")
+async def legacy_map(request: Request, principal: Principal = Depends(current_principal)):
+    return _legacy()
+
+
+@router.get("/api/map/image")
+async def legacy_map_image(request: Request, principal: Principal = Depends(current_principal)):
+    return _legacy()
+
+
+@router.get("/api/server-events")
+async def legacy_server_events(
+    request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.get("/api/incidents")
+async def legacy_incidents(request: Request, principal: Principal = Depends(current_principal)):
+    return _legacy()
+
+
+@router.get("/api/bans")
+async def legacy_bans(request: Request, principal: Principal = Depends(current_principal)):
+    return _legacy()
+
+
+@router.post("/api/players/{steam64}/kick")
+async def legacy_kick(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/players/{steam64}/ban")
+async def legacy_ban(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/players/{steam64}/reset")
+async def legacy_reset(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/bans/guid/{guid}/remove")
+async def legacy_unban(
+    guid: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+# El resto de rutas 1.x que dependen del servidor local (órdenes del mod,
+# inventario, grupos y ficha) tampoco tienen sentido en el central: 404 con la
+# misma pista en vez de un 500 por un `Panel` que aquí no existe.
+
+
+@router.post("/api/groups/{group_id}/dissolve")
+async def legacy_group_dissolve(
+    group_id: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/groups/{group_id}/members/{steam64}/remove")
+async def legacy_group_remove(
+    group_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+):
+    return _legacy()
+
+
+@router.get("/api/orders/{order_id}")
+async def legacy_order(
+    order_id: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.get("/api/inventory/classes")
+async def legacy_inventory_classes(
+    request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.get("/api/players/{steam64}/inventory/pending")
+async def legacy_inventory_pending(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/players/{steam64}/inventory/snapshot")
+async def legacy_inventory_snapshot(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/players/{steam64}/inventory/remove")
+async def legacy_inventory_remove(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/players/{steam64}/inventory/add")
+async def legacy_inventory_add(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.post("/api/players/{steam64}/inventory/pending/{order_id}/cancel")
+async def legacy_inventory_cancel(
+    steam64: str,
+    order_id: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+):
+    return _legacy()
+
+
+@router.get("/api/players/{steam64}/card")
+async def legacy_player_card(
+    steam64: str, request: Request, principal: Principal = Depends(current_principal)
+):
+    return _legacy()
+
+
+@router.get("/api/me/card")
+async def legacy_my_card(request: Request, principal: Principal = Depends(current_principal)):
+    return _legacy()
+
+
+# -- lateral ----------------------------------------------------------------
+
+
+@router.get("/api/servers")
+async def api_servers(
+    request: Request, principal: Principal = Depends(current_principal)
+) -> JSONResponse:
+    """Lista de servidores con el estado del lateral (tabla del contrato)."""
+    central = _central(request)
+    return JSONResponse({"servers": central.servers_json()})
+
+
+# -- estado ------------------------------------------------------------------
+
+
+def _fill_state(central: Any, server_id: str, snap: dict[str, Any]) -> dict[str, Any]:
+    """Estado de la foto con lo que solo sabe el central: nombres, fotos y contadores.
+
+    `state.players[].steam_name`/`avatar_url` los rellena el central (`users`),
+    igual que `Panel.build_state` (app.py:613); el nombre visible se recalcula
+    con la regla única de `names.resolve` (DayZ primero, si no Steam).
+    """
+    raw = snap.get("state")
+    state: dict[str, Any] = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+    profiles = central.steam_profiles()
+    for player in state.get("players") or []:
+        if not isinstance(player, dict):
+            continue
+        steam64 = str(player.get("steam64") or "")
+        profile = profiles.get(steam64) or {}
+        dayz = player.get("dayz_name") or player.get("name") or ""
+        player.update(
+            names.resolve(dayz, profile.get("name", ""), profile.get("avatar_url", ""))
+        )
+    state["incidents"] = central.store.incident_counts(server_id)
+    status = central.server_status(server_id)
+    state["server_id"] = server_id
+    state["server_name"] = status["name"]
+    state["status"] = status["status"]
+    return state
+
+
+@router.get("/api/servers/{server_id}/state")
+async def api_server_state(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """`GET /api/state` de un servidor; sin `players.view`, vista propia."""
+    server = _server_or_404(request, server_id)
+    central = _central(request)
+    if not principal.has("players.view"):
+        return JSONResponse(
+            {
+                "me": me_payload(principal, request),
+                "server": central.server_status(server.id),
+            }
+        )
+    snap = central.store.latest(server.id)
+    if snap is None:
+        raise HTTPException(404, "sin fotografía de ese servidor")
+    state = _fill_state(central, server.id, snap)
+    if not principal.has("map.view"):
+        strip_positions(state)
+    return JSONResponse(state)
+
+
+# -- mapa --------------------------------------------------------------------
+
+
+@router.get("/api/servers/{server_id}/map")
+async def api_server_map(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("map.view")),
+) -> JSONResponse:
+    server = _server_or_404(request, server_id)
+    central = _central(request)
+    snap = central.store.latest(server.id)
+    if snap is None:
+        raise HTTPException(404, "sin datos de mapa")
+    doc = snap.get("map")
+    if not isinstance(doc, dict) or not doc:
+        raise HTTPException(404, "sin datos de mapa")
+    # La imagen la sirve el central: `has_image` no es lo que ve el agente en su
+    # máquina, sino si `[central.maps]` tiene imagen para este servidor.
+    doc = dict(doc)
+    doc["has_image"] = central.spec.map_image(server.map) is not None
+    return JSONResponse(doc)
+
+
+@router.get("/api/servers/{server_id}/map/image")
+async def api_server_map_image(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("map.view")),
+) -> Response:
+    """Imagen del mapa del servidor según `[[servers]] map` y `[central.maps]`."""
+    server = _server_or_404(request, server_id)
+    target = _central(request).spec.map_image(server.map)
+    if target is None:
+        raise HTTPException(404, "no hay imagen de mapa configurada")
+    path, media_type = target
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        raise HTTPException(404, f"no se puede leer la imagen del mapa: {exc}") from exc
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+# -- eventos del servidor ----------------------------------------------------
+
+
+@router.get("/api/servers/{server_id}/server-events")
+async def api_server_events(
+    server_id: str,
+    request: Request,
+    since: float | None = None,
+    limit: int = 200,
+    category: str | None = None,
+    principal: Principal = Depends(require_perm("map.view")),
+) -> JSONResponse:
+    server = _server_or_404(request, server_id)
+    selected = (category or "").strip().lower() or None
+    if selected is not None and selected not in CATEGORIES:
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": f"categoría desconocida: {selected!r} "
+                f"(usa {', '.join(CATEGORIES)})",
+            },
+            status_code=400,
+        )
+    if limit < 0:
+        return JSONResponse({"ok": False, "error": "limit no puede ser negativo"}, status_code=400)
+    body = _central(request).store.events(
+        server.id, since=since, limit=limit, category=selected
+    )
+    return JSONResponse(body)
+
+
+# -- incidencias del servidor ------------------------------------------------
+
+
+def _central_incident_rows(request: Request, server_id: str, state: str, severity: str | None):
+    central = _central(request)
+    rows = central.store.central_incidents(server_id)
+    out = []
+    for row in rows:
+        if state == "open" and row.get("state") not in ("open", "seen"):
+            continue
+        if state == "seen" and row.get("state") != "seen":
+            continue
+        if state == "closed" and row.get("state") != "closed":
+            continue
+        if severity is not None and str(row.get("severity") or "") != severity:
+            continue
+        out.append(row)
+    return out
+
+
+@router.get("/api/servers/{server_id}/incidents")
+async def api_server_incidents(
+    server_id: str,
+    request: Request,
+    state: str = "open",
+    severity: str | None = None,
+    limit: int = 200,
+    principal: Principal = Depends(require_perm("incidents.view")),
+) -> JSONResponse:
+    """Bandeja del servidor: incidencias del agente + las propias del central.
+
+    Las incidencias del agente vienen abiertas por definición (el agente
+    publica su conjunto abierto en cada foto). Las del central (la regla
+    `panel_while_playing`) se filtran y proyectan como en 1.x.
+    """
+    server = _server_or_404(request, server_id)
+    cfg = get_config(request)
+    selected = (state or "open").strip().lower()
+    if selected not in INCIDENT_STATES:
+        return JSONResponse(
+            {"ok": False, "error": f"state inválido: {selected!r} (usa {', '.join(INCIDENT_STATES)})"},
+            status_code=400,
+        )
+    sev = (severity or "").strip().lower() or None
+    if sev is not None and sev not in INCIDENT_SEVERITIES:
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": f"severity inválida: {sev!r} (usa {', '.join(INCIDENT_SEVERITIES)})",
+            },
+            status_code=400,
+        )
+    size = max(0, min(int(limit), 1000))
+
+    from .. import incidents as incidents_mod  # import perezoso: módulo del motor
+
+    central = _central(request)
+    items: list[dict[str, Any]] = []
+    if selected in ("open", "all"):
+        for item in central.store.agent_incidents(server.id):
+            if sev is not None and str(item.get("severity") or "") != sev:
+                continue
+            items.append(item)
+    for row in _central_incident_rows(request, server.id, selected, sev):
+        item = incidents_mod.project(row, principal, db=cfg.db_path)
+        item["server_id"] = row.get("server_id")
+        item["source"] = "central"
+        items.append(item)
+    items = items[:size]
+    return JSONResponse(
+        {
+            "server_id": server.id,
+            "incidents": items,
+            "count": len(items),
+            "counts": central.store.incident_counts(server.id),
+        }
+    )
+
+
+# -- órdenes ----------------------------------------------------------------
+
+
+def _issued_by(principal: Principal) -> str:
+    return principal.steam64 or (principal.kind or "")
+
+
+def _audit_order(request: Request, principal: Principal, server_id: str, kind: str, args, cid: str):
+    """Auditoría de la emisión de una orden, con el servidor que la recibe."""
+    cfg = get_config(request)
+    target = str(args.get("steam64") or args.get("guid") or "")
+    audit.log_v3(
+        cfg.db_path,
+        kind,
+        steam64=principal.steam64,
+        session_id=principal.session_id,
+        ip=principal.ip,
+        actor=actor_text(principal),
+        target=target,
+        result="queued",
+        detail=f"command_id={cid}",
+        server_id=server_id,
+        at=now(request),
+    )
+
+
+async def _run_command(
+    request: Request,
+    server_id: str,
+    kind: str,
+    args: dict[str, Any],
+    principal: Principal,
+) -> JSONResponse:
+    """Encuela una orden y espera su resultado hasta `command_wait_seconds`.
+
+    Si vence, la respuesta es **202** con `{"command_id": …}`: la orden sigue en
+    la cola y el cliente puede consultar `GET …/commands/{cid}`.
+    """
+    central = _central(request)
+    try:
+        command = central.commands.submit(server_id, kind, args, issued_by=_issued_by(principal))
+    except InvalidCommand as exc:
+        raise HTTPException(400, str(exc)) from None
+    if kind in ("kick", "ban", "unban"):
+        _audit_order(request, principal, server_id, kind, command.args, command.id)
+
+    state = await asyncio.to_thread(
+        central.commands.wait_result, command.id, central.spec.command_wait_seconds
+    )
+    if state is None:
+        return JSONResponse({"command_id": command.id}, status_code=202)
+    result = state.get("result") or {}
+    return JSONResponse(
+        {
+            "ok": bool(result.get("ok")),
+            "command_id": command.id,
+            "status": state.get("status"),
+            "detail": result.get("detail", ""),
+            "data": result.get("data", {}),
+        }
+    )
+
+
+def _bans_payload(state: dict[str, Any]) -> dict[str, Any]:
+    """Desenvuelve el resultado de `bans_list` a la forma de `GET /api/bans`."""
+    result = state.get("result") or {}
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("detail") or "el agente rechazó la orden"}
+    data = result.get("data") or {}
+    bans = data.get("bans") if isinstance(data, dict) else None
+    if isinstance(bans, dict):
+        return {"ok": True, **bans}
+    if isinstance(bans, list):
+        return {"ok": True, "guid_bans": bans, "ip_bans": []}
+    if isinstance(data, dict) and ("guid_bans" in data or "ip_bans" in data):
+        return {"ok": True, **data}
+    return {"ok": True}
+
+
+@router.get("/api/servers/{server_id}/bans")
+async def api_server_bans(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("players.ban")),
+) -> JSONResponse:
+    """Bans del servidor por la orden `bans_list` (el central no habla RCon)."""
+    server = _server_or_404(request, server_id)
+    central = _central(request)
+    try:
+        command = central.commands.submit(
+            server.id, "bans_list", {}, issued_by=_issued_by(principal)
+        )
+    except InvalidCommand as exc:  # pragma: no cover - args fijos
+        raise HTTPException(400, str(exc)) from None
+    state = await asyncio.to_thread(
+        central.commands.wait_result, command.id, central.spec.command_wait_seconds
+    )
+    if state is None:
+        return JSONResponse({"command_id": command.id}, status_code=202)
+    return JSONResponse(_bans_payload(state))
+
+
+@router.post("/api/servers/{server_id}/players/{steam64}/kick")
+async def api_server_kick(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("players.kick")),
+) -> JSONResponse:
+    _server_or_404(request, server_id)
+    require_csrf(request)
+    body = await form_or_json(request)
+    reason = body.get("reason")
+    return await _run_command(
+        request,
+        server_id,
+        "kick",
+        {"steam64": steam64, "reason": "" if reason is None else str(reason)},
+        principal,
+    )
+
+
+@router.post("/api/servers/{server_id}/players/{steam64}/ban")
+async def api_server_ban(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("players.ban")),
+) -> JSONResponse:
+    _server_or_404(request, server_id)
+    require_csrf(request)
+    body = await form_or_json(request)
+    return await _run_command(
+        request,
+        server_id,
+        "ban",
+        {
+            "steam64": steam64,
+            "minutes": body.get("minutes"),
+            "reason": "" if body.get("reason") is None else str(body.get("reason")),
+        },
+        principal,
+    )
+
+
+@router.post("/api/servers/{server_id}/bans/guid/{guid}/remove")
+async def api_server_unban(
+    server_id: str,
+    guid: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("players.ban")),
+) -> JSONResponse:
+    _server_or_404(request, server_id)
+    require_csrf(request)
+    return await _run_command(request, server_id, "unban", {"guid": guid}, principal)
+
+
+@router.get("/api/servers/{server_id}/commands/{command_id}")
+async def api_server_command(
+    server_id: str,
+    command_id: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Estado de una orden emitida por este central y este servidor."""
+    _server_or_404(request, server_id)
+    central = _central(request)
+    command = central.commands.get(command_id)
+    if command is None or command.get("server_id") != server_id:
+        raise HTTPException(404, "orden desconocida")
+    perm = command_perm(str(command.get("kind") or ""))
+    if not principal.has(perm):
+        raise HTTPException(403, f"permiso requerido: {perm}")
+    return JSONResponse({"ok": True, "command": command})
