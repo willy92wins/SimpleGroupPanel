@@ -251,6 +251,40 @@
       </article>
     </section>
 
+    <section id="tab-chat" class="view" role="tabpanel" aria-labelledby="nav-chat" hidden>
+      <div class="view-title">
+        <h1>Chat</h1>
+        <span class="chat-scope meta"><span data-icon="server"></span>Todos los servidores</span>
+      </div>
+      <div class="card chat-panel">
+        <p id="chat-status" class="notice warn" role="status" hidden></p>
+        <div class="chat-history">
+          <div id="chat-scroll" tabindex="0" role="region" aria-label="Historial del chat">
+            <button type="button" class="button small" id="chat-older" hidden>Cargar mensajes anteriores</button>
+            <p id="chat-empty" class="empty" role="status">Cargando mensajes…</p>
+            <div id="chat-archive"></div>
+            <div id="chat-messages" role="log" aria-label="Mensajes nuevos" aria-live="polite" aria-relevant="additions"></div>
+            <p id="chat-typing" role="status" hidden>NexoBot está escribiendo…</p>
+          </div>
+          <button type="button" class="button accent" id="chat-new" hidden><span data-icon="chevron"></span>Mensajes nuevos</button>
+        </div>
+        <form id="chat-form">
+          <div class="chat-editor">
+            <label for="chat-text" class="sr-only">Mensaje para el chat de administración</label>
+            <textarea id="chat-text" rows="2" placeholder="Escribe un mensaje…" aria-describedby="chat-help chat-count chat-error"
+              aria-autocomplete="list" aria-haspopup="listbox" aria-controls="chat-options"></textarea>
+            <div id="chat-options" role="listbox" aria-label="Mencionar a un participante" hidden></div>
+          </div>
+          <p id="chat-error" class="notice error" role="alert" hidden></p>
+          <div class="chat-actions">
+            <span class="meta" id="chat-help">@ para mencionar<span class="sr-only">. Usa las flechas para elegir, Enter o Tab para insertar y Esc para cerrar.</span><span class="chat-keys"> · <kbd>Enter</kbd> para enviar · <kbd>Mayús</kbd> + <kbd>Enter</kbd> para salto de línea</span></span>
+            <span class="mono meta" id="chat-count">0 / 2000</span>
+            <button type="submit" class="button accent" id="chat-send" disabled><span data-icon="send"></span>Enviar</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
     <section id="tab-access" class="view" role="tabpanel" aria-labelledby="nav-access" hidden>
       <div class="view-title"><h1>Accesos</h1></div>
       <article class="card"><div class="card-bar"><h2><span data-icon="key"></span>Cuentas del panel <span id="access-count" class="count">—</span></h2></div>
