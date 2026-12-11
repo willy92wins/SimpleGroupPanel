@@ -24,7 +24,7 @@ function allowedView(name) {
   if (["access", "sessions"].includes(name) && isPassword()) return false;
   return has(view[3]);
 }
-function accountAccess({ name, dayz_name, steam_name, avatar_url, ...account }) {
+function accountAccess({ name, dayz_name, steam_name, avatar_url, alts, ...account }) {
   return JSON.stringify(account);
 }
 function renderAccountIdentity(me) {
@@ -2062,6 +2062,83 @@ const roleTemplates = {
   Admin: Object.keys(permissionNames).filter((perm) => perm !== "perms.grant"),
 };
 let accessRows = [];
+let altView = null;
+function canManageAlts(user) {
+  return has("perms.grant") && (!user.owner || state.me.owner);
+}
+function altIdentity(steam, focus) {
+  const name = state.data?.players.find((p) => p.steam64 === steam)?.name
+    || accessRows.find((u) => u.steam64 === steam)?.name
+    || state.map?.players.find((p) => p.steam64 === steam)?.name
+    || (state.selected?.card?.steam64 === steam && state.selected.card.name)
+    || (state.me.steam64 === steam && state.me.name);
+  return (name ? esc(name) + " · " : "") + steamProfileLink(steam, focus);
+}
+function renderAltList(alts) {
+  const rows = alts.map((alt) => `<li><span>${altIdentity(alt, "alt-steam:" + alt)}</span>
+    <button class="button small danger" type="button" data-remove-alt="${esc(alt)}" data-focus="remove-alt:${esc(alt)}" aria-label="Quitar alternativa ${esc(alt)}">Quitar</button></li>`);
+  put($("#alt-list"), rows.join("") || '<li class="meta">Sin cuentas alternativas declaradas.</li>');
+}
+async function loadAltList(view) {
+  const sequence = ++view.sequence;
+  try {
+    const data = await request(view.path);
+    if (altView === view && sequence === view.sequence) renderAltList(data.alts);
+  } catch (error) {
+    if (altView === view && sequence === view.sequence) {
+      put($("#alt-list"), '<li class="notice error" role="status">' + linkedIds(error.receipt?.detail || error.message, "alt-list") + "</li>");
+    }
+  }
+}
+function openAltEditor(mount, user, path) {
+  altView = { steam64: user.steam64, path, sequence: 0 };
+  mount.append($("#alt-form"));
+  $("#alt-form").reset();
+  $("#alt-controls").disabled = false;
+  notice($("#alt-status"), "");
+  renderAltList(user.alts || []);
+  loadAltList(altView);
+}
+function editUserAlts(user, opener) {
+  if (!canManageAlts(user)) return;
+  put($("#user-alts-account"), altIdentity(user.steam64, "alt-account"));
+  openAltEditor($("#user-alts"), user, "/api/users/" + encodeURIComponent(user.steam64) + "/alts");
+  showDialog($("#user-alts-dialog"), opener);
+}
+async function changeAlt(alt, remove = false) {
+  const view = altView, controls = $("#alt-controls"), status = $("#alt-status");
+  if (!view || controls.disabled) return;
+  if (remove && !window.confirm(`¿Quitar ${alt} de las cuentas alternativas de ${view.steam64}?`)) return;
+  controls.disabled = true;
+  view.sequence++;
+  notice(status, "");
+  let refreshList = true;
+  try {
+    const result = remove ? await request(view.path + "/" + encodeURIComponent(alt), undefined, "DELETE")
+      : await request(view.path, { steam64: alt });
+    if (altView === view) {
+      if (!remove) $("#alt-form").reset();
+      status.className = "notice success";
+      notice(status, remove ? "Cuenta alternativa eliminada." : result.added ? "Cuenta alternativa añadida." : "Esta alternativa ya estaba declarada.");
+    }
+  } catch (error) {
+    refreshList = ![400, 401, 403, 409].includes(error.status);
+    const detail = error.receipt?.detail || error.message;
+    if (altView === view) {
+      status.className = "notice error";
+      notice(status, detail);
+    } else toast(detail, true);
+  } finally {
+    if (refreshList && state.tab === "access") loadView("access");
+    if (refreshList && altView?.steam64 === view.steam64) await loadAltList(altView);
+    if (altView === view) {
+      controls.disabled = false;
+      if (document.activeElement === document.body || document.activeElement === controls.closest("dialog")) {
+        $("#alt-form").elements.steam64.focus();
+      }
+    }
+  }
+}
 function editablePerms(user) {
   if (!has("perms.grant") || user.owner || user.steam64 === state.me.steam64) return [];
   return Object.keys(permissionNames).filter((perm) => has(perm) && (perm !== "perms.grant" || state.me.owner));
@@ -2073,11 +2150,14 @@ function renderAccess(users) {
     const steam = esc(u.steam64);
     const permissions = u.perms.length ? `<details class="permission-list"><summary>${u.perms.length} permisos</summary><ul>${u.perms.map((p) => "<li>" + esc(permissionNames[p] || p) + "</li>").join("")}</ul></details>` : '<span class="meta">Sin permisos</span>';
     const edit = editablePerms(u).length ? `<button class="button small" data-user-edit="${steam}" data-focus="edit:${steam}" aria-haspopup="dialog">Editar permisos</button>` : "";
+    const manageAlts = canManageAlts(u) ? `<button class="button small" data-user-alts="${steam}" data-focus="manage-alts:${steam}" aria-haspopup="dialog">Gestionar alternativas</button>` : "";
+    const alts = u.alts?.length ? `<details class="permission-list"><summary data-focus="alts:${steam}">${u.alts.length} ${u.alts.length === 1 ? "alternativa" : "alternativas"}</summary>
+      <ul>${u.alts.map((alt) => "<li>" + altIdentity(alt, "access-alt:" + u.steam64 + ":" + alt) + "</li>").join("")}</ul></details>` : "";
     const disable = state.me.owner && !u.owner && u.steam64 !== state.me.steam64 ? `<button class="button small ${u.disabled ? "" : "danger"}" data-user-disable="${steam}" data-focus="disable:${steam}" aria-haspopup="dialog">${u.disabled ? "Rehabilitar" : "Deshabilitar"}</button>` : "";
     const account = accountCell(u.avatar_url, playerLink(u.steam64, u.name || "Sin nombre", "user:" + u.steam64), steamProfileLink(u.steam64, "user-steam:" + u.steam64));
-    return `<tr><td>${account}</td>
+    return `<tr><td>${account}${alts}</td>
       <td>${badge(u.disabled ? "Deshabilitada" : "Activa", u.disabled ? "bad" : "good")}${u.owner ? " " + badge("Dueño", "warn") : ""}</td>
-      <td class="mono">${esc(cardDate(u.last_login))}</td><td>${permissions}</td><td><div class="actions">${edit}${disable}</div></td></tr>`;
+      <td class="mono">${esc(cardDate(u.last_login))}</td><td>${permissions}</td><td><div class="actions">${edit}${manageAlts}${disable}</div></td></tr>`;
   }).join("") || empty(5, "Todavía no hay cuentas registradas."));
 }
 function editPermissions(user, opener) {
@@ -2301,6 +2381,7 @@ async function refresh(retryImage = false) {
       await loadView(state.tab, retryMissingImage);
       await loadCard(state.selected);
       if ($("#my-sessions-dialog").open) await loadMySessions();
+      if (altView && !$("#alt-controls").disabled) await loadAltList(altView);
     } while (refreshAgain);
   } finally {
     refreshing = false;
@@ -2384,8 +2465,20 @@ function setup() {
     pageState.mine.cursors = [null]; pageState.mine.next = null;
     renderPager("mine");
     put($("#mine-list"), '<p class="meta">Cargando sesiones…</p>');
+    const section = $("#my-alts");
+    section.hidden = !state.me.steam64;
+    if (!section.hidden) openAltEditor(section, state.me, "/api/me/alts");
     showDialog($("#my-sessions-dialog"), event.currentTarget);
     loadMySessions();
+  });
+  $("#alt-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (form.reportValidity()) changeAlt(form.elements.steam64.value);
+  });
+  $("#alt-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-remove-alt]");
+    if (button) changeAlt(button.dataset.removeAlt, true);
   });
   $("#sessions-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-close-session]");
@@ -2491,6 +2584,7 @@ function setup() {
       }
       if (dialog === $("#incident-detail")) inbox.detail = null;
       if (dialog === $("#action-dialog")) action = null;
+      if (dialog.contains($("#alt-form"))) altView = null;
       recoverFocus(dialog.opener);
       if (document.activeElement === document.body) {
         const parent = $("dialog[open]");
@@ -2501,10 +2595,14 @@ function setup() {
   }
   const form = $("#action-form");
   $("#access-body").addEventListener("click", (event) => {
-    const button = event.target.closest("[data-user-edit], [data-user-disable]");
+    const button = event.target.closest("[data-user-edit], [data-user-alts], [data-user-disable]");
     if (!button) return;
-    const user = accessRows.find((u) => u.steam64 === (button.dataset.userEdit || button.dataset.userDisable));
-    if (user) (button.dataset.userEdit ? editPermissions : disableUser)(user, button);
+    const { userEdit, userAlts, userDisable } = button.dataset;
+    const user = accessRows.find((u) => u.steam64 === (userEdit || userAlts || userDisable));
+    if (!user) return;
+    if (userAlts) editUserAlts(user, button);
+    else if (userEdit) editPermissions(user, button);
+    else disableUser(user, button);
   });
   form.addEventListener("click", (event) => {
     const button = event.target.closest("[data-template]");

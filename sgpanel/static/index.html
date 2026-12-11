@@ -22,7 +22,7 @@
 <div class="shell">
   <header class="topbar">
     <div class="account" hidden><span id="account-avatar"></span><div><strong id="account-name"></strong><small id="account-steam" class="mono"></small></div><span id="account-role" class="badge warn" hidden></span></div>
-    <div class="top-actions"><button id="open-incidents" class="button" aria-controls="tab-incidents" aria-label="Abrir incidencias" hidden><span data-icon="alert"></span><span id="header-incidents-count">— abiertas</span><span id="header-critical" class="badge bad" hidden></span></button><button id="refresh" class="icon-button" aria-label="Actualizar vista" title="Actualizar vista"><span data-icon="refresh"></span></button><button id="my-sessions" class="button" aria-haspopup="dialog" hidden><span data-icon="clock"></span>Mis sesiones</button><button id="logout" class="button"><span data-icon="logout"></span>Salir</button></div>
+    <div class="top-actions"><button id="open-incidents" class="button" aria-controls="tab-incidents" aria-label="Abrir incidencias" hidden><span data-icon="alert"></span><span id="header-incidents-count">— abiertas</span><span id="header-critical" class="badge bad" hidden></span></button><button id="refresh" class="icon-button" aria-label="Actualizar vista" title="Actualizar vista"><span data-icon="refresh"></span></button><button id="my-sessions" class="button" aria-haspopup="dialog" hidden><span data-icon="user"></span>Mi perfil</button><button id="logout" class="button"><span data-icon="logout"></span>Salir</button></div>
   </header>
   <main id="workspace" tabindex="-1">
     <div id="state-error" class="notice error" role="status" hidden></div>
@@ -187,8 +187,33 @@
 <dialog id="health-dialog" class="modal" aria-labelledby="health-title"><div class="dialog-bar"><h2 id="health-title">Salud del servidor</h2><button class="icon-button" data-close aria-label="Cerrar salud"><span data-icon="close"></span></button></div><div id="health" class="dialog-pad">Cargando estado…</div></dialog>
 
 <dialog id="my-sessions-dialog" class="drawer session-drawer" aria-labelledby="my-sessions-title">
-  <div class="dialog-bar"><h2 id="my-sessions-title">Mis sesiones</h2><button type="button" class="icon-button" data-close aria-label="Cerrar mis sesiones"><span data-icon="close"></span></button></div>
-  <div id="mine-list" class="dialog-pad"></div><div id="pager-mine" class="pager"></div>
+  <div class="dialog-bar"><h2 id="my-sessions-title">Mi perfil</h2><button type="button" class="icon-button" data-close aria-label="Cerrar mi perfil"><span data-icon="close"></span></button></div>
+  <section id="my-alts" class="dialog-pad" aria-labelledby="my-alts-title" hidden>
+    <h3 id="my-alts-title">Cuentas alternativas de juego</h3>
+    <form id="alt-form">
+      <p class="meta">La alerta «En el panel y jugando a la vez» también se activa cuando se juega con una de estas cuentas.</p>
+      <fieldset id="alt-controls">
+        <legend class="sr-only">Gestionar cuentas alternativas de juego</legend>
+        <ul id="alt-list" aria-label="Alternativas declaradas"></ul>
+        <div class="alt-add">
+          <label class="field">Steam64 de la cuenta alternativa
+            <input name="steam64" class="mono" type="text" inputmode="numeric" pattern="[0-9]{17}" required title="Introduce los 17 dígitos del Steam64" placeholder="76561190000000001">
+          </label>
+          <button class="button accent" type="submit">Añadir</button>
+        </div>
+      </fieldset>
+      <p id="alt-status" class="notice" role="status" hidden></p>
+    </form>
+  </section>
+  <section aria-labelledby="my-history-title">
+    <h3 id="my-history-title">Mis sesiones</h3>
+    <div id="mine-list" class="dialog-pad"></div><div id="pager-mine" class="pager"></div>
+  </section>
+</dialog>
+
+<dialog id="user-alts-dialog" class="modal" aria-labelledby="user-alts-title">
+  <div class="dialog-bar"><h2 id="user-alts-title">Cuentas alternativas de juego</h2><button type="button" class="icon-button" data-close aria-label="Cerrar cuentas alternativas"><span data-icon="close"></span></button></div>
+  <div id="user-alts" class="dialog-pad"><p id="user-alts-account"></p></div>
 </dialog>
 
 <dialog id="incident-detail" class="drawer" aria-labelledby="incident-title">

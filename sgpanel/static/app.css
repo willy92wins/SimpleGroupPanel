@@ -539,6 +539,16 @@ tr[data-incident]:hover { background: var(--raised); }
 .permission-choice small { display: block; color: var(--muted); font-size: 11px; }
 .session-drawer { width: min(840px, 100vw); }
 .session-drawer .dialog-bar h2 { font-size: 22px; }
+#my-alts { border-bottom: 1px solid var(--line); }
+#my-alts-title { margin: 0 0 var(--s2); }
+#my-history-title { margin: var(--s4) var(--s6) 0; }
+#user-alts-account { margin-bottom: var(--s3); font-weight: 600; }
+#alt-list { list-style: none; padding: 0; margin: var(--s3) 0; }
+#alt-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); padding-block: var(--s2); border-bottom: 1px solid var(--soft-line); }
+.alt-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s2); }
+.alt-add .field { flex: 1 1 15em; min-width: 0; max-width: 25em; }
+#alt-status { margin-top: var(--s3); }
+.account-cell + .permission-list { margin-top: var(--s2); }
 #mine-list { padding: 12px; }
 .query-bar + .empty, #sessions-list > .empty, #mine-list > .empty { padding: 20px; }
 #card-map { display: block; width: 100%; height: auto; margin: 12px 0 6px; border: 1px solid #486164; border-radius: var(--small-radius); background: #1b2c30; }
