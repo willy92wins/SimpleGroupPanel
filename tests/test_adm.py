@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+import pytest
+
+from sgpanel.config import Config, DayzConfig
 from sgpanel.sources import adm, playersdb
 
 from .conftest import FIXTURES, PLAYER_UID
@@ -68,3 +73,116 @@ def test_tailer_picks_up_appended_lines(tmp_path: Path):
 def test_tailer_missing_dir(tmp_path: Path):
     assert adm.AdmTailer(tmp_path / "nope", "*.ADM", None).poll().status == "missing"
     assert adm.AdmTailer(tmp_path, "*.ADM", None).poll().status == "missing"
+
+
+# -- hora del ADM: hora local del servidor (BRIEF h4-admtime) ----------------
+#
+# El .ADM no trae zona y DayZ lo escribe en hora local de la máquina del
+# servidor. Todo el panel convierte con `adm.to_epoch`; aquí se fija la zona
+# inyectada para que el test no dependa del huso de la máquina que lo corre.
+
+UTC = dt.timezone.utc
+MADRID = ZoneInfo("Europe/Madrid")
+#: Zona distinta del huso de la máquina de tests: si alguien ignora la zona
+#: inyectada y usa la local, los tests que la usan fallan igual.
+NEW_YORK = ZoneInfo("America/New_York")
+
+
+def _epoch(*args: int) -> float:
+    """Epoch de una hora UTC explícita (la referencia esperada)."""
+    return dt.datetime(*args, tzinfo=UTC).timestamp()
+
+
+def test_to_epoch_reads_a_zone_different_from_the_machine():
+    # 08:00 en Nueva York (UTC-5 en diciembre) = 13:00 UTC.
+    assert adm.to_epoch(dt.datetime(2026, 12, 4, 8, 0, 0), NEW_YORK) == _epoch(2026, 12, 4, 13, 0, 0)
+
+
+def test_to_epoch_reads_winter_local_time_in_madrid():
+    # Caso medido en el ADM real: cabecera 04:57:06 con la máquina en UTC+1.
+    naive = dt.datetime(2026, 12, 4, 4, 57, 6)
+    assert adm.to_epoch(naive, MADRID) == _epoch(2026, 12, 4, 3, 57, 6)
+
+
+def test_to_epoch_reads_summer_local_time_in_madrid():
+    # Julio: UTC+2. La misma hora de pared cae dos horas antes en UTC.
+    naive = dt.datetime(2026, 7, 4, 4, 57, 6)
+    assert adm.to_epoch(naive, MADRID) == _epoch(2026, 7, 4, 2, 57, 6)
+
+
+def test_to_epoch_ambiguous_hour_takes_the_first_occurrence():
+    """Al retrasar el reloj (25-oct-2026) las 02:30 existen dos veces: fold=0."""
+    naive = dt.datetime(2026, 10, 25, 2, 30, 0)
+    first = adm.to_epoch(naive, MADRID)
+    assert first == _epoch(2026, 10, 25, 0, 30, 0)  # todavía en horario de verano
+    # La segunda ocurrencia (fold=1) sería una hora más tarde; no se usa.
+    second = naive.replace(tzinfo=MADRID, fold=1).timestamp()
+    assert second - first == 3600
+
+
+def test_to_epoch_nonexistent_hour_uses_zoneinfo_offset():
+    """Al adelantar el reloj (29-mar-2026) las 02:30 no existen.
+
+    `zoneinfo` con `fold=0` aplica el desfase previo al salto (UTC+1), así que
+    02:30 se lee como 01:30 UTC, que en hora local ya es 03:30 (UTC+2).
+    """
+    naive = dt.datetime(2026, 3, 29, 2, 30, 0)
+    assert adm.to_epoch(naive, MADRID) == _epoch(2026, 3, 29, 1, 30, 0)
+    local = dt.datetime.fromtimestamp(adm.to_epoch(naive, MADRID), MADRID)
+    assert (local.hour, local.minute) == (3, 30)  # se «salta» a la hora que sí existe
+
+
+def test_to_epoch_without_zone_is_the_local_time_of_the_machine():
+    """`adm_timezone = "local"` (por defecto): la zona del sistema, DST incluido.
+
+    Se comprueba la definición (`datetime` naive -> `timestamp()` local), que no
+    depende de qué huso tenga la máquina de tests.
+    """
+    naive = dt.datetime(2026, 12, 4, 4, 57, 6)
+    assert adm.zone_from_spec("local") is None
+    assert adm.to_epoch(naive, None) == naive.timestamp()
+    # Sin zona y con zona local explícita dan lo mismo.
+    assert adm.zone_from_spec(" local ") is None
+
+
+def test_to_epoch_respects_an_aware_datetime():
+    aware = dt.datetime(2026, 12, 4, 4, 57, 6, tzinfo=UTC)
+    assert adm.to_epoch(aware, MADRID) == _epoch(2026, 12, 4, 4, 57, 6)
+
+
+def test_zone_from_spec_resolves_iana_names():
+    zone = adm.zone_from_spec("Europe/Madrid")
+    assert zone is not None
+    assert dt.datetime(2026, 1, 15, 12, 0, tzinfo=zone).utcoffset() == dt.timedelta(hours=1)
+    assert dt.datetime(2026, 7, 15, 12, 0, tzinfo=zone).utcoffset() == dt.timedelta(hours=2)
+
+
+def test_zone_from_spec_rejects_an_unknown_name_with_a_clear_message():
+    with pytest.raises(ValueError) as error:
+        adm.zone_from_spec("Europa/Madriz")
+    message = str(error.value)
+    assert "Europa/Madriz" in message and "adm_timezone" in message
+
+
+def test_zone_for_reads_the_config():
+    cfg = Config()
+    cfg.dayz = DayzConfig(adm_timezone="Europe/Madrid")
+    assert adm.zone_for(cfg) is not None
+    assert adm.zone_for(Config()) is None  # por defecto: local
+
+
+def test_tailer_age_seconds_uses_the_configured_zone(tmp_path: Path):
+    """`AdmState.age_seconds` ya no sale desplazado por el huso (antes: UTC)."""
+    path = tmp_path / "server.ADM"
+    path.write_text(
+        "AdminLog started on 2026-12-04 at 04:00:00\n"
+        f'04:57:06 | Player "A" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n',
+        encoding="utf-8",
+    )
+    # Un minuto después de las 04:57:06 en Nueva York (09:57:06Z).
+    now = _epoch(2026, 12, 4, 9, 58, 6)
+    state = adm.AdmTailer(tmp_path, "*.ADM", None, zone=NEW_YORK).poll(now)
+    assert state.age_seconds == pytest.approx(60.0)
+    # Sin zona (local) y con la máquina en otro huso el valor sería otro; lo que
+    # se comprueba es que la zona inyectada manda.
+    assert state.last_event == dt.datetime(2026, 12, 4, 4, 57, 6)

@@ -283,12 +283,15 @@ class Panel:
         self.auth = AuthService(cfg.db_path, cfg.auth)
         # Registro de eventos del servidor (BRIEF h2-events): anillo en memoria que se
         # alimenta del mismo sondeo del `.ADM` (nada de una segunda lectura del fichero).
-        self.serverlog = serverlog_source.ServerLog()
+        # La zona la fija `[dayz] adm_timezone`: DayZ escribe el ADM en hora local.
+        self.adm_zone = adm_source.zone_for(cfg)
+        self.serverlog = serverlog_source.ServerLog(zone=self.adm_zone)
         self.tailer = adm_source.AdmTailer(
             cfg.dayz.profile_dir,
             cfg.dayz.adm_glob,
             cfg.db_path,
             raw_sink=self._feed_serverlog,
+            zone=self.adm_zone,
         )
         # Al arrancar se rellena con el ADM actual: el primer sondeo lee el fichero
         # entero (el anillo se queda con los últimos `ServerLog.capacity`).
@@ -300,7 +303,9 @@ class Panel:
         # V3 §9 y §10 (solo modo steam): un tailer propio para el ADM persistido, sin offset en la BD,
         # para no repartirse los eventos nuevos con el tailer de V2 (la ingesta es idempotente por clave).
         self.v3_tailer = (
-            adm_source.AdmTailer(cfg.dayz.profile_dir, cfg.dayz.adm_glob)
+            adm_source.AdmTailer(
+                cfg.dayz.profile_dir, cfg.dayz.adm_glob, zone=self.adm_zone
+            )
             if cfg.auth_mode == "steam"
             else None
         )

@@ -11,8 +11,10 @@ panel (incidencias, identidad, `admstore`).
 
 Decisiones de formato:
 
-- `t` es el epoch UTC de `fecha + HH:MM:SS | `. El `.ADM` no lleva zona horaria y
-  el resto del panel trata los `datetime` naive como UTC (`v3ingest.py:50-56`).
+- `t` es el epoch de `fecha + HH:MM:SS | ` leído en la zona del ADM
+  (`[dayz] adm_timezone`, ver `sources/adm.py:to_epoch`): DayZ escribe hora
+  local del servidor, así que «local» (el valor por defecto) es lo correcto y
+  un nombre IANA permite fijarla aunque el panel corra en otro huso.
 - La posición del `.ADM` es `pos=<x, z, altura>` aunque el BRIEF la escriba
   `<x, y, z>`: el tercer valor es la altitud. Se comprueba con el mapa, que usa
   `position[1]` como z (`sources/mapdata.py:130`, y el fixture real
@@ -21,8 +23,13 @@ Decisiones de formato:
 - Las líneas con hora que no se reconocen **no se pierden**: salen como `other`
   con su `raw`. Las que no empiezan por `HH:MM:SS | ` (cabecera «AdminLog
   started on ...», basura suelta) no son eventos y devuelven `None`.
-- La categoría es una de `CATEGORIES`. `hit` es un golpe sin muerte; una línea
-  `hit by ...` de un jugador `(DEAD)` es la muerte (categoría `death`).
+- La categoría es una de `CATEGORIES`. `hit` es un golpe sin muerte.
+- **Una muerte, un evento.** El golpe mortal (`hit by ... (DEAD)` o `[HP: 0]`)
+  y la línea `died. Stats>` del mismo jugador son la misma muerte aunque DayZ
+  escriba las dos: el golpe no se publica nunca (ni como `death` ni como
+  `hit`) y su causa pasa al `died`. La unión aguanta los dos órdenes y una
+  diferencia de hasta `DEATH_WINDOW` segundos; los recuentos de `categories`
+  cuentan una sola muerte.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterable, Sequence
 
 from .. import identity
+from .adm import to_epoch
 
 #: Categorías que expone la API (`categories` lleva el recuento de todas).
 CATEGORIES: tuple[str, ...] = (
@@ -94,6 +102,11 @@ HIT_WEAPON_RE = re.compile(
 #: Tope del resumen de una línea no reconocida (`text` es corto por contrato).
 SHORT_TEXT = 300
 
+#: Diferencia máxima entre el golpe mortal y el `died` de la misma muerte.
+#: DayZ los escribe en el mismo segundo; el segundo de margen cubre que el
+#: `died` caiga justo al cambiar de segundo.
+DEATH_WINDOW = 1.0
+
 
 @dataclass
 class ServerEvent:
@@ -127,9 +140,13 @@ class ServerEvent:
 # -- utilidades de línea ---------------------------------------------------
 
 
-def _unix(date: dt.date, stamp: dt.time) -> float:
-    """`fecha + hora` del ADM como epoch UTC (naive = UTC, `v3ingest.py:51-54`)."""
-    return dt.datetime.combine(date, stamp, tzinfo=dt.timezone.utc).timestamp()
+def _unix(date: dt.date, stamp: dt.time, zone: dt.tzinfo | None = None) -> float:
+    """`fecha + hora` del ADM -> epoch en la zona del ADM (None = local).
+
+    DayZ escribe el `.ADM` en hora local del servidor; `adm.to_epoch` es la
+    única conversión del panel (`sources/adm.py:to_epoch`).
+    """
+    return to_epoch(dt.datetime.combine(date, stamp), zone)
 
 
 def _short(text: str) -> str:
@@ -396,11 +413,13 @@ def _storage_event(t: float, rest: str) -> ServerEvent:
     return event
 
 
-def parse_line(date: dt.date, line: str) -> ServerEvent | None:
+def parse_line(date: dt.date, line: str, zone: dt.tzinfo | None = None) -> ServerEvent | None:
     """Una línea del `.ADM` -> `ServerEvent`, o `None` si no es un evento.
 
     `line` es la línea original tal cual está en el fichero (con `HH:MM:SS | `);
-    `date` es la fecha de la cabecera vigente (la resuelve el tailer).
+    `date` es la fecha de la cabecera vigente (la resuelve el tailer) y `zone`
+    la zona en la que leer su hora (None = la del sistema, `adm_timezone =
+    "local"`).
     """
     if not isinstance(line, str):
         return None
@@ -415,7 +434,7 @@ def parse_line(date: dt.date, line: str) -> ServerEvent | None:
     if not rest:
         return None
 
-    t = _unix(date, stamp)
+    t = _unix(date, stamp, zone)
     if rest.startswith("Player "):
         event = _player_event(t, rest)
     elif rest.startswith("[StorageLog]"):
@@ -438,17 +457,20 @@ class ServerLog:
     `(t, raw)`: la rotación/relectura del `.ADM` no duplica filas.
     """
 
-    def __init__(self, capacity: int = DEFAULT_CAPACITY) -> None:
+    def __init__(self, capacity: int = DEFAULT_CAPACITY, zone: dt.tzinfo | None = None) -> None:
         if int(capacity) <= 0:
             raise ValueError("capacity debe ser > 0")
         self.capacity = int(capacity)
+        # Zona del ADM (None = la del sistema): las líneas llegan con la fecha
+        # de la cabecera y la hora de pared del fichero.
+        self.zone = zone
         self._events: deque[ServerEvent] = deque()
         self._keys: set[tuple[float, str]] = set()
         self._steam_by_uid: dict[str, str] = {}
-        # Causa de los `hit by` con (DEAD) y evento `died` de la misma muerte:
-        # el ADM puede escribir las dos líneas en cualquier orden (mismo segundo).
-        self._dead_causes: dict[tuple[str, float], str] = {}
-        self._death_refs: dict[tuple[str, float], ServerEvent] = {}
+        # Golpes mortales sin su `died` todavía: uid -> (t, causa). El `died`
+        # puede llegar antes (entonces la muerte ya está en el anillo y el
+        # golpe la corrige) o después (aquí se guarda la causa hasta que llega).
+        self._lethal: dict[str, tuple[float, str]] = {}
         self._lock = threading.RLock()
 
     def __len__(self) -> int:
@@ -478,30 +500,50 @@ class ServerLog:
             return value
         return ""
 
-    def _link_death(self, event: ServerEvent) -> None:
-        """Une `died. Stats>` con su `hit by ... (DEAD)` del mismo segundo."""
-        if not event.uid:
-            return
-        key = (event.uid, event.t)
+    def _died_event_for(self, event: ServerEvent) -> ServerEvent | None:
+        """El `died` del mismo jugador dentro de `DEATH_WINDOW`, si ya salió."""
+        # El anillo está en orden de llegada; se mira una cola corta por si el
+        # fichero rotó y se releyó, sin recorrer las 5000 entradas por muerte.
+        for offset, other in enumerate(reversed(self._events)):
+            if offset >= 200:
+                break
+            if other.uid == event.uid and other.kind == "died" and abs(other.t - event.t) <= DEATH_WINDOW:
+                return other
+        return None
+
+    def _absorb_death(self, event: ServerEvent) -> bool:
+        """Une el golpe mortal con su `died`. True = el evento no se publica.
+
+        DayZ escribe la muerte de una caída en dos líneas:
+        `hit by ... (DEAD)` + `died. Stats>` (mismo segundo, cualquier orden).
+        El golpe solo aporta la causa: no sale como evento propio, así que
+        `/api/server-events` y `categories` cuentan una muerte, no dos.
+        Un `hit by` sin `(DEAD)` no entra aquí: sigue siendo un `hit`.
+        """
         if event.kind == "hit_dead":
-            self._dead_causes[key] = event.cause
-            previous = self._death_refs.get(key)
-            if previous is not None:
-                previous.cause = event.cause
-                previous.text = f"murió {event.cause}"
-        elif event.kind == "died":
-            cause = self._dead_causes.get(key)
-            if cause:
-                event.cause = cause
-                event.text = f"murió {cause}"
-            self._death_refs[key] = event
+            died = self._died_event_for(event)
+            if died is not None:
+                died.cause = event.cause
+                died.text = f"murió {event.cause}"
+            elif event.uid:
+                self._lethal[event.uid] = (event.t, event.cause)
+            return True
+        if event.kind == "died" and event.uid:
+            pending = self._lethal.pop(event.uid, None)
+            if pending is not None and abs(pending[0] - event.t) <= DEATH_WINDOW:
+                event.cause = pending[1]
+                event.text = f"murió {pending[1]}"
+        return False
 
     def _prune_deaths(self) -> None:
-        if len(self._dead_causes) <= 512 and len(self._death_refs) <= 512:
+        if len(self._lethal) <= 512:
             return
-        keep_from = max(event.t for event in self._events) - 300.0 if self._events else 0.0
-        self._dead_causes = {key: value for key, value in self._dead_causes.items() if key[1] >= keep_from}
-        self._death_refs = {key: value for key, value in self._death_refs.items() if key[1] >= keep_from}
+        newest = max(event.t for event in self._events) if self._events else 0.0
+        self._lethal = {
+            uid: pending
+            for uid, pending in self._lethal.items()
+            if newest - pending[0] <= DEATH_WINDOW
+        }
 
     def feed(
         self,
@@ -513,12 +555,13 @@ class ServerLog:
         added = 0
         with self._lock:
             for at, line in lines:
-                event = parse_line(at.date(), line)
+                event = parse_line(at.date(), line, self.zone)
                 if event is None:
                     continue
                 if not event.steam64:
                     event.steam64 = self._resolve_steam64(event, resolve)
-                self._link_death(event)
+                if self._absorb_death(event):
+                    continue
                 key = (event.t, event.raw)
                 if key in self._keys:
                     continue

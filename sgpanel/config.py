@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:  # Python >= 3.11
     import tomllib
@@ -98,6 +99,10 @@ class DayzConfig:
     adm_glob: str = "*.ADM"
     # V2b §8.3: `types.xml` de la misión (ruta o glob) para el buscador de clases.
     types_xml: Path | None = None
+    # BRIEF h4-admtime: zona en la que DayZ escribe la hora del `.ADM`.
+    # "local" = la máquina del panel (que es la del servidor: lee sus ficheros);
+    # o un nombre IANA ("Europe/Madrid") vía `zoneinfo`.
+    adm_timezone: str = "local"
 
 
 @dataclass
@@ -229,6 +234,18 @@ class Config:
             problems.append("falta dayz.profile_dir (carpeta -profiles= del servidor)")
         elif not Path(self.dayz.profile_dir).is_dir():
             problems.append(f"dayz.profile_dir no es un directorio: {self.dayz.profile_dir}")
+
+        # BRIEF h4-admtime: la hora del ADM se lee en esta zona.
+        adm_timezone = (self.dayz.adm_timezone or "").strip() or "local"
+        if adm_timezone.lower() != "local":
+            try:
+                ZoneInfo(adm_timezone)
+            except (ZoneInfoNotFoundError, ValueError):
+                problems.append(
+                    f"dayz.adm_timezone desconocida: {self.dayz.adm_timezone!r} "
+                    '(usa "local" o un nombre IANA como "Europe/Madrid"; en Windows '
+                    "los nombres IANA necesitan el paquete tzdata)"
+                )
 
         if not (0 < int(self.server.port) < 65536):
             problems.append(f"server.port fuera de rango: {self.server.port}")
@@ -513,6 +530,8 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
         players_db=_resolve(dayz.get("players_db"), "dayz.players_db", base),
         adm_glob=_as_str(dayz.get("adm_glob"), "dayz.adm_glob", "*.ADM") or "*.ADM",
         types_xml=_resolve(dayz.get("types_xml"), "dayz.types_xml", base),
+        adm_timezone=_as_str(dayz.get("adm_timezone"), "dayz.adm_timezone", "local").strip()
+        or "local",
     )
     cfg.rcon = RconConfig(
         host=_as_str(rcon.get("host"), "rcon.host", "127.0.0.1"),

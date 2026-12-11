@@ -38,7 +38,8 @@ def _at(hms: str, text: str) -> str:
 
 
 def _parse(line: str, date: dt.date = DATE) -> serverlog.ServerEvent | None:
-    return serverlog.parse_line(date, line)
+    # Zona inyectada: el epoch esperado no depende del huso de la máquina.
+    return serverlog.parse_line(date, line, UTC)
 
 
 def _storage(action: str, body: str) -> serverlog.ServerEvent:
@@ -49,7 +50,7 @@ def _storage(action: str, body: str) -> serverlog.ServerEvent:
 
 
 def _feed(lines: list[str], **kwargs: object) -> serverlog.ServerLog:
-    registry = serverlog.ServerLog(**kwargs)  # type: ignore[arg-type]
+    registry = serverlog.ServerLog(zone=UTC, **kwargs)  # type: ignore[arg-type]
     registry.feed([(dt.datetime(2026, 12, 3, 18, 0, i % 60), line) for i, line in enumerate(lines)])
     return registry
 
@@ -94,23 +95,72 @@ def test_emote_is_interaction():
 # -- muertes y golpes ------------------------------------------------------
 
 
-@pytest.mark.parametrize("hit_first", [True, False], ids=["hit_antes", "died_antes"])
-def test_died_line_takes_the_dead_hit_of_the_same_second_as_cause(hit_first: bool):
-    hit = _at(
-        "18:01:00",
-        f'Player "Dev" (DEAD) (id={DEV} pos=<4179.6, 7403.3, 288.4>)[HP: 0] hit by FallDamageHealth',
+HIT_DEATH = (
+    "Player \"Dev\" (DEAD) (id={uid} pos=<4179.6, 7403.3, 288.4>)[HP: 0] hit by FallDamageHealth"
+)
+DIED_LINE = (
+    "Player \"Dev\" (DEAD) (id={uid} pos=<4179.6, 7403.3, 288.4>) "
+    "died. Stats> Water: 1234 Energy: 1234 Bleed sources: 0"
+)
+
+
+def _death_lines(at: dt.datetime, offset_second: int = 0) -> tuple[str, str]:
+    hit = _at(at.strftime("%H:%M:%S"), HIT_DEATH.format(uid=DEV))
+    died_at = at + dt.timedelta(seconds=offset_second)
+    died = _at(died_at.strftime("%H:%M:%S"), DIED_LINE.format(uid=DEV))
+    return hit, died
+
+
+@pytest.mark.parametrize(
+    "hit_first,offset",
+    [(True, 0), (False, 0), (True, 1), (False, 1)],
+    ids=["hit_antes", "died_antes", "hit_antes_segundo_siguiente", "died_antes_segundo_siguiente"],
+)
+def test_a_death_is_one_event_whatever_the_order(hit_first: bool, offset: int):
+    """Una caída son dos líneas del ADM: un solo evento `death`, con causa."""
+    at = dt.datetime(2026, 12, 3, 18, 1, 0)
+    hit, died = _death_lines(at, offset)
+    at_died = at + dt.timedelta(seconds=offset)
+    lines = (
+        [(at, hit), (at_died, died)]
+        if hit_first
+        else [(at_died, died), (at, hit)]
     )
-    died = _at(
-        "18:01:00",
-        f'Player "Dev" (DEAD) (id={DEV} pos=<4179.6, 7403.3, 288.4>) died. Stats> Water: 1234 Energy: 1234',
-    )
-    registry = serverlog.ServerLog()
-    lines = [(dt.datetime(2026, 12, 3, 18, 1, 0), line) for line in ([hit, died] if hit_first else [died, hit])]
+    registry = serverlog.ServerLog(zone=UTC)
     registry.feed(lines)
-    deaths = [event for event in registry.snapshot(limit=50)["events"] if event["kind"] == "died"]
+
+    snapshot = registry.snapshot(limit=50)
+    deaths = [event for event in snapshot["events"] if event["category"] == "death"]
     assert len(deaths) == 1
-    assert deaths[0]["category"] == "death"
-    assert "FallDamageHealth" in deaths[0]["text"]
+    assert deaths[0]["kind"] == "died"
+    assert deaths[0]["text"] == "murió por FallDamageHealth"
+    # El golpe mortal no sale ni como `death` ni como `hit`.
+    assert not [event for event in snapshot["events"] if event["kind"] in ("hit_dead", "hit")]
+    # Y los recuentos cuentan una muerte.
+    assert snapshot["categories"]["death"] == 1
+    assert snapshot["categories"]["hit"] == 0
+
+
+def test_lethal_hit_without_died_line_is_not_published():
+    """Sin `died` (fichero truncado) el golpe mortal tampoco se inventa como evento."""
+    hit, _died = _death_lines(dt.datetime(2026, 12, 3, 18, 1, 0))
+    registry = _feed([hit])
+    snapshot = registry.snapshot(limit=10)
+    assert snapshot["events"] == []
+    assert snapshot["categories"]["death"] == 0
+
+
+def test_died_line_with_a_different_player_keeps_its_hit_counted():
+    """El golpe mortal se une solo con el `died` del mismo UID."""
+    at = dt.datetime(2026, 12, 3, 18, 1, 0)
+    hit = _at(at.strftime("%H:%M:%S"), HIT_DEATH.format(uid=DEV))
+    other = _at(
+        at.strftime("%H:%M:%S"),
+        f'Player "Ana" (DEAD) (id={ANA} pos=<1, 2, 3>) died. Stats> Energy: 0',
+    )
+    registry = _feed([hit, other])
+    kinds = sorted(event["kind"] for event in registry.snapshot(limit=10)["events"])
+    assert kinds == ["died"]
 
 
 def test_died_without_hit_is_unknown_cause():
@@ -393,7 +443,7 @@ def test_ring_discards_the_oldest_when_it_passes_capacity():
 
 def test_feed_is_idempotent_on_rereading_the_file():
     line = _at("18:00:02", f'Player "Dev" (id={DEV} pos=<1, 2, 3>) is connected')
-    registry = serverlog.ServerLog()
+    registry = serverlog.ServerLog(zone=UTC)
     at = dt.datetime(2026, 12, 3, 18, 0, 2)
     assert registry.feed([(at, line)]) == 1
     assert registry.feed([(at, line)]) == 0  # la rotación relee el fichero: ni una fila doble
@@ -420,7 +470,7 @@ def test_steam64_is_resolved_once_per_uid():
         calls.append(uid)
         return DEV_STEAM if uid == DEV else None
 
-    registry = serverlog.ServerLog()
+    registry = serverlog.ServerLog(zone=UTC)
     registry.feed(lines, resolve=resolve)
     snapshot = registry.snapshot(limit=10)
     assert {event["steam64"] for event in snapshot["events"]} == {DEV_STEAM}
@@ -431,7 +481,7 @@ def test_a_broken_resolver_does_not_lose_the_event():
     def resolve(_uid: str) -> str | None:
         raise RuntimeError("groups.json roto")
 
-    registry = serverlog.ServerLog()
+    registry = serverlog.ServerLog(zone=UTC)
     registry.feed([(dt.datetime(2026, 12, 3, 18, 0, 2), _at("18:00:02", f'Player "Dev" (id={DEV}) is connected'))], resolve=resolve)
     (event,) = registry.snapshot(limit=1)["events"]
     assert event["steam64"] == "" and event["uid"] == DEV
@@ -455,7 +505,7 @@ def test_adm_tailer_feeds_the_registry_with_the_lines_it_discards(tmp_path: Path
         ),
         encoding="utf-8",
     )
-    registry = serverlog.ServerLog()
+    registry = serverlog.ServerLog(zone=UTC)
     tailer = adm.AdmTailer(tmp_path, "*.ADM", None, raw_sink=registry.feed)
     state = tailer.poll()
     # El parser de siempre sigue viendo solo la línea de `Player` (nada cambia).
@@ -465,21 +515,23 @@ def test_adm_tailer_feeds_the_registry_with_the_lines_it_discards(tmp_path: Path
 
 
 def test_sample_adm_fixture_covers_every_category():
-    registry = serverlog.ServerLog()
+    registry = serverlog.ServerLog(zone=UTC)
     tailer = adm.AdmTailer(SAMPLE, "*.ADM", None, raw_sink=registry.feed)
     assert tailer.poll().status == "ok"
 
     snapshot = registry.snapshot(limit=500)
     assert snapshot["categories"] == {
         "connection": 3,  # connecting, connected, disconnected
-        "death": 6,  # hit_dead + died + killed x2 + suicide + bled_out
+        "death": 5,  # died (con la causa del golpe mortal) + killed x2 + suicide + bled_out
         "hit": 3,
         "build": 2,
         "item": 12,  # los 9 tipos StorageLogger + DROP sospechoso + FLIP + placed + folded
         "interaction": 4,  # emote + ACTION + inconsciente + consciencia
         "other": 4,  # [COT], [UpdateCheck], basura, cola desconocida de Player
     }
-    assert len(snapshot["events"]) == 34  # la hora imposible y la basura sin hora no son eventos
+    # 33: el golpe mortal de las 18:01:00 no es un evento propio (una muerte,
+    # un evento); la hora imposible y la basura sin hora tampoco son eventos.
+    assert len(snapshot["events"]) == 33
 
     by_kind = {event["kind"] for event in snapshot["events"]}
     assert {"pickup", "drop", "take", "put", "attach", "detach", "move", "action"} <= by_kind
@@ -499,7 +551,7 @@ def test_panel_backfills_the_ring_at_startup(tmp_path: Path):
     app = create_app(cfg, queued_poll_interval=None, incidents_interval=0)
     panel = app.state.panel
     # Sin ninguna petición: el primer sondeo del arranque ya llenó el anillo.
-    assert len(panel.serverlog) == 34
+    assert len(panel.serverlog) == 33
     assert app is not None
 
 
@@ -535,9 +587,9 @@ def test_route_returns_newest_first_with_category_counts(monkeypatch: pytest.Mon
     body = response.json()
     times = [event["t"] for event in body["events"]]
     assert times == sorted(times, reverse=True)
-    assert len(body["events"]) == 34
+    assert len(body["events"]) == 33
     assert set(body["categories"]) == set(serverlog.CATEGORIES)
-    assert sum(body["categories"].values()) == 34
+    assert sum(body["categories"].values()) == 33
 
 
 def test_route_filters_since_limit_and_category(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

@@ -18,20 +18,20 @@ Decisiones que otros carriles necesitan conocer:
   fichero rotado da otra distinta. `last_state` y `online_uids` miran **solo**
   la generación pedida: un `connected` de un arranque anterior no es «jugando».
 - **Hora sin zona.** `sources/adm.py` construye `AdmEvent.at` combinando la
-  fecha de la cabecera con la hora de la línea (`sgpanel/sources/adm.py:106`),
-  es decir, un `datetime` *naive*: el `.ADM` no trae zona. Aquí se interpreta
-  como **UTC** (`replace(tzinfo=utc)`), no como hora local de la máquina del
-  panel (que es lo que haría `timestamp()` sobre un naive, como en
-  `sgpanel/sources/mapdata.py:147`): así la ingesta no cambia de significado si
-  el panel corre en otro huso, y el resultado es reproducible en los tests. Un
-  `datetime` con zona se convierte tal cual. Si el servidor escribe hora local,
-  todas las horas del ADM quedan desplazadas por el mismo offset constante;
-  las duraciones (pares connected/disconnected) no se ven afectadas.
+  fecha de la cabecera con la hora de la línea, es decir, un `datetime`
+  *naive*: el `.ADM` no trae zona **y DayZ lo escribe en hora local del
+  servidor** (BRIEF h4-admtime). La fila guarda `adm.to_epoch(event.at, zone)`
+  con la zona de `[dayz] adm_timezone` — la misma función que usan
+  `serverlog`, `mapdata` y `v3ingest`, sin un segundo criterio. Las filas
+  escritas antes de este cambio (interpretadas como UTC) se quedan como están:
+  el panel V3 solo había corrido en una prueba.
 - **Idempotencia.** `key = sha256(fichero|hora UTC|uid|kind|texto)` con
   `INSERT OR IGNORE` y `UNIQUE(key)`: reingerir el mismo lote, un solapamiento
   tras una rotación o dos líneas idénticas del mismo fichero en el mismo
   segundo no duplican filas (colapsan en la primera; es el precio de la clave
-  que fija §9).
+  que fija §9). La hora de la clave es **a propósito** la interpretación vieja
+  (UTC, `_legacy_epoch`): cambiarla haría que la primera vuelta tras el
+  despliegue reingiriera el ADM actual entero como duplicado.
 - **Sesiones de juego.** Par `connected` → `disconnected` del mismo UID y la
   misma generación. Un `connected` sin cierre (siguiente `connected`, rotación
   o fin del log) no suma tiempo; un `disconnected` sin `connected` previo
@@ -49,7 +49,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from .adm import AdmEvent
+from .adm import AdmEvent, to_epoch
 
 # Únicos formatos verificados del `.ADM` que se persisten.
 KINDS = ("connected", "disconnected")
@@ -99,8 +99,13 @@ def init(db: Path) -> None:
         conn.close()
 
 
-def _unix(at: dt.datetime) -> float:
-    """`AdmEvent.at` -> epoch UTC. Un naive es hora UTC (§ nota del módulo)."""
+def _legacy_epoch(at: dt.datetime) -> float:
+    """Interpretación **vieja** de la hora del ADM (naive = UTC).
+
+    Solo se usa para la clave de idempotencia: la clave no puede cambiar o el
+    primer sondeo tras el despliegue reingiere el ADM actual como duplicado.
+    La hora que se guarda en `at` la decide `ingest` con `adm.to_epoch`.
+    """
     if at.tzinfo is None:
         return at.replace(tzinfo=dt.timezone.utc).timestamp()
     return at.timestamp()
@@ -132,7 +137,7 @@ def _key(file: str, kind: str, event: AdmEvent) -> str:
     raw = "|".join(
         (
             file,
-            _iso(_unix(event.at)) or "",
+            _iso(_legacy_epoch(event.at)) or "",
             event.uid,
             kind,
             event.text or "",
@@ -141,8 +146,21 @@ def _key(file: str, kind: str, event: AdmEvent) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def ingest(db: Path, file: str, generation: str, events: Iterable[AdmEvent]) -> int:
-    """Guarda `connected`/`disconnected` de un lote. Devuelve los nuevos insertados."""
+def ingest(
+    db: Path,
+    file: str,
+    generation: str,
+    events: Iterable[AdmEvent],
+    *,
+    zone: dt.tzinfo | None = None,
+) -> int:
+    """Guarda `connected`/`disconnected` de un lote. Devuelve los nuevos insertados.
+
+    `zone` es la de `[dayz] adm_timezone` (None = hora local de la máquina):
+    con ella se convierte la hora de pared del `.ADM` a epoch en la columna
+    `at`, mientras la clave sigue calculándose con la interpretación vieja
+    (`_legacy_epoch`) para no reingerir lo ya guardado.
+    """
     file = str(file or "")
     generation = str(generation or "")
     rows: list[tuple[Any, ...]] = []
@@ -160,7 +178,7 @@ def ingest(db: Path, file: str, generation: str, events: Iterable[AdmEvent]) -> 
                 key,
                 file,
                 generation,
-                _unix(event.at),
+                to_epoch(event.at, zone),
                 uid,
                 str(event.name or ""),
                 kind,

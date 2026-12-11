@@ -8,6 +8,18 @@ Solo connect/disconnect están verificados; el resto se guarda como evento
 genérico con el texto tras el paréntesis (no se inventan formatos de muerte).
 La hora de cada línea se combina con la fecha de la cabecera; si retrocede,
 se suma un día.
+
+**La hora del `.ADM` es hora local del servidor**, no UTC (BRIEF h4-admtime:
+la cabecera y el nombre del fichero coinciden con la hora local de la máquina,
+y la última línea con el `mtime`). Aquí se construye `AdmEvent.at` sin zona
+(hora de pared tal cual la escribe DayZ) y la conversión a epoch la hace
+`to_epoch` con la zona configurada (`[dayz] adm_timezone`): «local» (la zona
+de la máquina que corre el panel, que es la del servidor porque lee sus
+ficheros) o un nombre IANA. **Todos** los que convierten horas del ADM usan
+esa función: `AdmTailer.age_seconds`, `sources/admstore.py`,
+`sources/serverlog.py`, `sources/mapdata.py` y `v3ingest.py`. El único sitio
+que conserva la interpretación vieja (UTC) es la clave de idempotencia de
+`admstore`: cambiarla reingiriría todo el ADM actual como duplicado.
 """
 
 from __future__ import annotations
@@ -18,7 +30,8 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .. import audit
 
@@ -47,6 +60,61 @@ KINDS = {
 # Únicos formatos que se persisten (SPEC-V3 §9): el lote nuevo que expone
 # `poll()` se limita a ellos, igual que hace `admstore.ingest`.
 PERSISTED_KINDS = ("connected", "disconnected")
+
+#: Valor de `[dayz] adm_timezone` que significa «la zona de esta máquina».
+LOCAL = "local"
+
+
+def zone_from_spec(spec: str | None) -> dt.tzinfo | None:
+    """`[dayz] adm_timezone` -> tzinfo; `None` = zona local de la máquina.
+
+    `"local"` (y vacío) devuelve `None`: la hora de pared se convierte con la
+    zona del sistema operativo, DST incluido, que es la del servidor DayZ
+    porque el panel lee sus ficheros. Cualquier otro texto se resuelve con
+    `zoneinfo` (base IANA del sistema o el paquete `tzdata` en Windows); un
+    nombre desconocido lanza `ValueError` con el nombre en el mensaje —
+    `Config.validate()` lo convierte en error de arranque.
+    """
+    text = (spec or "").strip()
+    if not text or text.lower() == LOCAL:
+        return None
+    try:
+        return ZoneInfo(text)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(
+            f"dayz.adm_timezone desconocida: {text!r} "
+            f'(usa "{LOCAL}" o un nombre IANA como "Europe/Madrid")'
+        ) from exc
+
+
+def zone_for(cfg: Any) -> dt.tzinfo | None:
+    """Zona del ADM de una `Config` (None = local). Ver `zone_from_spec`."""
+    dayz = getattr(cfg, "dayz", None)
+    return zone_from_spec(getattr(dayz, "adm_timezone", LOCAL))
+
+
+def to_epoch(moment: dt.datetime, zone: dt.tzinfo | None = None) -> float:
+    """Fecha + hora **sin zona** del `.ADM` -> epoch, leída en `zone`.
+
+    Es la única conversión del panel para horas del ADM (BRIEF h4-admtime):
+
+    - `zone=None` (lo normal, `adm_timezone = "local"`): hora local de la
+      máquina, con el DST que aplique el sistema (`mktime` de `datetime`). En
+      la hora ambigua del cambio de octubre el sistema elige la primera
+      ocurrencia (horario de verano), el equivalente a `fold=0`.
+    - `zone` IANA: `fold=0`, así que la hora repetida al retrasar el reloj se
+      lee como la primera (todavía en horario de verano). La hora que no
+      existe al adelantarlo (02:30 del último domingo de marzo en Madrid) se
+      lee con el desfase previo al salto, que es lo que da `zoneinfo` para
+      `fold=0`: 02:30 -> 03:30 local (epoch de las 01:30 UTC).
+    - Un `datetime` que ya trae zona se respeta tal cual.
+    """
+    if moment.tzinfo is not None:
+        return moment.timestamp()
+    if zone is None:
+        return moment.timestamp()
+    return moment.replace(tzinfo=zone, fold=0).timestamp()
+
 
 
 @dataclass(frozen=True)
@@ -176,6 +244,7 @@ class AdmTailer:
         pattern: str = "*.ADM",
         state_db: str | Path | None = None,
         raw_sink: Callable[[list[RawLine]], object] | None = None,
+        zone: dt.tzinfo | None = None,
     ):
         self.profile_dir = Path(profile_dir) if profile_dir else None
         self.pattern = pattern or "*.ADM"
@@ -184,6 +253,10 @@ class AdmTailer:
         # eventos descarta (StorageLogger, otros mods): el registro de
         # `sources/serverlog.py` se alimenta de este mismo sondeo, sin releer nada.
         self.raw_sink = raw_sink
+        # Zona con la que se lee la hora sin zona del `.ADM` (None = local);
+        # solo la usa `age_seconds` — el resto de consumidores convierten con
+        # `to_epoch` y su propia zona (`adm.zone_for(cfg)`).
+        self.zone = zone
         self._path: Path | None = None
         self._offset = 0
         self._parser = _AdmParser()
@@ -277,7 +350,10 @@ class AdmTailer:
 
         age = None
         if self.last_event is not None:
-            age = max(0.0, now - self.last_event.timestamp())
+            # `last_event` es hora de pared del `.ADM`: se convierte con la zona
+            # configurada (antes se leía como UTC y `age_seconds` salía con el
+            # desfase del huso del servidor).
+            age = max(0.0, now - to_epoch(self.last_event, self.zone))
         return AdmState(
             status="ok",
             path=path,

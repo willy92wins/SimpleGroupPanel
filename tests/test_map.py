@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from starlette.testclient import TestClient
@@ -123,6 +124,23 @@ def test_out_of_range_coordinates_are_discarded(tmp_path: Path):
     assert [player["name"] for player in result["players"]] == ["A"]
     assert result["players"][0]["x"] == pytest.approx(100.0)
     assert result["players"][0]["z"] == pytest.approx(200.0)
+
+
+def test_player_age_uses_the_adm_timezone(tmp_path: Path):
+    """`age_seconds` se calcula con `[dayz] adm_timezone`, no con el huso de la máquina."""
+    cfg = make_config(tmp_path, rcon_port=1)
+    # Tokio (UTC+9) para que el resultado difiera del huso de la máquina de tests.
+    cfg.dayz.adm_timezone = "Asia/Tokyo"
+    zone = ZoneInfo("Asia/Tokyo")
+    at = dt.datetime(2026, 12, 3, 12, 0, 0)  # hora de pared del .ADM
+    now = at.replace(tzinfo=zone).timestamp() + 300.0
+    latest = {
+        "uidA": AdmEvent(at=at, name="A", uid="uidA", kind="connected", text="", position=(100.0, 200.0, 5.0))
+    }
+
+    result = mapdata.build_map(cfg, GroupsState(status="ok", groups=[]), latest, None, now=now)
+
+    assert result["players"][0]["age_seconds"] == pytest.approx(300.0)
 
 
 def test_unreadable_groups_leave_only_players(tmp_path: Path):

@@ -214,8 +214,13 @@ retention_days = 180
 ```
 
 Las demás secciones (`[dayz]`, `[rcon]`, `[reset]`, `[map]`, `[incidents]`) se
-quedan como en la V2. Arranque fail-closed (`sgpanel/config.py:245` y
-`sgpanel/config.py:256`): con `mode = "steam"` el panel **no arranca** sin
+quedan como en la V2. `[dayz] adm_timezone` (nueva) dice en qué zona está la
+hora del `.ADM`: `"local"` por defecto (la de la máquina del servidor, que es
+la que DayZ usa al escribir el fichero) o un nombre IANA (`"Europe/Madrid"`) si
+el panel corre en otra zona —en Windows los nombres IANA necesitan el paquete
+`tzdata`—; un nombre desconocido impide arrancar. Arranque
+fail-closed (`sgpanel/config.py:277` y
+`sgpanel/config.py:292`): con `mode = "steam"` el panel **no arranca** sin
 `public_url` https ni sin al menos un `owner_steam64` válido, y con
 `tls = "proxy"` exige que el bind efectivo sea loopback. Comprueba sin arrancar:
 

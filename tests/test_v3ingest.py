@@ -104,6 +104,25 @@ def test_ingest_cycle_persists_only_the_new_batch(tmp_path: Path):
     assert last is not None and last["pos"] == [7.0, 8.0, 9.0]
 
 
+def test_ingest_cycle_stores_the_adm_hour_in_the_configured_zone(tmp_path: Path):
+    """`[dayz] adm_timezone` manda: la hora del ADM es local del servidor."""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    db = tmp_path / "panel.db"
+    cfg = _cfg(profile)
+    # Tokio (UTC+9) para que el resultado no coincida con el huso de la máquina.
+    cfg.dayz.adm_timezone = "Asia/Tokyo"
+    _write_adm(profile / "server.ADM", HEADER, [_connected()], T)
+    tailer = adm.AdmTailer(profile, "*.ADM", None, zone=adm.zone_from_spec("Asia/Tokyo"))
+
+    result = v3ingest.ingest_cycle(cfg, db, tailer, T + 120)
+    assert result["status"] == "ok" and result["inserted"] == 1
+
+    # 18:05 escrito por DayZ en Tokio = 09:05 UTC. Con la interpretación vieja
+    # (UTC) sería 18:05Z y con la local de la máquina, otra: manda la config.
+    assert admstore.stats(db, UID_A, T + 120)["coverage_since"] == "2026-12-03T09:05:00Z"
+
+
 def test_new_adm_file_starts_a_new_generation(tmp_path: Path):
     profile = tmp_path / "profile"
     profile.mkdir()

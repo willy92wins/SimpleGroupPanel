@@ -21,8 +21,10 @@ Reloj inyectado (`NOW`): nunca se llama a `time.time()`; no hay red ni esperas.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import sqlite3
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -45,6 +47,12 @@ UID_D = "DaveDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD="
 
 NOW = dt.datetime(2026, 12, 10, 16, 0, 0, tzinfo=dt.timezone.utc).timestamp()
 
+UTC = dt.timezone.utc
+MADRID = ZoneInfo("Europe/Madrid")
+#: Zona de los tests de hora: distinta del huso de la máquina de tests y con
+#: cambio de hora (EST/EDT), así el test no puede pasar «por casualidad».
+NEW_YORK = ZoneInfo("America/New_York")
+
 DAY = 86400.0
 
 
@@ -59,9 +67,14 @@ def _payload(name: str) -> tuple[list[AdmEvent], str]:
     return adm.parse_adm(text), admstore.generation_of(name, header.group(0))
 
 
-def _ingest(db: Path, name: str) -> tuple[int, str]:
+def _ingest(db: Path, name: str, zone: dt.tzinfo | None = UTC) -> tuple[int, str]:
+    """Ingesta del fixture; `zone=UTC` fija el epoch esperado de los tests.
+
+    Los fixtures están escritos con horas «UTC» para que las cuentas de
+    duración no dependan del huso: la zona se inyecta, no se hereda.
+    """
     events, generation = _payload(name)
-    return admstore.ingest(db, name, generation, events), generation
+    return admstore.ingest(db, name, generation, events, zone=zone), generation
 
 
 def _rows(db: Path, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
@@ -131,7 +144,7 @@ def test_ingest_stores_only_connected_and_disconnected(db: Path):
 def test_ingest_creates_the_table_without_init(tmp_path: Path):
     fresh = tmp_path / "nunca-inicializada.db"
     events, generation = _payload(GEN_A)
-    assert admstore.ingest(fresh, GEN_A, generation, events) == 6
+    assert admstore.ingest(fresh, GEN_A, generation, events, zone=UTC) == 6
     assert admstore.last_state(fresh, UID_C, generation) == "connected"
 
 
@@ -139,7 +152,7 @@ def test_duplicate_lines_in_the_same_batch_collapse(db: Path):
     generation = admstore.generation_of("dup.ADM", "AdminLog started on 2026-12-10 at 10:00:00")
     at = dt.datetime(2026, 12, 10, 12, 0, 0, tzinfo=dt.timezone.utc)
     event = _event(at, UID_A, "connected")
-    assert admstore.ingest(db, "dup.ADM", generation, [event, event]) == 1
+    assert admstore.ingest(db, "dup.ADM", generation, [event, event], zone=UTC) == 1
 
 
 # -- rotación y generación vigente --------------------------------------------
@@ -231,7 +244,7 @@ def test_stats_window_clips_sessions_crossing_the_edge(db: Path):
         _event(at(1), UID_A, "connected"),
         _event(at(1 / 24), UID_A, "disconnected"),
     ]
-    assert admstore.ingest(db, "sintetico.ADM", generation, events) == 6
+    assert admstore.ingest(db, "sintetico.ADM", generation, events, zone=UTC) == 6
 
     result = admstore.stats(db, UID_A, NOW)
     assert result["played_seconds_total"] == 3 * DAY + 2 * DAY + (DAY - 3600)
@@ -253,21 +266,79 @@ def test_stats_window_clips_sessions_crossing_the_edge(db: Path):
     assert long_after["played_seconds_total"] == result["played_seconds_total"]
 
 
-def test_naive_datetimes_are_read_as_utc(db: Path):
-    # `sources/adm.py` construye `at` naive (el .ADM no trae zona): se lee como UTC.
+def test_naive_datetimes_are_read_in_the_configured_zone(db: Path):
+    """La hora naive del ADM se lee en `zone`, no como UTC fijo ni como local."""
     generation = admstore.generation_of("naive.ADM", "AdminLog started on 2026-12-10 at 08:00:00")
-    naive = dt.datetime(2026, 12, 10, 8, 0, 0)
+    naive = dt.datetime(2026, 12, 10, 8, 0, 0)  # 08:00 escrito por DayZ (local)
     events = [
         _event(naive, UID_A, "connected"),
         _event(naive + dt.timedelta(minutes=15), UID_A, "disconnected"),
     ]
-    admstore.ingest(db, "naive.ADM", generation, events)
+    admstore.ingest(db, "naive.ADM", generation, events, zone=NEW_YORK)
     result = admstore.stats(db, UID_A, NOW)
-    assert result["first_seen"] == "2026-12-10T08:00:00Z"
-    assert result["last_seen"] == "2026-12-10T08:15:00Z"
+    # Diciembre en Nueva York es UTC-5: 08:00 local -> 13:00Z y 08:15 -> 13:15Z,
+    # pero la duración de la sesión (900 s) es la misma.
+    assert result["first_seen"] == "2026-12-10T13:00:00Z"
+    assert result["last_seen"] == "2026-12-10T13:15:00Z"
     assert result["played_seconds_total"] == 900
     last = admstore.last_disconnect(db, UID_A)
-    assert last is not None and last["at"] == "2026-12-10T08:15:00Z"
+    assert last is not None and last["at"] == "2026-12-10T13:15:00Z"
+
+
+def test_naive_datetimes_use_dst_of_the_configured_zone(db: Path):
+    """Verano en Nueva York (UTC-4): la misma hora local cae una hora antes en UTC."""
+    generation = admstore.generation_of("verano.ADM", "AdminLog started on 2026-07-10 at 08:00:00")
+    at = dt.datetime(2026, 7, 10, 8, 0, 0)
+    admstore.ingest(db, "verano.ADM", generation, [_event(at, UID_A, "connected")], zone=NEW_YORK)
+    assert admstore.stats(db, UID_A, NOW)["first_seen"] == "2026-07-10T12:00:00Z"
+
+
+def _legacy_key(file: str, at: dt.datetime, uid: str, kind: str, text: str) -> str:
+    """Clave de la versión anterior: la hora del ADM leída como UTC."""
+    stamp = at.replace(tzinfo=dt.timezone.utc).timestamp()
+    iso = dt.datetime.fromtimestamp(stamp, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    raw = "|".join((file, iso, uid, kind, text))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def test_reingesting_on_a_database_written_by_the_old_version_adds_nothing(db: Path):
+    """La clave sigue siendo la vieja: la primera vuelta no duplica el ADM actual.
+
+    Se escribe la BD como la dejaba la versión anterior (hora del ADM leída como
+    UTC, clave con esa hora) y se reingiere el mismo fichero con la versión
+    nueva (aquí Madrid): la clave coincide, `INSERT OR IGNORE` no inserta nada y
+    la fila conserva la hora vieja (migración fuera de este cambio).
+    """
+    events, generation = _payload(GEN_A)
+    persistable = [event for event in events if event.kind in admstore.KINDS and event.uid]
+    assert len(persistable) == 6
+
+    conn = sqlite3.connect(str(db))
+    try:
+        for event in persistable:
+            conn.execute(
+                "INSERT INTO adm_events (key, file, generation, at, uid, name, kind)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    _legacy_key(GEN_A, event.at, event.uid, event.kind, event.text),
+                    GEN_A,
+                    generation,
+                    event.at.replace(tzinfo=dt.timezone.utc).timestamp(),
+                    event.uid,
+                    event.name,
+                    event.kind,
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    rows_before = [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")]
+
+    assert admstore.ingest(db, GEN_A, generation, events, zone=MADRID) == 0
+    assert _count(db) == len(persistable)
+    assert [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")] == rows_before
+    # La hora guardada es la vieja (UTC), no la reinterpretada en Madrid.
+    assert admstore.stats(db, UID_A, NOW)["first_seen"] == "2026-12-10T10:00:05Z"
 
 
 def test_stats_names_first_last_and_coverage(stored, db: Path):

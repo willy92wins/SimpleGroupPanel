@@ -39,6 +39,7 @@ from typing import Any
 
 from . import audit, identitymap
 from .sources import adminqueue, admstore, groups as groups_source
+from .sources.adm import to_epoch, zone_for
 
 #: Umbral de «stale» para la salud de la fuente (ver nota del módulo).
 STALE_AFTER_SECONDS = 900.0
@@ -47,19 +48,17 @@ STALE_AFTER_SECONDS = 900.0
 HEALTH_STATES = ("ok", "missing", "stale", "error")
 
 
-def _unix(at: dt.datetime | None) -> float | None:
-    """`AdmEvent.at` -> epoch UTC. Un naive es UTC (mismo criterio que admstore)."""
+def _unix(at: dt.datetime | None, zone: dt.tzinfo | None = None) -> float | None:
+    """`AdmEvent.at` -> epoch en la zona del ADM (`adm.to_epoch`); None si no hay."""
     if at is None:
         return None
-    if at.tzinfo is None:
-        return at.replace(tzinfo=dt.timezone.utc).timestamp()
-    return at.timestamp()
+    return to_epoch(at, zone)
 
 
-def _health(state: Any, now: float) -> tuple[str, str]:
+def _health(state: Any, now: float, zone: dt.tzinfo | None = None) -> tuple[str, str]:
     """``ok`` | ``stale`` para un ``AdmState`` ya leído, con motivo."""
     marks: list[float] = []
-    last = _unix(getattr(state, "last_event", None))
+    last = _unix(getattr(state, "last_event", None), zone)
     if last is not None:
         marks.append(last)
     path = getattr(state, "path", None)
@@ -82,12 +81,12 @@ def ingest_cycle(cfg: Any, db: Path, tailer: Any, now: float) -> dict[str, Any]:
     """Un sondeo: persiste el lote nuevo y devuelve la salud de la fuente.
 
     No toca `app.py` ni guarda el tailer: el integrador lo conserva entre
-    llamadas (los offsets viven en él). ``cfg`` se acepta por contrato con el
-    ciclo de ingesta; el tailer ya lleva configurados perfil y glob.
+    llamadas (los offsets viven en él). ``cfg`` solo aporta la zona del ADM
+    (`[dayz] adm_timezone`): el tailer ya lleva configurados perfil y glob.
     """
-    del cfg  # el tailer trae la configuración; se mantiene la firma acordada
     db = Path(db)
     now = float(now)
+    zone = zone_for(cfg)
     state = tailer.poll(now)
 
     path = getattr(state, "path", None)
@@ -102,8 +101,8 @@ def ingest_cycle(cfg: Any, db: Path, tailer: Any, now: float) -> dict[str, Any]:
 
     if status == "ok":
         # `new_events` ya viene filtrado a connected/disconnected.
-        inserted = admstore.ingest(db, file, generation, new_events)
-        status, reason = _health(state, now)
+        inserted = admstore.ingest(db, file, generation, new_events, zone=zone)
+        status, reason = _health(state, now, zone)
     elif status == "missing":
         # Fuente caída: no se inserta nada y no se infiere un desconectado.
         status = "missing"
