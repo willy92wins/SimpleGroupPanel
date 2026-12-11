@@ -31,7 +31,12 @@ Decisiones que otros carriles necesitan conocer:
   segundo no duplican filas (colapsan en la primera; es el precio de la clave
   que fija §9). La hora de la clave es **a propósito** la interpretación vieja
   (UTC, `_legacy_epoch`): cambiarla haría que la primera vuelta tras el
-  despliegue reingiriera el ADM actual entero como duplicado.
+  despliegue reingiriera el ADM actual entero como duplicado. La segunda
+  ocurrencia de la hora repetida (`fold=1`) añade un sufijo a la clave: son dos
+  eventos distintos en la misma hora de pared. Si la clave ya existe con otro
+  `at` (BD de la V3 anterior en UTC o cambio de `adm_timezone`), la ingesta
+  **actualiza el `at` en su sitio** para que la generación activa quede en
+  orden (NEON-R1 P1 #5).
 - **Sesiones de juego.** Par `connected` → `disconnected` del mismo UID y la
   misma generación. Un `connected` sin cierre (siguiente `connected`, rotación
   o fin del log) no suma tiempo; un `disconnected` sin `connected` previo
@@ -133,7 +138,13 @@ def generation_of(file: str, header_started_at: str) -> str:
 
 
 def _key(file: str, kind: str, event: AdmEvent) -> str:
-    """`sha256(fichero|hora|uid|kind|texto)`: la clave única de §9."""
+    """`sha256(fichero|hora|uid|kind|texto)`: la clave única de §9.
+
+    La hora sigue siendo la interpretación vieja (`_legacy_epoch`), de modo que
+    las claves ya guardadas no cambian. Solo la segunda ocurrencia de la hora
+    repetida (`fold=1`) añade un sufijo: son dos eventos distintos en el mismo
+    instante de pared y sin él la clave los colapsaría (NEON-R1 P4/P5).
+    """
     raw = "|".join(
         (
             file,
@@ -143,6 +154,8 @@ def _key(file: str, kind: str, event: AdmEvent) -> str:
             event.text or "",
         )
     )
+    if getattr(event.at, "fold", 0) == 1:
+        raw += "|fold=1"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -160,6 +173,11 @@ def ingest(
     con ella se convierte la hora de pared del `.ADM` a epoch en la columna
     `at`, mientras la clave sigue calculándose con la interpretación vieja
     (`_legacy_epoch`) para no reingerir lo ya guardado.
+
+    Si la clave ya existe pero el `at` calculado es otro (filas escritas por la
+    V3 anterior en UTC, o un cambio de `adm_timezone`), se **actualiza el `at`
+    en su sitio** (NEON-R1 P1 #5): así la generación activa queda ordenada sin
+    duplicar filas. Reingerir con la misma zona no cambia nada.
     """
     file = str(file or "")
     generation = str(generation or "")
@@ -203,7 +221,16 @@ def ingest(
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 row,
             )
-            inserted += max(0, cursor.rowcount)
+            if cursor.rowcount:
+                inserted += 1
+                continue
+            # La clave ya existía: el único dato que puede haber cambiado es la
+            # interpretación de la hora (zona nueva). El `WHERE` evita escribir
+            # cuando la reingesta es idéntica.
+            cursor.execute(
+                "UPDATE adm_events SET at = ? WHERE key = ? AND at <> ?",
+                (row[3], row[0], row[3]),
+            )
         conn.commit()
         return inserted
     finally:

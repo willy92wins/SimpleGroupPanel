@@ -301,13 +301,14 @@ def _legacy_key(file: str, at: dt.datetime, uid: str, kind: str, text: str) -> s
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def test_reingesting_on_a_database_written_by_the_old_version_adds_nothing(db: Path):
-    """La clave sigue siendo la vieja: la primera vuelta no duplica el ADM actual.
+def test_reingesting_on_a_database_written_by_the_old_version_updates_at_in_place(db: Path):
+    """La clave sigue siendo la vieja: no duplica, pero corrige el `at` guardado.
 
     Se escribe la BD como la dejaba la versión anterior (hora del ADM leída como
     UTC, clave con esa hora) y se reingiere el mismo fichero con la versión
-    nueva (aquí Madrid): la clave coincide, `INSERT OR IGNORE` no inserta nada y
-    la fila conserva la hora vieja (migración fuera de este cambio).
+    nueva (aquí Madrid): la clave coincide, no hay filas nuevas y el `at` se
+    actualiza a la interpretación correcta (NEON-R1 P1 #5), para que la
+    generación activa quede en orden cronológico.
     """
     events, generation = _payload(GEN_A)
     persistable = [event for event in events if event.kind in admstore.KINDS and event.uid]
@@ -332,13 +333,78 @@ def test_reingesting_on_a_database_written_by_the_old_version_adds_nothing(db: P
         conn.commit()
     finally:
         conn.close()
-    rows_before = [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")]
+    before = [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")]
 
     assert admstore.ingest(db, GEN_A, generation, events, zone=MADRID) == 0
     assert _count(db) == len(persistable)
-    assert [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")] == rows_before
-    # La hora guardada es la vieja (UTC), no la reinterpretada en Madrid.
-    assert admstore.stats(db, UID_A, NOW)["first_seen"] == "2026-12-10T10:00:05Z"
+    after = [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")]
+    # Las claves no cambian; el `at` sí (UTC viejo -> Madrid).
+    assert [key for key, _at in after] == [key for key, _at in before]
+    assert [at for _key, at in after] != [at for _key, at in before]
+    assert admstore.stats(db, UID_A, NOW)["first_seen"] == "2026-12-10T09:00:05Z"
+
+
+def test_reingesta_con_la_misma_zona_no_cambia_nada(db: Path):
+    events, generation = _payload(GEN_A)
+    admstore.ingest(db, GEN_A, generation, events, zone=MADRID)
+    before = [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")]
+
+    assert admstore.ingest(db, GEN_A, generation, events, zone=MADRID) == 0
+    assert [tuple(row) for row in _rows(db, "SELECT key, at FROM adm_events ORDER BY id")] == before
+
+
+def test_reingesta_corrige_el_at_antiguo_y_deja_la_generacion_en_orden(db: Path):
+    """NEON-R1 P1 #5: un `connected` viejo no puede ganar al `disconnected` nuevo."""
+    generation = admstore.generation_of(
+        "zona.ADM", "AdminLog started on 2026-07-01 at 13:00:00"
+    )
+    connected = _event(dt.datetime(2026, 7, 1, 14, 0, 0), UID_A, "connected")
+    disconnected = _event(dt.datetime(2026, 7, 1, 14, 40, 0), UID_A, "disconnected")
+
+    # BD escrita antes del cambio: la hora del ADM se leyó como UTC.
+    assert admstore.ingest(db, "zona.ADM", generation, [connected], zone=UTC) == 1
+    assert admstore.last_state(db, UID_A, generation) == "connected"
+
+    # Al reingerir a las 14:00 con Madrid (+02:00), el `connected` ya existe y
+    # su `at` se corrige; el `disconnected` es la única fila nueva.
+    assert admstore.ingest(db, "zona.ADM", generation, [connected, disconnected], zone=MADRID) == 1
+    assert _count(db) == 2
+    assert admstore.last_state(db, UID_A, generation) == "disconnected"
+    assert admstore.online_uids(db, generation) == set()
+
+    result = admstore.stats(db, UID_A, NOW)
+    assert result["played_seconds_total"] == 2400  # 14:00 -> 14:40 en Madrid
+    assert result["first_seen"] == "2026-07-01T12:00:00Z"
+    assert result["last_seen"] == "2026-07-01T12:40:00Z"
+
+    # Y reingerir con la misma zona no vuelve a tocar nada.
+    assert admstore.ingest(db, "zona.ADM", generation, [connected, disconnected], zone=MADRID) == 0
+    assert admstore.stats(db, UID_A, NOW)["played_seconds_total"] == 2400
+
+
+def test_la_hora_repetida_no_colapsa_dos_eventos_distintos(db: Path):
+    """NEON-R1 P1 #4/P1 #5: `fold=1` distingue el par conectado/desconectado."""
+    generation = admstore.generation_of("fold.ADM", "AdminLog started on 2026-10-25 at 00:10:00")
+    connected = _event(dt.datetime(2026, 10, 25, 2, 30, 0), UID_A, "connected")
+    disconnected = _event(dt.datetime(2026, 10, 25, 2, 30, 0, fold=1), UID_A, "disconnected")
+
+    assert admstore.ingest(db, "fold.ADM", generation, [connected, disconnected], zone=MADRID) == 2
+    assert _count(db) == 2
+    assert admstore.last_state(db, UID_A, generation) == "disconnected"
+    assert admstore.stats(db, UID_A, NOW)["played_seconds_total"] == 3600
+
+
+def test_la_clave_de_un_evento_sin_fold_sigue_siendo_la_vieja():
+    """Solo `fold=1` añade un sufijo: las claves ya guardadas no cambian."""
+    file = "viejo.ADM"
+    at = dt.datetime(2026, 12, 10, 10, 0, 5)
+    event = _event(at, UID_A, "connected")
+
+    assert admstore._key(file, "connected", event) == _legacy_key(
+        file, at, UID_A, "connected", event.text
+    )
+    folded = AdmEvent(at=at.replace(fold=1), name="Synth", uid=UID_A, kind="connected", text="connected")
+    assert admstore._key(file, "connected", folded) != admstore._key(file, "connected", event)
 
 
 def test_stats_names_first_last_and_coverage(stored, db: Path):

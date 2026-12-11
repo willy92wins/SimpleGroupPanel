@@ -14,7 +14,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import email.message
 import threading
+import urllib.error
 import urllib.parse
 from pathlib import Path
 
@@ -394,6 +396,41 @@ def test_login_sigue_igual_si_steam_no_da_el_nombre(tmp_path: Path) -> None:
     # El intento queda anotado: no se repite en cada login/lectura de 24 h.
     assert users.name_attempts(cfg.db_path) == {STEAM64: NOW}
     assert len(session_rows(cfg)) == 1
+
+
+def test_login_no_vuelve_a_steam_durante_el_enfriamiento_de_un_429(tmp_path: Path) -> None:
+    """NEON-R1 P1 #3: el login tampoco pregunta a Steam con el enfriamiento activo."""
+    cfg = steam_config(tmp_path)
+    headers = email.message.Message()
+    headers["Retry-After"] = "300"
+    error = urllib.error.HTTPError(
+        f"https://steamcommunity.com/profiles/{STEAM64}/?xml=1",
+        429,
+        "Too Many Requests",
+        headers,
+        None,
+    )
+    get = FakeNameGet(error=error)
+    app = create_app(cfg)
+    app.state.now = lambda: NOW
+    app.state.steam_post = FakePost()
+    app.state.steam_get = get
+    app.state.name_spawn = lambda job: job()
+    first = TestClient(
+        app, base_url="https://testserver", client=(CLIENT_IP, 12345), follow_redirects=False
+    )
+    second = TestClient(
+        app, base_url="https://testserver", client=(CLIENT_IP, 12345), follow_redirects=False
+    )
+
+    assert request_return(first, idle_params()).status_code == 200
+    assert len(get.calls) == 1
+    assert users.name_attempt_states(cfg.db_path) == {}
+
+    # Otro login del mismo instante: el 429 global lo frena antes de tocar Steam.
+    assert request_return(second, idle_params(nonce=f"{NONCE_TIME}BBBB")).status_code == 200
+    assert len(get.calls) == 1, "el segundo login preguntó a Steam durante el enfriamiento"
+    assert users.name_attempt_states(cfg.db_path) == {}
 
 
 def test_login_no_espera_al_nombre_de_steam(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 from pathlib import Path
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -186,3 +187,148 @@ def test_tailer_age_seconds_uses_the_configured_zone(tmp_path: Path):
     # Sin zona (local) y con la máquina en otro huso el valor sería otro; lo que
     # se comprueba es que la zona inyectada manda.
     assert state.last_event == dt.datetime(2026, 12, 4, 4, 57, 6)
+
+
+# -- cambio de hora de otoño: la hora repetida no es un cambio de día --------
+#
+# NEON-R1 P1 #4: 02:59:59 CEST -> 02:00:00 CET en Europe/Madrid. Un retroceso
+# pequeño no adelanta la fecha: la hora repetida se marca con `fold=1` hasta
+# que el reloj vuelve a pasar la hora del retroceso.
+
+
+def _dst_text() -> str:
+    return (
+        "AdminLog started on 2026-10-25 at 00:10:00\n"
+        f'02:55:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+        f'02:05:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) has been disconnected\n'
+    )
+
+
+def test_cambio_de_hora_repetida_conserva_la_fecha_y_marca_fold():
+    events = adm.parse_adm(_dst_text(), MADRID)
+
+    assert [event.at.date() for event in events] == [dt.date(2026, 10, 25)] * 2
+    assert [event.at.fold for event in events] == [0, 1]
+    # 02:55 CEST -> 02:05 CET son 10 minutos, no 24 h 10 min.
+    first, second = (adm.to_epoch(event.at, MADRID) for event in events)
+    assert second - first == 10 * 60
+    assert second == _epoch(2026, 10, 25, 1, 5, 0)
+
+
+def test_la_hora_repetida_dura_hasta_pasar_la_hora_del_retroceso():
+    text = (
+        "AdminLog started on 2026-10-25 at 00:10:00\n"
+        f'02:59:59 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+        f'02:00:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) has been disconnected\n'
+        f'02:30:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) performed EmoteThroat\n'
+        f'03:00:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+    )
+
+    events = adm.parse_adm(text, MADRID)
+
+    assert [event.at.fold for event in events] == [0, 1, 1, 0]
+    assert {event.at.date() for event in events} == {dt.date(2026, 10, 25)}
+
+
+def test_medianoche_antes_del_primer_evento_usa_la_hora_de_la_cabecera():
+    """NEON-R1 P2: un log que arranca a las 23:55 no fecha a las 00:02 un día antes."""
+    text = (
+        "AdminLog started on 2026-12-10 at 23:55:00\n"
+        f'00:02:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+    )
+
+    (event,) = adm.parse_adm(text, MADRID)
+
+    assert event.at == dt.datetime(2026, 12, 11, 0, 2, 0)
+
+
+def test_adm_y_serverlog_fechas_iguales_en_la_hora_repetida(tmp_path: Path):
+    """La misma línea del `.ADM` tiene que dar la misma fecha en las dos fuentes."""
+    from sgpanel.sources import serverlog
+
+    path = tmp_path / "server.ADM"
+    path.write_text(
+        "AdminLog started on 2026-10-25 at 00:10:00\n"
+        f'01:50:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+        f'02:55:00 | [StorageLog] [SPAWN] [{PLAYER_UID}] "Ana" [<1, 2, 3>] new\n'
+        f'02:05:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) has been disconnected\n',
+        encoding="utf-8",
+    )
+    raw: list[adm.RawLine] = []
+    tailer = adm.AdmTailer(tmp_path, "*.ADM", None, raw_sink=raw.extend, zone=MADRID)
+    state = tailer.poll()
+
+    registry = serverlog.ServerLog(zone=MADRID)
+    registry.feed(raw)
+    logged = cast("list[dict[str, Any]]", registry.snapshot(limit=50)["events"])
+    disconnect_log = next(event for event in logged if event["kind"] == "disconnected")
+    adm_disconnect = state.latest[PLAYER_UID]
+
+    assert adm_disconnect.kind == "disconnected"
+    assert adm_disconnect.at.date() == dt.date(2026, 10, 25)
+    assert disconnect_log["t"] == adm.to_epoch(adm_disconnect.at, MADRID)
+    logged_at = dt.datetime.fromtimestamp(float(disconnect_log["t"]), MADRID)
+    assert logged_at.date() == adm_disconnect.at.date()
+    assert (logged_at.hour, logged_at.minute) == (2, 5)
+
+
+# -- ronda 2 de Neon: dos P1 nuevos sobre la hora repetida --------------------
+
+
+def test_fold_dura_toda_la_hora_aunque_la_ultima_linea_previa_sea_anterior():
+    """R2 P1 #1: el retroceso se detecta con la última línea, no con 02:59:59.
+
+    La hora repetida es la hora entera (02:00–02:59): 02:15 sigue siendo la
+    segunda ocurrencia aunque la última línea antes del salto fuera 02:10.
+    """
+    text = (
+        "AdminLog started on 2026-10-25 at 00:10:00\n"
+        f'02:10:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+        f'02:05:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+        f'02:15:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) has been disconnected\n'
+        f'02:20:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) has been disconnected\n'
+    )
+
+    events = adm.parse_adm(text, MADRID)
+
+    assert [event.at.fold for event in events] == [0, 1, 1, 1]
+    assert [adm.to_epoch(event.at, MADRID) for event in events] == [
+        _epoch(2026, 10, 25, 0, 10, 0),
+        _epoch(2026, 10, 25, 1, 5, 0),
+        _epoch(2026, 10, 25, 1, 15, 0),
+        _epoch(2026, 10, 25, 1, 20, 0),
+    ]
+
+
+def test_hueco_nocturno_normal_cambia_de_dia_y_no_de_hora():
+    """R2 P1 #2: 20:00 -> 09:00 es el día siguiente, no la hora repetida."""
+    text = (
+        "AdminLog started on 2026-07-01 at 18:00:00\n"
+        f'19:00:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+        f'20:00:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) has been disconnected\n'
+        f'09:00:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+    )
+
+    events = adm.parse_adm(text, MADRID)
+
+    assert [event.at.date() for event in events] == [
+        dt.date(2026, 7, 1),
+        dt.date(2026, 7, 1),
+        dt.date(2026, 7, 2),
+    ]
+    assert events[-1].at.fold == 0
+    assert adm.to_epoch(events[-1].at, MADRID) == _epoch(2026, 7, 2, 7, 0, 0)
+
+
+def test_un_hueco_de_una_hora_de_noche_tambien_cambia_de_dia():
+    """R2 P1 #2, caso límite: 04:00 -> 03:00 del día siguiente no es DST."""
+    text = (
+        "AdminLog started on 2026-07-01 at 04:00:00\n"
+        f'04:30:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) is connected\n'
+        f'03:00:00 | Player "Ana" (id={PLAYER_UID} pos=<1, 2, 3>) has been disconnected\n'
+    )
+
+    events = adm.parse_adm(text, MADRID)
+
+    assert [event.at.date() for event in events] == [dt.date(2026, 7, 1), dt.date(2026, 7, 2)]
+    assert events[-1].at.fold == 0

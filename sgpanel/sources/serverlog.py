@@ -140,13 +140,16 @@ class ServerEvent:
 # -- utilidades de línea ---------------------------------------------------
 
 
-def _unix(date: dt.date, stamp: dt.time, zone: dt.tzinfo | None = None) -> float:
+def _unix(
+    date: dt.date, stamp: dt.time, zone: dt.tzinfo | None = None, *, fold: int = 0
+) -> float:
     """`fecha + hora` del ADM -> epoch en la zona del ADM (None = local).
 
     DayZ escribe el `.ADM` en hora local del servidor; `adm.to_epoch` es la
-    única conversión del panel (`sources/adm.py:to_epoch`).
+    única conversión del panel (`sources/adm.py:to_epoch`). `fold=1` es la
+    segunda vez de la hora repetida del cambio de otoño (NEON-R1 P1 #4).
     """
-    return to_epoch(dt.datetime.combine(date, stamp), zone)
+    return to_epoch(dt.datetime.combine(date, stamp).replace(fold=fold), zone)
 
 
 def _short(text: str) -> str:
@@ -420,13 +423,15 @@ def _storage_event(t: float, rest: str) -> ServerEvent:
     return event
 
 
-def parse_line(date: dt.date, line: str, zone: dt.tzinfo | None = None) -> ServerEvent | None:
+def parse_line(
+    date: dt.date, line: str, zone: dt.tzinfo | None = None, *, fold: int = 0
+) -> ServerEvent | None:
     """Una línea del `.ADM` -> `ServerEvent`, o `None` si no es un evento.
 
     `line` es la línea original tal cual está en el fichero (con `HH:MM:SS | `);
-    `date` es la fecha de la cabecera vigente (la resuelve el tailer) y `zone`
+    `date` es la fecha de la cabecera vigente (la resuelve el tailer), `zone`
     la zona en la que leer su hora (None = la del sistema, `adm_timezone =
-    "local"`).
+    "local"`) y `fold` la marca de la hora repetida que trae el tailer.
     """
     if not isinstance(line, str):
         return None
@@ -441,7 +446,7 @@ def parse_line(date: dt.date, line: str, zone: dt.tzinfo | None = None) -> Serve
     if not rest:
         return None
 
-    t = _unix(date, stamp, zone)
+    t = _unix(date, stamp, zone, fold=fold)
     if rest.startswith("Player "):
         event = _player_event(t, rest)
     elif rest.startswith("[StorageLog]"):
@@ -562,7 +567,7 @@ class ServerLog:
         added = 0
         with self._lock:
             for at, line in lines:
-                event = parse_line(at.date(), line, self.zone)
+                event = parse_line(at.date(), line, self.zone, fold=at.fold)
                 if event is None:
                     continue
                 if not event.steam64:

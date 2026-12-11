@@ -20,22 +20,26 @@ lanza**: cualquier fallo es ``None`` y el panel sigue funcionando sin nombre.
 
 La **foto** (BRIEF H3) sale de la misma respuesta: ``<avatarMedium>`` del XML
 del perfil. Una sola petición da nombre y foto (``fetch_steam_profile``); la
-URL solo se acepta si es ``https`` en ``*.steamstatic.com`` (``urlsplit``, no
-un ``startswith`` sobre el texto), sin credenciales ni puerto raro y de como
-mucho 512 caracteres (``clean_avatar_url``), y se guarda en
+URL solo se acepta si **entera** encaja con ``AVATAR_URL_RE``: ``https``, host
+real bajo ``*.steamstatic.com``, sin credenciales, puerto ni ``\`` y de como
+mucho 512 caracteres (``clean_avatar_url``). Se guarda en
 ``users.avatar_url`` junto al nombre.
 
-Un intento que **falla** (red, 429, XML sin nombre) se reintenta a la hora; uno
-que **acierta**, dentro de 24 h (y así se refresca también la foto). El
-resultado del último intento vive en ``steam_name_attempts.ok``.
+El GET va solo a ``https://steamcommunity.com`` y **no sigue redirecciones**
+(NEON-R1 P1 #1). Un intento que **falla** (red, XML sin nombre) se reintenta a
+la hora; uno que **acierta**, dentro de 24 h (y así se refresca también la
+foto). Un ``429`` no es un fallo de la cuenta: corta el lote y abre un
+enfriamiento global (``Retry-After`` o 15 min) sin marcar a nadie (NEON-R1 P1
+#3). El resultado del último intento vive en ``steam_name_attempts.ok``.
 """
 
 from __future__ import annotations
 
 import re
 import sqlite3
+import ssl
 import threading
-import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -46,11 +50,15 @@ from typing import Callable, Iterable, Sequence
 from . import users
 
 #: Mismo patrón que `[auth] owner_steam64` (SPEC-V3 §2): el Steam64 se valida
-#: **antes** de montar la URL del perfil.
-STEAM64_PATTERN = re.compile(r"^7656119[0-9]{10}$")
+#: **antes** de montar la URL del perfil. Sin `$`: se usa `fullmatch`, que no
+#: acepta el salto de línea final que `$` sí toleraba (NEON-R1 P2).
+STEAM64_PATTERN = re.compile(r"7656119[0-9]{10}")
 
 #: Perfil público en XML: ``<steamID>`` (CDATA) es el nombre visible.
 PROFILE_URL = "https://steamcommunity.com/profiles/{steam64}/?xml=1"
+
+#: Único host al que se pide un perfil (NEON-R1 P1 #1).
+STEAMCOMMUNITY_HOST = "steamcommunity.com"
 
 #: Tope de la respuesta (§11 aplica el mismo orden de magnitud al cuerpo): un
 #: perfil real ronda los 10-20 KB; más de esto no es la respuesta que buscamos.
@@ -72,6 +80,16 @@ AVATAR_TAG = "avatarMedium"
 #: (`avatars.akamai.steamstatic.com`, `avatars.fastly.steamstatic.com`, ...).
 AVATAR_HOST_SUFFIX = ".steamstatic.com"
 
+#: La URL entera tiene que encajar (NEON-R1 P1 #2): `https`, etiquetas de host
+#: no vacías y un subdominio real antes de `.steamstatic.com`, sin credenciales,
+#: sin puerto, sin `\`, sin espacios ni controles y sin `" ' < >`. Se valida la
+#: cadena completa y no lo que `urlsplit` cree que es el host: para WHATWG
+#: (`https:`) la barra invertida es separador de ruta y `\\evil` acaba fuera.
+AVATAR_URL_RE = re.compile(
+    r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.steamstatic\.com/[^\s\\\"'<>\x00-\x1f\x7f]+",
+    re.IGNORECASE,
+)
+
 #: Plazo de la lectura del perfil (BRIEF H1: ``timeout=5.0``).
 DEFAULT_TIMEOUT = 5.0
 
@@ -82,6 +100,13 @@ ATTEMPT_INTERVAL_SECONDS = 24 * 3600.0
 #: Tras un **fallo** (red, 429, XML sin nombre) el siguiente intento toca a la
 #: hora, no a las 24 h (BRIEF H3 §2).
 FAILED_ATTEMPT_INTERVAL_SECONDS = 3600.0
+
+#: Enfriamiento global tras un 429 si Steam no manda `Retry-After` utilizable
+#: (NEON-R1 P1 #3): 15 min sin ninguna petición a Steam, tampoco desde el login.
+RATE_LIMIT_COOLDOWN_SECONDS = 15 * 60.0
+
+#: Un `Retry-After` de más de 6 h no es «razonable»: se usa el de 15 min.
+MAX_RETRY_AFTER_SECONDS = 6 * 3600.0
 
 USER_AGENT = "sgpanel/1.0 (+names)"
 
@@ -96,8 +121,12 @@ _CONTROL_CHARS.update({code: None for code in range(0x80, 0xA0)})
 
 
 def is_steam64(value: object) -> bool:
-    """¿Es un Steam64 con la forma que usa el panel (``^7656119[0-9]{10}$``)?"""
-    return isinstance(value, str) and STEAM64_PATTERN.match(value) is not None
+    """¿Es un Steam64 con la forma que usa el panel (``7656119`` + 10 dígitos)?
+
+    ``fullmatch`` y no ``match`` con ``$``: un salto de línea final no cuela
+    (NEON-R1 P2).
+    """
+    return isinstance(value, str) and STEAM64_PATTERN.fullmatch(value) is not None
 
 
 def clean_name(value: object) -> str:
@@ -116,10 +145,89 @@ def profile_url(steam64: str) -> str:
     return PROFILE_URL.format(steam64=steam64)
 
 
+class SteamRateLimited(Exception):
+    """Steam contestó 429: no se sigue el lote y se abre un enfriamiento global.
+
+    ``retry_after`` son los segundos que pidió Steam en ``Retry-After`` (solo
+    si eran razonables) o ``None`` para usar ``RATE_LIMIT_COOLDOWN_SECONDS``.
+    """
+
+    def __init__(self, retry_after: float | None = None) -> None:
+        super().__init__(f"Steam rate limited (Retry-After={retry_after})")
+        self.retry_after = retry_after
+
+
+def _retry_after_seconds(error: urllib.error.HTTPError) -> float | None:
+    """``Retry-After`` de un 429 en segundos, solo si es razonable; si no, ``None``."""
+    headers = getattr(error, "headers", None)
+    raw = headers.get("Retry-After") if headers is not None else None
+    if raw is None:
+        return None
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):  # también HTTP-date: no se interpreta
+        return None
+    if not 0 < value <= MAX_RETRY_AFTER_SECONDS:
+        return None
+    return value
+
+
+def _validate_profile_url(url: str) -> None:
+    """Solo ``https`` a ``steamcommunity.com`` (sin credenciales ni puerto raro).
+
+    La URL la monta ``profile_url`` con un Steam64 ya validado; esto es la
+    defensa para cualquier otro llamador (NEON-R1 P1 #1).
+    """
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError as exc:
+        raise ValueError(f"URL de Steam inválida: {url!r}") from exc
+    if parsed.scheme.lower() != "https":
+        raise ValueError(f"URL de Steam sin https: {url!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"URL de Steam con credenciales: {url!r}")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"URL de Steam con puerto inválido: {url!r}") from exc
+    if port not in (None, 443):
+        raise ValueError(f"URL de Steam con puerto no estándar: {url!r}")
+    if (parsed.hostname or "").lower() != STEAMCOMMUNITY_HOST:
+        raise ValueError(f"URL de Steam con host ajeno: {url!r}")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Nunca sigue un 3xx (mismo criterio que ``steam_openid._NoRedirect``).
+
+    Al devolver ``None`` de ``redirect_request``, ``urllib`` no sigue la
+    redirección y lanza ``HTTPError`` con el código 3xx, que
+    ``fetch_steam_profile`` cuenta como intento fallido (NEON-R1 P1 #1).
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    """Opener con TLS verificado (contexto por defecto) y sin redirecciones."""
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        _NoRedirect(),
+    )
+
+
 def http_get(url: str, timeout: float = DEFAULT_TIMEOUT) -> bytes:
-    """GET real con TLS verificado (``urllib`` por defecto) y tope de tamaño."""
+    """GET a Steam con TLS verificado, sin redirecciones y con tope de tamaño.
+
+    Antes de abrir nada se exige ``https`` y host ``steamcommunity.com``: un
+    3xx no se sigue y se propaga como ``HTTPError`` (fallo del intento).
+    """
+    _validate_profile_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - URL fija
+    with _build_opener().open(request, timeout=timeout) as response:
+        status = int(getattr(response, "status", 200) or 200)
+        if 300 <= status < 400:  # defensa si un handler no lanzara el HTTPError
+            raise ValueError(f"Steam devolvió una redirección ({status})")
         return response.read(MAX_RESPONSE_BYTES + 1)
 
 
@@ -142,13 +250,23 @@ def _profile_elements(body: bytes, *tags: str) -> dict[str, str | None]:
     Una sola pasada por el árbol para todas las etiquetas que se pidan: el
     nombre y la foto salen de la **misma** respuesta (BRIEF H3 §1), sin una
     segunda petición a Steam. Tolerante a namespaces: compara el nombre local.
+
+    Se leen **solo los hijos directos de ``<profile>``** (NEON-R1 P2): un
+    ``<avatarMedium>`` vacío del perfil no debe capturar el de
+    ``<groups><group>``. Y se rechaza ``<!DOCTYPE`` antes de parsear: libexpat
+    no admite entidades externas pero sí expande las internas (Billion Laughs).
     """
+    empty: dict[str, str | None] = {tag: None for tag in tags}
+    if b"<!doctype" in bytes(body).lower():
+        return empty
     try:
         root = ET.fromstring(body)
     except (ET.ParseError, ValueError):
-        return {tag: None for tag in tags}
+        return empty
+    if not isinstance(root.tag, str) or root.tag.rsplit("}", 1)[-1] != "profile":
+        return empty
     found: dict[str, str | None] = {tag: None for tag in tags}
-    for element in root.iter():
+    for element in root:
         if not isinstance(element.tag, str):
             continue
         local = element.tag.rsplit("}", 1)[-1]
@@ -164,13 +282,18 @@ def fetch_steam_profile(
     *,
     http_get: HttpGet,
     timeout: float = DEFAULT_TIMEOUT,
+    raise_on_rate_limit: bool = False,
 ) -> SteamProfile | None:
-    """Nombre y foto del perfil público, con **una** petición. **Nunca lanza.**
+    """Nombre y foto del perfil público, con **una** petición.
 
     ``None`` en todos los casos que no dan un nombre utilizable —que es lo que
     el BRIEF H3 §2 cuenta como intento fallido—: Steam64 inválido (sin llegar a
     llamar a ``http_get``), respuesta de más de 256 KB, XML roto, ``<steamID>``
-    ausente o vacío, error de red (incluido el 429 de Steam) y plazo agotado.
+    ausente o vacío, error de red y plazo agotado.
+
+    El 429 se distingue (NEON-R1 P1 #3): con ``raise_on_rate_limit`` se lanza
+    ``SteamRateLimited`` (lo usa el refresco para parar el lote y abrir el
+    enfriamiento global); sin él sigue siendo ``None``, como cualquier fallo.
 
     Un perfil con nombre pero sin foto (o con una URL que no pasa
     ``clean_avatar_url``) sí es éxito: ``avatar_url`` viene ``""``.
@@ -179,6 +302,10 @@ def fetch_steam_profile(
         return None
     try:
         body = http_get(profile_url(steam64), timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if int(getattr(exc, "code", 0) or 0) == 429 and raise_on_rate_limit:
+            raise SteamRateLimited(_retry_after_seconds(exc)) from exc
+        return None
     except Exception:  # noqa: BLE001 - red, TLS, plazo: todo es «sin nombre»
         return None
     if body is None:
@@ -212,36 +339,25 @@ def fetch_steam_name(
 
 
 def clean_avatar_url(value: object) -> str:
-    """URL de la foto lista para guardarse y servirse, o ``""`` (BRIEF H3 §1).
+    """URL de la foto lista para guardarse y servirse, o "" (BRIEF H3 §1).
 
-    Solo pasa una URL ``https`` cuyo **host** acabe en ``.steamstatic.com``, sin
-    credenciales y sin puerto (o con el 443 implícito) y de como mucho 512
-    caracteres. Se mira el resultado de ``urlsplit`` y no el texto: es lo único
-    que distingue ``https://avatars.akamai.steamstatic.com/a.jpg`` de
-    ``https://steamstatic.com.evil.example/a.jpg`` (que acaba igual en
-    ``.jpg``) o de ``https://evil.example/?r=.steamstatic.com``.
+    Solo pasa una URL completa que encaje con ``AVATAR_URL_RE``: ``https``, host
+    de verdad bajo ``.steamstatic.com`` (con al menos un subdominio y sin
+    etiquetas vacías), sin credenciales, sin puerto, sin barra invertida, sin
+    espacios ni controles y sin ``" ' < >``; y de como mucho 512 caracteres.
+
+    Se valida la cadena **entera** y no lo que ``urlsplit`` cree que es el host
+    (NEON-R1 P1 #2): en WHATWG ``\`` separa ruta en ``https:``, así que
+    ``https://evil.example\.steamstatic.com/a.jpg`` acabaría en el host
+    ``evil.example`` aunque ``urlsplit`` diga otra cosa, y ``\r\n`` se
+    persistían tal cual en ``users.avatar_url``.
     """
     if not value:
         return ""
     text = str(value).strip()
     if not text or len(text) > MAX_AVATAR_CHARS:
         return ""
-    try:
-        parsed = urllib.parse.urlsplit(text)
-    except ValueError:  # URL que urlsplit no sabe ni partir
-        return ""
-    if parsed.scheme.lower() != "https":
-        return ""
-    if parsed.username is not None or parsed.password is not None:
-        return ""
-    try:
-        port = parsed.port
-    except ValueError:  # puerto no numérico o fuera de rango
-        return ""
-    if port not in (None, 443):
-        return ""
-    host = (parsed.hostname or "").lower()
-    if not host.endswith(AVATAR_HOST_SUFFIX):
+    if AVATAR_URL_RE.fullmatch(text) is None:
         return ""
     return text
 
@@ -334,6 +450,12 @@ class SteamNameRefresher:
     no puede tumbar la respuesta. Mientras un lote está en curso, las peticiones
     nuevas no encolan otro: se reintenta en la siguiente lectura.
 
+    Un ``429`` no se traga como un fallo más (NEON-R1 P1 #3): el lote se corta
+    en esa petición y se abre un **enfriamiento global** (``Retry-After`` si es
+    razonable, si no 15 min) durante el que ``refresh`` no lanza nada, tampoco
+    desde el login. Las cuentas que no llegaron a consultarse no se marcan como
+    fallidas: se reintentarán al acabar el enfriamiento.
+
     Inyecciones de test: ``app.state.steam_get`` (la función GET) y
     ``app.state.name_spawn`` (ejecuta el trabajo en el hilo del test, para que el
     resultado sea determinista sin esperas). El reloj lo pasa siempre el
@@ -346,6 +468,7 @@ class SteamNameRefresher:
         self._timeout = float(timeout)
         self._lock = threading.Lock()
         self._busy = False
+        self._cooldown_until = 0.0
         self._threads: list[threading.Thread] = []
 
     @property
@@ -354,13 +477,19 @@ class SteamNameRefresher:
         with self._lock:
             return self._busy
 
+    @property
+    def cooldown_until(self) -> float:
+        """Epoch hasta el que no se pregunta a Steam tras un 429 (0 = sin espera)."""
+        with self._lock:
+            return self._cooldown_until
+
     def refresh(self, steam64s: Sequence[str], now: float) -> list[str]:
         """Lanza (sin esperar) un intento por cada Steam64. Devuelve los lanzados."""
         wanted = [steam for steam in dict.fromkeys(steam64s) if is_steam64(steam)]
         if not wanted:
             return []
         with self._lock:
-            if self._busy:
+            if self._busy or float(now) < self._cooldown_until:
                 return []
             self._busy = True
         try:
@@ -380,8 +509,17 @@ class SteamNameRefresher:
 
     def _fetch(self, steam64: str) -> SteamProfile | None:
         return fetch_steam_profile(
-            steam64, http_get=http_getter(self._state), timeout=self._timeout
+            steam64,
+            http_get=http_getter(self._state),
+            timeout=self._timeout,
+            raise_on_rate_limit=True,
         )
+
+    def _start_cooldown(self, now: float, retry_after: float | None) -> None:
+        """Fija el fin del enfriamiento global (nunca lo acorta)."""
+        delay = retry_after if retry_after and retry_after > 0 else RATE_LIMIT_COOLDOWN_SECONDS
+        with self._lock:
+            self._cooldown_until = max(self._cooldown_until, float(now) + float(delay))
 
     def _spawn(self, job: Callable[[], None]) -> None:
         injected = getattr(self._state, "name_spawn", None)
@@ -399,6 +537,14 @@ class SteamNameRefresher:
             for steam64 in steam64s:
                 try:
                     profile = self._fetch(steam64)
+                except SteamRateLimited as exc:
+                    # El lote se detiene aquí: ni una petición más a Steam y
+                    # ninguna cuenta se marca (tampoco esta) como fallida.
+                    self._start_cooldown(now, exc.retry_after)
+                    break
+                except Exception:  # noqa: BLE001 - un fallo en uno no para el lote
+                    continue
+                try:
                     users.record_name_attempt(
                         self._db,
                         steam64,
@@ -487,10 +633,14 @@ __all__ = [
     "MAX_AVATAR_CHARS",
     "MAX_NAME_CHARS",
     "MAX_RESPONSE_BYTES",
+    "MAX_RETRY_AFTER_SECONDS",
     "PROFILE_URL",
+    "RATE_LIMIT_COOLDOWN_SECONDS",
     "STEAM64_PATTERN",
+    "STEAMCOMMUNITY_HOST",
     "SteamNameRefresher",
     "SteamProfile",
+    "SteamRateLimited",
     "avatars_of",
     "clean_avatar_url",
     "clean_name",

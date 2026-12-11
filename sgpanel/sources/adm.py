@@ -6,8 +6,11 @@ Formato verificado (fixtures de DayZDiag reales):
 
 Solo connect/disconnect están verificados; el resto se guarda como evento
 genérico con el texto tras el paréntesis (no se inventan formatos de muerte).
-La hora de cada línea se combina con la fecha de la cabecera; si retrocede,
-se suma un día.
+La hora de cada línea se combina con la fecha de la cabecera. Con una zona que
+tiene cambio de hora, la hora de pared que existe dos veces al retrasar el
+reloj queda en la misma fecha y con `fold=1` (la segunda ocurrencia); si el
+momento de pared ya pasó, la línea es del día siguiente. Ambos casos salen de
+comparar epochs, no de umbrales de reloj (NEON-R1 P1 #4 / NEON-R2).
 
 **La hora del `.ADM` es hora local del servidor**, no UTC (BRIEF h4-admtime:
 la cabecera y el nombre del fichero coinciden con la hora local de la máquina,
@@ -99,21 +102,24 @@ def to_epoch(moment: dt.datetime, zone: dt.tzinfo | None = None) -> float:
     Es la única conversión del panel para horas del ADM (BRIEF h4-admtime):
 
     - `zone=None` (lo normal, `adm_timezone = "local"`): hora local de la
-      máquina, con el DST que aplique el sistema (`mktime` de `datetime`). En
-      la hora ambigua del cambio de octubre el sistema elige la primera
-      ocurrencia (horario de verano), el equivalente a `fold=0`.
-    - `zone` IANA: `fold=0`, así que la hora repetida al retrasar el reloj se
-      lee como la primera (todavía en horario de verano). La hora que no
-      existe al adelantarlo (02:30 del último domingo de marzo en Madrid) se
-      lee con el desfase previo al salto, que es lo que da `zoneinfo` para
-      `fold=0`: 02:30 -> 03:30 local (epoch de las 01:30 UTC).
+      máquina, con el DST que aplique el sistema (`mktime` de `datetime`, que
+      respeta `fold`). `fold=0` es la primera ocurrencia de la hora repetida
+      de octubre y `fold=1` la segunda; en el resto de horas da igual.
+    - `zone` IANA: se respeta el `fold` del `datetime` de entrada. El parser
+      marca `fold=1` en la hora repetida al retrasar el reloj (NEON-R1 P1 #4),
+      así que 02:05 del 25-oct en Madrid se lee como la segunda ocurrencia
+      (01:05 UTC) y no colapsa una hora de sesión. `fold=0` sigue siendo la
+      primera ocurrencia y la hora que no existe al adelantar el reloj (02:30
+      del último domingo de marzo en Madrid) se lee con el desfase previo al
+      salto, que es lo que da `zoneinfo` para `fold=0`: 02:30 -> 03:30 local
+      (epoch de las 01:30 UTC).
     - Un `datetime` que ya trae zona se respeta tal cual.
     """
     if moment.tzinfo is not None:
         return moment.timestamp()
     if zone is None:
         return moment.timestamp()
-    return moment.replace(tzinfo=zone, fold=0).timestamp()
+    return moment.replace(tzinfo=zone).timestamp()
 
 
 
@@ -156,30 +162,84 @@ def _position(raw: str | None) -> tuple[float, float, float] | None:
         return None
 
 
-class _AdmParser:
-    def __init__(self) -> None:
-        self.date: dt.date | None = None
-        self.prev_time: dt.time | None = None
-        self.header = ""
-        # Fechado de TODAS las líneas con hora (no solo las de `Player`), para el
-        # `raw_sink`. Va aparte para que la recolección de líneas crudas no cambie
-        # ni un ápice lo que `parse_adm`/`AdmTailer` devuelven hoy.
-        self._raw_date: dt.date | None = None
-        self._raw_prev: dt.time | None = None
+#: Tope de días hacia delante al resolver una hora anterior a la previa (un
+#: `.ADM` no salta años; evita un bucle infinito con datos corruptos).
+MAX_DAY_SEARCH = 400
 
-    def _collect_raw(self, line: str, raw: list[RawLine]) -> None:
+
+class _AdmParser:
+    def __init__(self, zone: dt.tzinfo | None = None) -> None:
+        self.date: dt.date | None = None
+        # 1 mientras la línea cae en la segunda ocurrencia de la hora repetida
+        # del cambio de otoño (NEON-R1 P1 #4 / NEON-R2 P1 #1).
+        self.fold = 0
+        # Epoch del último momento resuelto: decide día y `fold` sin umbrales de
+        # reloj, porque un hueco nocturno normal también cambia de día y un
+        # retroceso de 11 h no es DST (NEON-R2 P1 #2).
+        self._prev_epoch: float | None = None
+        # Zona con la que se resuelve la hora ambigua (None = local): la misma
+        # que `AdmTailer.zone` y `to_epoch`.
+        self.zone = zone
+        self.header = ""
+
+    def _epoch(self, date: dt.date, stamp: dt.time, fold: int) -> float:
+        return to_epoch(dt.datetime.combine(date, stamp).replace(fold=fold), self.zone)
+
+    def _resolve(self, stamp: dt.time) -> dt.datetime | None:
+        """Fecha y `fold` del momento, siempre posterior al anterior.
+
+        Con zona, la hora repetida es la que tiene **dos** epochs distintos: se
+        elige el primero que no haya pasado todavía y, si el de `fold=0` ya
+        pasó y el de `fold=1` no, se marca `fold=1` (el reloj ha vuelto atrás).
+        Si ninguno de los dos ha pasado aún, la línea es del día siguiente: un
+        hueco de 11 h entre las 20:00 y las 09:00 es medianoche, no un cambio
+        de hora (NEON-R2 P1 #1 y #2).
+        """
+        if self.date is None:
+            return None
+        date = self.date
+        fold = self.fold
+        prev = self._prev_epoch
+        chosen = 0.0
+        for _ in range(MAX_DAY_SEARCH):
+            early = self._epoch(date, stamp, 0)
+            late = self._epoch(date, stamp, 1)
+            ambiguous = late != early
+            if prev is None:
+                fold, chosen = 0, early
+            elif fold == 1 and ambiguous and late > prev:
+                fold, chosen = 1, late
+            elif fold == 0 and ambiguous and early <= prev < late:
+                fold, chosen = 1, late
+            else:
+                fold, chosen = 0, early
+            if prev is None or chosen >= prev:
+                break
+            date += dt.timedelta(days=1)
+            fold = 0
+        self.date, self.fold = date, fold
+        self._prev_epoch = chosen
+        return dt.datetime.combine(date, stamp).replace(fold=fold)
+
+    def _collect_raw(self, line: str, raw: list[RawLine] | None) -> dt.datetime | None:
+        """Avanza la fecha con **cualquier** línea con hora y devuelve su momento.
+
+        La misma línea tiene que dar la misma fecha en `AdmEvent` y en
+        `ServerLog`: por eso ambos leen de este único reloj, incluidas las
+        líneas que el parser de eventos descarta ([StorageLog], mods...).
+        """
         match = TIME_PREFIX_RE.match(line)
-        if match is None or self._raw_date is None:
-            return
+        if match is None:
+            return None
         hour, minute, second = (int(match.group(i)) for i in (1, 2, 3))
         try:
             stamp = dt.time(hour, minute, second)
         except ValueError:
-            return  # hora imposible: línea rota, sin fecha
-        if self._raw_prev is not None and stamp < self._raw_prev:
-            self._raw_date = self._raw_date + dt.timedelta(days=1)
-        self._raw_prev = stamp
-        raw.append((dt.datetime.combine(self._raw_date, stamp), line))
+            return None  # hora imposible: línea rota, sin fecha
+        moment = self._resolve(stamp)
+        if moment is not None and raw is not None:
+            raw.append((moment, line))
+        return moment
 
     def feed(self, text: str, raw: list[RawLine] | None = None) -> list[AdmEvent]:
         events: list[AdmEvent] = []
@@ -194,33 +254,36 @@ class _AdmParser:
                     self.date = dt.date(year, month, day)
                 except ValueError:
                     self.date = None
-                self.prev_time = None
+                # La hora de la cabecera es la anterior más cercana: un log que
+                # arranca a las 23:55 y sigue a las 00:02 ya cambia de día
+                # (NEON-R1 P2). Antes se reiniciaba a None y el primer evento
+                # quedaba 24 h atrás.
+                header_time: dt.time | None
+                try:
+                    header_time = dt.time(
+                        int(header.group(4)), int(header.group(5)), int(header.group(6))
+                    )
+                except ValueError:
+                    header_time = None
+                self.fold = 0
+                self._prev_epoch = (
+                    self._epoch(self.date, header_time, 0)
+                    if header_time is not None and self.date is not None
+                    else None
+                )
                 self.header = header.group(0).strip()
-                self._raw_date = self.date
-                self._raw_prev = None
                 continue
-            if raw is not None:
-                self._collect_raw(line, raw)
+            moment = self._collect_raw(line, raw)
             match = LINE_RE.match(line)
-            if not match:
+            if not match or moment is None:
                 continue
-            hour, minute, second = (int(match.group(i)) for i in (1, 2, 3))
-            if self.date is None:
-                continue  # sin fecha de cabecera no se puede fechar la línea
-            try:
-                stamp = dt.time(hour, minute, second)
-            except ValueError:
-                continue  # hora imposible (fichero corrupto): no es un evento
-            if self.prev_time is not None and stamp < self.prev_time:
-                self.date = self.date + dt.timedelta(days=1)
-            self.prev_time = stamp
             tail = match.group("tail").strip()
             kind = KINDS.get(tail)
             if kind is None:
                 kind = "action" if tail.startswith("performed ") else "other"
             events.append(
                 AdmEvent(
-                    at=dt.datetime.combine(self.date, stamp),
+                    at=moment,
                     name=match.group("name"),
                     uid=match.group("uid"),
                     kind=kind,
@@ -231,8 +294,8 @@ class _AdmParser:
         return events
 
 
-def parse_adm(text: str) -> list[AdmEvent]:
-    return _AdmParser().feed(text)
+def parse_adm(text: str, zone: dt.tzinfo | None = None) -> list[AdmEvent]:
+    return _AdmParser(zone).feed(text)
 
 
 class AdmTailer:
@@ -259,10 +322,13 @@ class AdmTailer:
         self.zone = zone
         self._path: Path | None = None
         self._offset = 0
-        self._parser = _AdmParser()
+        self._parser = _AdmParser(zone)
         self.events: deque[AdmEvent] = deque(maxlen=2000)
         self.latest: dict[str, AdmEvent] = {}
         self.last_event: dt.datetime | None = None
+        # Epoch del `last_event`: ordena por tiempo real, no por hora de pared
+        # (en la hora repetida `fold=1` es posterior a un `fold=0` mayor).
+        self._last_event_epoch: float | None = None
         self.error = ""
 
     @property
@@ -273,10 +339,11 @@ class AdmTailer:
     def _reset(self, path: Path) -> None:
         self._path = path
         self._offset = 0
-        self._parser = _AdmParser()
+        self._parser = _AdmParser(self.zone)
         self.events.clear()
         self.latest.clear()
         self.last_event = None
+        self._last_event_epoch = None
 
     def _persist_offset(self) -> None:
         if not (self.state_db and self._path):
@@ -339,8 +406,10 @@ class AdmTailer:
         for event in new_events:
             self.events.append(event)
             self.latest[event.uid] = event
-            if self.last_event is None or event.at > self.last_event:
+            moment = to_epoch(event.at, self.zone)
+            if self._last_event_epoch is None or moment > self._last_event_epoch:
                 self.last_event = event.at
+                self._last_event_epoch = moment
         self._persist_offset()
         if raw and self.raw_sink is not None:
             try:

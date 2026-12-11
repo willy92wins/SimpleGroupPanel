@@ -8,7 +8,11 @@ espera con `join`/`wait` acotados.
 from __future__ import annotations
 
 import datetime as dt
+import email.message
+import http.server
 import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -148,6 +152,37 @@ def test_fetch_tolera_namespaces_en_el_xml() -> None:
     assert names.fetch_steam_name(STEAM64, http_get=FakeGet(body=body)) == "Nexo"
 
 
+def test_is_steam64_no_acepta_salto_de_linea_final() -> None:
+    """NEON-R1 P2: `fullmatch` en vez de `match` con `$`."""
+    assert names.is_steam64(STEAM64) is True
+    assert names.is_steam64(STEAM64 + "\n") is False
+
+
+def test_fetch_ignora_un_avatar_anidado_fuera_de_profile() -> None:
+    """NEON-R1 P2: solo hijos directos de `<profile>`, no `<groups>`."""
+    nested = (
+        "<profile><steamID>Dev</steamID>"
+        "<groups><group>"
+        f"<avatarMedium><![CDATA[{AVATAR}]]></avatarMedium>"
+        "</group></groups></profile>"
+    )
+
+    profile = names.fetch_steam_profile(STEAM64, http_get=FakeGet(body=nested))
+
+    assert profile is not None
+    assert (profile.name, profile.avatar_url) == ("Dev", "")
+
+
+def test_fetch_rechaza_un_doctype_antes_de_parsear() -> None:
+    """NEON-R1 P2: sin `<!DOCTYPE>`, que es lo que permite expandir entidades."""
+    body = (
+        '<!DOCTYPE profile [<!ENTITY nombre "Dev">]>'
+        "<profile><steamID>&nombre;</steamID></profile>"
+    )
+
+    assert names.fetch_steam_name(STEAM64, http_get=FakeGet(body=body)) is None
+
+
 # -- perfil: nombre y foto en la misma petición (BRIEF H3 §1) ----------------
 
 
@@ -200,6 +235,7 @@ def test_fetch_del_perfil_con_steam64_invalido_no_llama_a_http_get() -> None:
         "https://user@avatars.akamai.steamstatic.com/a.jpg",
         "https://user:clave@avatars.akamai.steamstatic.com/a.jpg",
         "https://avatars.akamai.steamstatic.com:8443/a.jpg",
+        "https://avatars.akamai.steamstatic.com:443/a.jpg",
         "https://steamstatic.com/a.jpg",
         "//avatars.akamai.steamstatic.com/a.jpg",
         "https://evil.example/?url=https://avatars.akamai.steamstatic.com/a.jpg",
@@ -214,6 +250,7 @@ def test_fetch_del_perfil_con_steam64_invalido_no_llama_a_http_get() -> None:
         "con-usuario",
         "con-credenciales",
         "puerto-raro",
+        "puerto-443",
         "host-sin-subdominio",
         "sin-esquema",
         "url-en-la-query",
@@ -236,10 +273,9 @@ def test_avatar_rechaza_lo_que_no_es_una_foto_de_steam(bad: object) -> None:
     [
         AVATAR,
         "https://avatars.fastly.steamstatic.com/abc_full.jpg",
-        "https://avatars.akamai.steamstatic.com:443/abc.jpg",
         "https://AVATARS.AKAMAI.STEAMSTATIC.COM/abc.jpg",
     ],
-    ids=["akamai", "fastly", "puerto-443", "mayusculas"],
+    ids=["akamai", "fastly", "mayusculas"],
 )
 def test_avatar_acepta_los_hosts_de_steamstatic(good: str) -> None:
     assert names.clean_avatar_url(good) == good
@@ -533,3 +569,201 @@ def test_dayz_by_steam_el_grupo_manda_sobre_el_adm() -> None:
 
 def test_dayz_by_steam_sin_fuentes_es_vacio() -> None:
     assert Panel.dayz_by_steam(GroupsState(status="missing"), AdmState("missing"), [STEAM64]) == {}
+
+
+# -- P1 #1: http_get sin redirecciones y solo a Steam por https --------------
+#
+# Revisión NEON-R1: `urllib.request.urlopen` seguía un 302 a cualquier host y
+# `http_get` no miraba el esquema ni el host de entrada. Se comprueba con
+# servidores locales de verdad (sin salir de 127.0.0.1) y con la validación de
+# la URL de entrada.
+
+
+class _QuietHandler(http.server.BaseHTTPRequestHandler):
+    """Handler sin eco en stderr (los tests no ensucian la salida)."""
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - firma de la stdlib
+        """Silencio."""
+
+
+def _serve(handler: type, hits: list[str], response: bytes = b"") -> http.server.ThreadingHTTPServer:
+    """Servidor local efímero; apunta en `hits` cada ruta pedida."""
+
+    class Handler(handler):  # type: ignore[misc, valid-type]
+        def do_GET(self) -> None:  # noqa: N802 - nombre de la stdlib
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_http_get_no_sigue_redirecciones_a_otro_host() -> None:
+    """Un 302 del origen no puede acabar en el destino (NEON-R1 P1 #1)."""
+    target_hits: list[str] = []
+    target = _serve(
+        _QuietHandler,
+        target_hits,
+        b"<profile><steamID>Pwned</steamID></profile>",
+    )
+    origin_hits: list[str] = []
+
+    class Redirect(_QuietHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            origin_hits.append(self.path)
+            self.send_response(302)
+            self.send_header(
+                "Location", f"http://127.0.0.1:{target.server_address[1]}/internal-secret"
+            )
+            self.end_headers()
+
+    origin = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=origin.serve_forever, daemon=True).start()
+    try:
+        opener = getattr(names, "_build_opener", urllib.request.build_opener)()
+        with pytest.raises(urllib.error.HTTPError) as error:
+            opener.open(
+                f"http://127.0.0.1:{origin.server_address[1]}/profiles/{STEAM64}/?xml=1",
+                timeout=5.0,
+            )
+        assert 300 <= int(error.value.code) < 400
+    finally:
+        for server in (origin, target):
+            server.shutdown()
+            server.server_close()
+
+    assert origin_hits == [f"/profiles/{STEAM64}/?xml=1"]
+    assert target_hits == [], "el opener siguió la redirección a otro host"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"http://127.0.0.1:9/profiles/{STEAM64}/?xml=1",
+        f"https://127.0.0.1:9/profiles/{STEAM64}/?xml=1",
+        f"https://user@127.0.0.1:9/profiles/{STEAM64}/?xml=1",
+        "file:///etc/hostname",
+        "ftp://127.0.0.1:9/x",
+    ],
+    ids=["http", "host-ajeno", "credenciales", "file", "ftp"],
+)
+def test_http_get_solo_acepta_https_en_steamcommunity(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """La URL de entrada se valida **antes** de abrir la conexión (NEON-R1 P1 #1)."""
+
+    def opened(*args: object, **kwargs: object) -> None:
+        raise AssertionError("abrió red con una URL que no es de Steam")
+
+    monkeypatch.setattr(urllib.request, "urlopen", opened)
+    if hasattr(names, "_build_opener"):
+        monkeypatch.setattr(names, "_build_opener", lambda: opened)
+    with pytest.raises(ValueError):
+        names.http_get(url)
+
+
+# -- P1 #2: la foto solo es una URL completa y válida de steamstatic ---------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://evil.example\\.steamstatic.com/abc.jpg",
+        "https://avatars.steamstatic.com/a.jpg\r\nX:1",
+        "https://.steamstatic.com/abc.jpg",
+        "https://foo..steamstatic.com/abc.jpg",
+        "https://avatars.steamstatic.com/a b.jpg",
+        "https://avatars.steamstatic.com/a\\b.jpg",
+        "https://avatars.steamstatic.com/\x01.jpg",
+    ],
+    ids=[
+        "barra-invertida",
+        "crlf",
+        "subdominio-vacio",
+        "etiqueta-vacia",
+        "espacio",
+        "contrabarra-ruta",
+        "control",
+    ],
+)
+def test_avatar_rechaza_confusion_de_host_y_caracteres_de_control(bad: str) -> None:
+    """NEON-R1 P1 #2: `urlsplit` no basta; la URL entera tiene que encajar."""
+    assert names.clean_avatar_url(bad) == ""
+
+
+# -- P1 #3: 429 y Retry-After: el lote para y todo Steam queda en espera -----
+
+
+def _rate_limited(retry_after: str | None = "300") -> urllib.error.HTTPError:
+    headers = email.message.Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return urllib.error.HTTPError(
+        f"https://steamcommunity.com/profiles/{STEAM64}/?xml=1",
+        429,
+        "Too Many Requests",
+        headers,
+        None,
+    )
+
+
+FIVE = [f"7656119000000000{i}" for i in range(1, 6)]
+
+
+def test_fetch_del_perfil_senala_el_429_cuando_se_le_pide() -> None:
+    with pytest.raises(names.SteamRateLimited) as error:
+        names.fetch_steam_profile(
+            STEAM64, http_get=FakeGet(error=_rate_limited()), raise_on_rate_limit=True
+        )
+    assert error.value.retry_after == 300.0
+
+
+def test_fetch_del_nombre_con_429_sigue_devolviendo_none() -> None:
+    assert names.fetch_steam_name(STEAM64, http_get=FakeGet(error=_rate_limited())) is None
+
+
+def test_refresher_429_para_el_lote_y_no_marca_cuentas_fallidas(db: Path) -> None:
+    """NEON-R1 P1 #3: un 429 no se convierte en N peticiones ni en N fallos."""
+    get = FakeGet(error=_rate_limited())
+    refresher = names.SteamNameRefresher(db, state=state_for(get, lambda job: job()))
+
+    assert refresher.refresh(FIVE, T0) == FIVE
+
+    assert len(get.calls) == 1, "siguió pidiendo perfiles después del 429"
+    assert users.name_attempt_states(db) == {}, "marcó como fallidas cuentas no consultadas"
+    assert refresher.cooldown_until == T0 + 300.0
+
+
+def test_el_enfriamiento_del_429_bloquea_cualquier_lote_tambien_el_del_login(db: Path) -> None:
+    get = FakeGet(error=_rate_limited())
+    refresher = names.SteamNameRefresher(db, state=state_for(get, lambda job: job()))
+    refresher.refresh(FIVE, T0)
+    assert len(get.calls) == 1
+
+    # El login llama al mismo `refresh`: dentro del enfriamiento no se pregunta.
+    assert refresher.refresh([OTHER64], T0 + 299.0) == []
+    assert len(get.calls) == 1
+
+    # Pasado el Retry-After vuelve a intentarlo.
+    assert refresher.refresh([OTHER64], T0 + 301.0) == [OTHER64]
+    assert len(get.calls) == 2
+    assert refresher.cooldown_until == T0 + 301.0 + 300.0
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("300", 300.0), (None, 900.0), ("abc", 900.0), ("-5", 900.0), ("0", 900.0), ("99999999", 900.0)],
+    ids=["300", "sin-cabecera", "no-numerico", "negativo", "cero", "demasiado-grande"],
+)
+def test_retry_after_se_usa_solo_si_es_razonable(
+    db: Path, value: str | None, expected: float
+) -> None:
+    get = FakeGet(error=_rate_limited(value))
+    refresher = names.SteamNameRefresher(db, state=state_for(get, lambda job: job()))
+
+    refresher.refresh([STEAM64], T0)
+
+    assert refresher.cooldown_until == T0 + expected
+    assert len(get.calls) == 1
