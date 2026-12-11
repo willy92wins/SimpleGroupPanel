@@ -71,6 +71,7 @@ def _page(title: str, body: str, *, refresh: str | None = None) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"{meta_refresh}"
         f"<title>{title} · Nexo</title>"
+        '<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">'
         '<link rel="stylesheet" href="/static/login.css"></head>\n'
         '<body><main class="login">'
         '<header class="brand"><h1>Panel de control <span>·</span> Nexo</h1></header>'

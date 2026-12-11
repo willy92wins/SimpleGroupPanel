@@ -129,3 +129,14 @@ def test_audit_records_login(tmp_path: Path):
         pass
     actions = [entry["action"] for entry in audit.recent(cfg.db_path, 10)]
     assert "login" in actions
+
+
+def test_favicon_is_public_and_linked_from_every_page(tmp_path: Path):
+    """La pestaña lleva el icono de Nexo también en la página de entrada (sin sesión)."""
+    app = create_app(make_config(tmp_path))
+    with TestClient(app, base_url="https://testserver") as client:
+        icon = client.get("/static/favicon.svg")
+        assert icon.status_code == 200
+        assert icon.headers["content-type"].startswith("image/svg+xml")
+        assert icon.text.startswith("<svg")
+        assert '/static/favicon.svg' in client.get("/login").text
