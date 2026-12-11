@@ -8,6 +8,42 @@ let servers = [], server = null, receivedAt = 0;
 const serverStatuses = {
   online: "En línea", agent_down: "Agente sin conexión", server_down: "Servidor caído", unknown: "Sin datos",
 };
+// Solo se mide el servidor consultado. Un hueco de dos ciclos corta la serie.
+const fpsHistory = new Map();
+function sampleFps() {
+  const heartbeat = state.health?.server;
+  const id = server?.id ?? null;
+  if (!has("players.view") || (server && server.status !== "online") ||
+      heartbeat?.status !== "online" || !Number.isFinite(heartbeat.fps_avg)) {
+    fpsHistory.delete(id);
+    return;
+  }
+  const now = performance.now();
+  const last = fpsHistory.get(id);
+  const samples = last && now - last.at < 2 * POLL_MS ? last.samples : [];
+  samples.push(heartbeat.fps_avg);
+  if (samples.length > 24) samples.shift();
+  fpsHistory.set(id, { at: now, samples });
+}
+function fpsTrend(id) {
+  const entry = fpsHistory.get(id);
+  if (!entry || performance.now() - entry.at >= 2 * POLL_MS) return "";
+  const values = entry.samples;
+  const low = Math.min(...values), high = Math.max(...values);
+  const points = values.map((value, i) => {
+    const x = values.length === 1 ? 61 : 3 + 58 * i / (values.length - 1);
+    const y = high === low ? 10 : 17 - 14 * (value - low) / (high - low);
+    return [x, y];
+  });
+  const label = values.length === 1 ? "Primera lectura" :
+    `${values.length} lecturas · ${reading(low)} – ${reading(high)} FPS`;
+  return `<span class="trend" title="${label}">
+    <svg viewBox="0 0 64 20" fill="none" aria-hidden="true">
+      <path d="M2 10H62" stroke="currentColor" stroke-dasharray="2 3" opacity=".35"/>
+      <polyline points="${points.join(" ")}" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+      <circle cx="61" cy="${points.at(-1)[1]}" r="2.5" fill="currentColor"/>
+    </svg>${reading(values.at(-1))} FPS<span class="sr-only"> · ${label}</span></span>`;
+}
 function serverPath(resource, id = server?.id) {
   return (id ? "/api/servers/" + encodeURIComponent(id) : "/api") + "/" + resource;
 }
@@ -38,7 +74,7 @@ function renderServerAge() {
   const elapsed = (performance.now() - receivedAt) / 1000;
   $$("#server-list .snapshot-age").forEach((node, i) => {
     const seconds = servers[i].age_seconds;
-    node.textContent = seconds == null ? "Sin foto" : "Foto hace " + age(seconds + elapsed);
+    node.textContent = seconds == null ? "Sin foto" : "Hace " + age(seconds + elapsed);
   });
 }
 function renderServers() {
@@ -49,12 +85,15 @@ function renderServers() {
   const status = (s) => `<span class="server-status ${esc(s.status)}">${esc(serverStatuses[s.status])}</span>`;
   const online = (n) => n == null ? "Sin recuento" : reading(n) + (n === 1 ? " jugador" : " jugadores");
   put($("#server-current"), status(server));
+  for (const s of servers) {
+    if (s.status !== "online") fpsHistory.delete(s.id);
+  }
   put($("#server-list"), servers.map((s) => `
     <button class="server-row-button" data-server="${esc(s.id)}" data-focus="server:${esc(s.id)}" aria-current="${s.id === server.id}">
       <span class="server-name">${esc(s.name || s.id)}${s.id === server.id ? icon("check") : ""}</span>
-      ${status(s)}
+      <span class="server-line">${status(s)}<span class="server-fps">${fpsTrend(s.id)}</span></span>
       <span class="server-meta"><span title="Jugadores en línea">${icon("users")}${online(s.counts?.online)}<span class="sr-only"> en línea</span></span>
-        <span class="snapshot-age" title="${esc(dateTime(s.last_snapshot_at))}"></span></span>
+        <span class="snapshot-age" title="Última foto · ${esc(dateTime(s.last_snapshot_at))}"></span></span>
     </button>`).join(""));
   renderServerAge();
   document.body.classList.toggle("no-snapshot", server.status === "unknown");
@@ -118,6 +157,7 @@ const views = [
   ["sessions", "Sesiones", "clock", "audit.view", "Administración"],
   ["audit", "Auditoría", "log", "audit.view", "Administración"],
 ];
+const viewKeys = { self: "p", players: "j", groups: "g", map: "m", incidents: "i", bans: "b", access: "a", sessions: "s", audit: "u" };
 const has = (perm) => state.me?.perms.includes(perm) === true;
 const isPassword = () => !state.me.steam64 && state.me.session.idle_minutes === 0;
 function allowedView(name) {
@@ -139,7 +179,8 @@ function configureAccount(me) {
   state.me = me;
   if (server) {
     document.body.classList.add("central");
-    $(".brand small").textContent = "Nexo · Central";
+    $(".brand small").textContent = "Central";
+    $("#local-title").hidden = true;
     $("#server-picker").hidden = $("#server-toggle").hidden = $("#server-panel").hidden = false;
     $("#storage-column").hidden = $("#incident-sources").hidden = true;
     $("#player-tab-inventory").hidden = true;
@@ -155,15 +196,20 @@ function configureAccount(me) {
     const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
     section = category;
     const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' : "";
-    return heading + `<button id="nav-${id}" class="tab" data-tab="${id}" role="tab" aria-selected="false" aria-controls="tab-${id}" tabindex="-1">${icon(glyph)}${label}${count}</button>`;
+    return heading + `<button id="nav-${id}" class="tab" data-tab="${id}" role="tab" aria-selected="false" aria-controls="tab-${id}" tabindex="-1">${icon(glyph)}${label}${count}<kbd aria-hidden="true">g ${viewKeys[id]}</kbd></button>`;
   }).join("");
   put($(".tabs"), nav);
   bindTabs($$(".tab"), (button) => switchTab(button.dataset.tab));
+  $("#quick-search").hidden = !allowedView("players");
+  put($("#shortcut-list"), views.filter(([id]) => allowedView(id)).map(([id, label]) =>
+    `<div><dt>${label}</dt><dd><kbd>g</kbd> <kbd>${viewKeys[id]}</kbd></dd></div>`).join("") +
+    (allowedView("players") ? "<div><dt>Buscar jugador</dt><dd><kbd>/</kbd></dd></div>" : "") +
+    "<div><dt>Mostrar atajos</dt><dd><kbd>?</kbd></dd></div>");
   $(".account").hidden = false;
   renderAccountIdentity(me);
   put($("#account-steam"), steamProfileLink(me.steam64, "account-steam"));
   $("#account-role").hidden = !me.owner;
-  $("#account-role").textContent = me.steam64 || isPassword() ? "Dueño" : "Emergencia";
+  $("#account-role").textContent = "Dueño";
   $("#my-sessions").hidden = false;
   $(".header-health").hidden = !!server && !has("players.view");
   $("#open-incidents").hidden = !has("incidents.view");
@@ -177,6 +223,9 @@ function configureAccount(me) {
   }
 }
 const icons = {
+  arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
+  terminal: '<path d="m4 6 6 6-6 6m8 0h8"/>',
+  keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
@@ -208,16 +257,16 @@ function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 function steamAvatar(value) {
-  let photo = "";
   if (typeof value === "string" && value) {
     try {
       const url = new URL(value);
       if (url.protocol === "https:" && /^(?:[a-z0-9-]+\.)+steamstatic\.com$/i.test(url.hostname) && !url.username && !url.password && !url.port) {
-        photo = `<img alt="" referrerpolicy="no-referrer" loading="lazy" src="${esc(url.href)}">`;
+        // El panel no descarga recursos de terceros. La foto sigue disponible a petición.
+        return `<a class="steam-avatar" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir avatar en Steam" title="Abrir avatar en Steam">${icon("user")}</a>`;
       }
     } catch { /* Una URL inválida conserva el icono local. */ }
   }
-  return `<span class="steam-avatar" aria-hidden="true">${icon("user")}${photo}</span>`;
+  return `<span class="steam-avatar" aria-hidden="true">${icon("user")}</span>`;
 }
 function accountCell(avatar, name, detail) {
   return `<div class="account-cell">${steamAvatar(avatar)}<div>${name}<span class="secondary mono">${detail}</span></div></div>`;
@@ -243,8 +292,23 @@ function put(node, html) {
   if (node.renderedHTML === html) return;
   const focused = node.contains(document.activeElement) ? document.activeElement : null;
   node.innerHTML = html;
+  if (node.matches("tbody, #sessions-list, #mine-list")) {
+    const table = node.closest("table") || node.querySelector("table");
+    if (table) prepareTable(table);
+  }
   node.renderedHTML = html;
   recoverFocus(focused);
+}
+// Al apilar las filas en móvil, se reutilizan las cabeceras visibles de cada modo.
+function prepareTable(table) {
+  table.classList.add("reflow");
+  if (table.closest("#tab-players")) return; // El directorio ya etiqueta su distribución específica.
+  const headers = $$("th:not([hidden])", table);
+  for (const row of table.tBodies[0].rows) {
+    for (const cell of row.cells) {
+      if (cell.colSpan === 1) cell.dataset.label = headers[cell.cellIndex]?.textContent || "";
+    }
+  }
 }
 function notice(node, message) {
   put(node, linkedIds(message, node.id));
@@ -337,7 +401,7 @@ function whenJoined(ms) { return ms == null ? "—" : age(ms / 1000) + " desde e
 function badge(label, tone = "") { return `<span class="badge ${tone}">${esc(label)}</span>`; }
 function connection(online) { return online == null ? badge("Sin confirmar", "warn") : online ? badge("En línea", "good") : badge("Desconectado"); }
 function onlineOf(player) { return state.data?.health.rcon.ok && player.steam64 ? player.online : null; }
-function empty(columns, message, error = false) { return `<tr><td class="empty${error ? " error-text" : ""}" colspan="${columns}">${esc(message)}</td></tr>`; }
+function empty(columns, message, error = false) { return `<tr><td class="empty${error ? " error-text" : ""}" colspan="${columns}">${icon(error ? "alert" : "inbox")}${esc(message)}</td></tr>`; }
 function facts(items) {
   return '<dl class="facts">' + items.map(([label, value, mono, render = esc]) =>
     `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${render(value ?? "—")}</dd></div>`).join("") + "</dl>";
@@ -369,13 +433,45 @@ function sourceHealthRows(health, online) {
     ["Vehículos", groupStatusNames[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
     ["Registro ADM", adm.status === "ok" ? "Último evento hace " + age(adm.age_seconds) : "Sin registro legible", adm.status === "ok" ? "good" : "warn", adm.error || adm.file],
     ["Identidades BE", online ? health.identities.text : "Cruce pendiente de RCon", !online || health.identities.ok === false ? "warn" : health.identities.ok ? "good" : "", ""],
-    ["Base de jugadores", db.ok ? db.rows + " registros" : "Ilegible", db.ok ? "good" : "bad", db.error],
+    ["Base de jugadores", db.ok ? db.rows + (db.rows === 1 ? " registro" : " registros") : "Ilegible", db.ok ? "good" : "bad", db.error],
     ...(server ? [] : [
       ["Reset de personaje", resetModes[health.reset_mode] || health.reset_mode, health.reset_mode === "pending" ? "warn" : "", ""],
       ["Canal de admin", channel.alive ? "Activo" : "Inactivo", channel.alive ? "good" : "warn", channel.alive ? "Latido hace " + age(channel.age_seconds) : channel.reason],
     ]),
     ["Hora del servidor", dateTime(health.server_time), "", ""],
   ];
+}
+function renderDiagnostics(heartbeat, rows) {
+  const hasData = has("players.view") && !!state.data && !!heartbeat;
+  $(".diagnostics").hidden = !hasData;
+  $("#local-monitor").hidden = !!server || !hasData;
+  const live = hasData && heartbeat.status === "online" && (!server || server.status === "online");
+  $("#metric-uptime").textContent = live ? reading(heartbeat.uptime_s, age) : "—";
+  if (!hasData) return;
+  const [label, tone] = heartbeatStatus(heartbeat.status);
+  if (!server) {
+    put($("#monitor-data"), `<strong>${esc(heartbeat.world || "Servidor local")}</strong>
+      <div class="server-line">${badge(label, tone)}${fpsTrend(null)}</div>
+      <div class="server-meta"><span>Tiempo activo</span>${esc($("#metric-uptime").textContent)}</div>`);
+  }
+  // La escala engloba las dos medidas de la misma foto. No presupone un tope de FPS.
+  const values = [heartbeat.fps_avg, heartbeat.fps_min].filter(Number.isFinite);
+  const scale = Math.max(10, Math.ceil(Math.max(...values) / 10) * 10);
+  const meter = (name, value) => `<div class="fps-reading"><span>${name}</span>
+    <strong>${reading(value)}</strong>${Number.isFinite(value) ?
+      `<meter min="0" max="${scale}" value="${value}" aria-label="${name}"></meter>` : ""}</div>`;
+  const chart = live && values.length ?
+    `<div class="fps-scale">${meter("FPS medios", heartbeat.fps_avg)}${meter("FPS mínimos", heartbeat.fps_min)}
+      <div class="ticks" aria-hidden="true">${[0, .25, .5, .75, 1].map(n => `<span>${reading(n * scale)}</span>`).join("")}</div></div>` :
+    `<p class="empty">${server?.status === "agent_down" ? "Agente sin conexión" : esc(label)} · Sin lectura de FPS</p>`;
+  put($("#performance"), chart + facts([
+    ["Mundo", heartbeat.world || "—", true],
+    ["Identidades en el latido", reading(heartbeat.identities), true],
+    ["Intervalo de latido", reading(heartbeat.interval_s, age), true],
+    ["Antigüedad del latido", reading(heartbeat.age_s, age), true],
+  ]));
+  put($("#source-summary"), rows.slice(0, -1).map(([name, value, severity]) =>
+    `<div><dt>${esc(name)}</dt><dd>${badge(value, severity)}</dd></div>`).join(""));
 }
 function renderHealth() {
   const health = state.health;
@@ -387,9 +483,16 @@ function renderHealth() {
   dot.className = "signal";
   const pill = $("#server-heartbeat");
   pill.hidden = !health || server?.status === "agent_down";
-  $("#open-health").hidden = server?.status === "unknown";
+  $("#open-health").hidden = server?.status === "unknown" || (!!server && !has("players.view"));
+  if (server) {
+    const trend = $("#server-list [aria-current=true] .server-fps");
+    if (trend) put(trend, health ? fpsTrend(server.id) : "");
+  }
+  $("#quick-search").disabled = server?.status === "unknown";
   if (!health) {
+    renderDiagnostics(null, []);
     $("#open-health").title = "Estado sin actualizar";
+    $("#open-health").setAttribute("aria-label", "Salud del servidor · Estado sin actualizar");
     put($("#health"), '<p class="notice error">Estado del servidor sin actualizar.</p>');
     $("#clock").textContent = "—";
     return;
@@ -410,10 +513,12 @@ function renderHealth() {
     ["Tiempo activo", uptime], ["Antigüedad del latido", reading(heartbeat?.age_s, age)]]);
   const serverRow = '<div class="health-row server-row"><dt>Servidor</dt><dd>' + badge(label, tone) + details + "</dd></div>";
   const rows = state.data ? sourceHealthRows(health, online) : [];
+  renderDiagnostics(heartbeat, rows);
   const tones = [tone, ...rows.map((row) => row[2])];
   const overall = ["bad", "warn", "good"].find((severity) => tones.includes(severity));
   if (overall) dot.classList.add(overall);
   $("#open-health").title = { bad: "Hay fuentes con errores", warn: "Hay avisos", good: "Fuentes operativas" }[overall] || "Estado sin confirmar";
+  $("#open-health").setAttribute("aria-label", "Salud del servidor · " + $("#open-health").title);
   $("#clock").textContent = dateTime(health.server_time);
   put($("#health"), "<dl>" + serverRow + rows.map(([name, value, tone, note]) =>
     `<div class="health-row"><dt>${esc(name)}</dt><dd>${badge(value, tone)}${note ? '<span class="secondary">' + esc(note) + "</span>" : ""}</dd></div>`).join("") + "</dl>");
@@ -438,15 +543,17 @@ function renderPlayers() {
   const rows = players?.map((p) => {
     const key = esc(playerKey(p)), event = p.last_event;
     return `<tr data-player="${key}">
-      <td class="identity">${playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p))}<span class="secondary mono">${steamProfileLink(p.steam64 || "Steam64 no disponible", "player-steam:" + playerKey(p))}</span></td>
-      <td>${connection(onlineOf(p))}</td><td>${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
-      <td>${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
-      <td>${esc(event ? eventNames[event.kind] || event.kind : "—")}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
-      <td class="mono">${esc(position(event?.position))}</td></tr>`;
+      <td class="identity">${playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p))}</td>
+      <td class="mono steam-id">${steamProfileLink(p.steam64 || "No disponible", "player-steam:" + playerKey(p))}</td>
+      <td>${connection(onlineOf(p))}</td>
+      <td data-label="Grupo">${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
+      <td data-label="Personaje">${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
+      <td data-label="Último evento ADM">${esc(event ? eventNames[event.kind] || event.kind : "—")}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
+      <td class="mono" data-label="Posición">${esc(position(event?.position))}</td></tr>`;
   }).join("");
   const direct = !rows && validSteam(needle) && canOpenCard(needle) ?
-    '<tr><td class="empty" colspan="6">' + playerLink(needle, "Abrir ficha", "search:" + needle) + " · " + steamProfileLink(needle, "search-steam:" + needle) + "</td></tr>" : "";
-  put($("#players-body"), rows || direct || empty(6, state.error ? "No se pudo cargar el directorio." : !data ? "Cargando jugadores…" : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !!state.error));
+    '<tr><td class="empty" colspan="7">' + playerLink(needle, "Abrir ficha", "search:" + needle) + " · " + steamProfileLink(needle, "search-steam:" + needle) + "</td></tr>" : "";
+  put($("#players-body"), rows || direct || empty(7, state.error ? "No se pudo cargar el directorio." : !data ? "Cargando jugadores…" : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !!state.error));
 }
 const configLabels = {
   m_MaxGroupSize: "Miembros por grupo", m_BuildRadiusMeters: "Radio de construcción (m)",
@@ -789,10 +896,11 @@ async function drawCardMap(card) {
   const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
   const scale = w / 4000, left = Math.floor(point.x / 500) * 500 - 1750, north = Math.ceil(point.z / 500) * 500 + 500;
   function draw(terrain) {
-    ctx.fillStyle = "#1a1a1a";
+    const colors = getComputedStyle(canvas);
+    ctx.fillStyle = colors.backgroundColor;
     ctx.fillRect(0, 0, w, h);
     if (terrain?.bitmap) ctx.drawImage(terrain.bitmap, -left * scale, (north - terrain.size) * scale, terrain.size * scale, terrain.size * scale);
-    ctx.strokeStyle = terrain?.bitmap ? "rgba(240,236,228,.48)" : "#505050";
+    ctx.strokeStyle = terrain?.bitmap ? "rgba(255,255,255,.48)" : colors.borderTopColor;
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = Math.ceil(left / 500) * 500; (x - left) * scale <= w; x += 500) {
@@ -802,11 +910,11 @@ async function drawCardMap(card) {
       ctx.moveTo(0, (north - z) * scale); ctx.lineTo(w, (north - z) * scale);
     }
     ctx.stroke();
-    ctx.fillStyle = "#111111"; ctx.fillRect(9, 8, 39, 29);
-    ctx.fillStyle = "#f0ece4"; ctx.font = "18px sans-serif"; ctx.fillText("↑ N", 14, 29);
+    ctx.fillStyle = colors.backgroundColor; ctx.fillRect(9, 8, 39, 29);
+    ctx.fillStyle = colors.color; ctx.font = "18px sans-serif"; ctx.fillText("↑ N", 14, 29);
     const px = (point.x - left) * scale, py = (north - point.z) * scale;
     ctx.beginPath(); ctx.arc(px, py, 12, 0, Math.PI * 2);
-    ctx.fillStyle = "#ed9183"; ctx.fill(); ctx.strokeStyle = "#111111"; ctx.lineWidth = 4; ctx.stroke();
+    ctx.fillStyle = colors.color; ctx.fill(); ctx.strokeStyle = colors.backgroundColor; ctx.lineWidth = 4; ctx.stroke();
   }
   draw(null);
   if (!has("map.view")) return;
@@ -2116,7 +2224,7 @@ function setupServerEvents() {
 }
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 function tierColor(tier) {
-  const palette = ["var(--accent-ink)", "#8ccdea", "#c5a5ed", "var(--text)", "#b8d487", "#f1abcb"];
+  const palette = ["var(--text)", "var(--blue)", "var(--amber)", "var(--green)", "var(--danger)"];
   return palette[Math.abs(Math.trunc(Number(tier) || 1) - 1) % palette.length];
 }
 function mapView() {
@@ -2228,10 +2336,11 @@ async function prepareImage(configured, retryMissing) {
 function drawGrid(ctx, view) {
   const { w, h, left, top, scale } = view;
   const size = camera.size, side = size * scale;
-  ctx.fillStyle = "#1a1a1a";
+  const colors = getComputedStyle($("#map-stage"));
+  ctx.fillStyle = colors.backgroundColor;
   ctx.fillRect(left, top, side, side);
   if (background.bitmap) ctx.drawImage(background.bitmap, left, top, side, side);
-  ctx.strokeStyle = "#888888";
+  ctx.strokeStyle = colors.borderTopColor;
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, side, side);
   ctx.save();
@@ -2244,11 +2353,11 @@ function drawGrid(ctx, view) {
   const sw = worldAt(view, 0, h), ne = worldAt(view, w, 0);
   const labelY = clamp(Math.min(top + side, h) - 6, 12, h - 4);
   const labelX = Math.max(left, 0) + 4;
-  ctx.font = '11px "Share Tech Mono", Consolas, monospace';
+  ctx.font = "11px " + colors.getPropertyValue("--mono");
   const label = (value, x, y) => {
-    ctx.strokeStyle = "#111111"; ctx.lineWidth = 3;
+    ctx.strokeStyle = colors.backgroundColor; ctx.lineWidth = 3;
     ctx.strokeText(value, x, y);
-    ctx.fillStyle = "#f0ece4"; ctx.fillText(value, x, y);
+    ctx.fillStyle = colors.color; ctx.fillText(value, x, y);
   };
   function ticks(low, high, draw) {
     const first = Math.max(0, Math.ceil(low / step)), last = Math.floor(Math.min(size, high) / step);
@@ -2256,8 +2365,10 @@ function drawGrid(ctx, view) {
   }
   function line(x1, y1, x2, y2, major) {
     ctx.beginPath();
-    ctx.strokeStyle = background.bitmap ? (major ? "rgba(240,236,228,.34)" : "rgba(240,236,228,.16)") : (major ? "#505050" : "#3a3a3a");
+    ctx.strokeStyle = background.bitmap ? "white" : colors.color;
+    ctx.globalAlpha = background.bitmap ? (major ? .34 : .16) : (major ? .24 : .13);
     ctx.lineWidth = 1; ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    ctx.globalAlpha = 1;
   }
   ticks(sw.x, ne.x, (m, major) => {
     const x = project(view, m, 0).x;
@@ -2822,6 +2933,7 @@ async function refresh(retryImage = false) {
       }
       notice($("#state-error"), state.error);
       if (!state.me) { $("#startup-status").hidden = true; return; }
+      sampleFps();
       renderHealth();
       if (has("players.view")) { renderPlayers(); renderGroups(); }
       renderIncidentCounts(); renderDetail();
@@ -2852,7 +2964,11 @@ function switchTab(name, load = true) {
     button.setAttribute("aria-selected", String(active));
     button.tabIndex = active ? 0 : -1;
     $("#" + button.getAttribute("aria-controls")).hidden = !active;
+    if (active && $(".tabs").getAttribute("aria-orientation") === "horizontal") {
+      button.scrollIntoView({ inline: "nearest", block: "nearest" });
+    }
   }
+  if (load) window.scrollTo(0, 0);
   activeTip = null;
   if (name === "map") scheduleMap();
   if (load && name === "self") loadCard(state.selected);
@@ -2878,10 +2994,78 @@ function bindTabs(tabs, activate) {
     });
   });
 }
+function setupConsole() {
+  $$(".view > .card > .table-wrap table").forEach(prepareTable);
+  const themes = $$(".theme-switch input"), enabled = $("#shortcuts-enabled");
+  function showPreferences() {
+    document.body.classList.toggle("no-keys", !enabled.checked);
+  }
+  try {
+    const preference = localStorage.getItem("sgp-theme");
+    const saved = themes.find((radio) => radio.value === preference);
+    if (saved) saved.checked = true;
+    enabled.checked = localStorage.getItem("sgp-shortcuts") !== "off";
+  } catch { /* Las preferencias son opcionales. */ }
+  showPreferences();
+  $(".theme-switch").addEventListener("change", (event) => {
+    try { localStorage.setItem("sgp-theme", event.target.value); } catch { /* Solo esta página. */ }
+    scheduleMap();
+  });
+  matchMedia("(prefers-color-scheme: light)").addEventListener("change", scheduleMap);
+  enabled.addEventListener("change", () => {
+    showPreferences();
+    try { localStorage.setItem("sgp-shortcuts", enabled.checked ? "on" : "off"); } catch { /* Solo esta página. */ }
+  });
+  $("#poll-label").textContent = "Cada " + age(POLL_MS / 1000);
+  $("#inspect-health").addEventListener("click", (event) => showDialog($("#health-dialog"), event.currentTarget));
+  $("#shortcuts").addEventListener("click", (event) => showDialog($("#shortcut-dialog"), event.currentTarget));
+  const findPlayer = () => {
+    if (!allowedView("players") || server?.status === "unknown") return;
+    if (state.tab !== "players") switchTab("players");
+    $("#search").focus();
+    $("#search").select();
+  };
+  $("#quick-search").addEventListener("click", findPlayer);
+  let prefix = 0;
+  document.addEventListener("pointerdown", () => { prefix = 0; });
+  document.addEventListener("keydown", (event) => {
+    const go = performance.now() < prefix;
+    prefix = 0;
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+        !enabled.checked || !state.me || $("dialog[open]") || event.target.isContentEditable ||
+        event.target.closest("input, textarea, select, [role=textbox], [role=combobox]")) return;
+    const key = event.key.toLowerCase();
+    if (go) {
+      const tab = $$(".tab").find((button) => viewKeys[button.dataset.tab] === key);
+      if (tab && allowedView(tab.dataset.tab)) {
+        event.preventDefault();
+        tab.focus();
+        switchTab(tab.dataset.tab);
+      }
+    } else if (key === "g") {
+      prefix = performance.now() + 1500;
+    } else if (key === "/" && allowedView("players") && server?.status !== "unknown") {
+      event.preventDefault();
+      findPlayer();
+    } else if (key === "?") {
+      event.preventDefault();
+      showDialog($("#shortcut-dialog"), document.activeElement);
+    }
+  });
+}
 function setup() {
   $("#server-select").addEventListener("change", (event) => selectServer(event.target.value));
   const toggle = $("#server-toggle");
-  toggle.addEventListener("click", () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true")));
+  toggle.addEventListener("click", () => {
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) $("#server-list [aria-current=true]")?.focus({ preventScroll: true });
+  });
+  $("#server-panel").addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !toggle.getClientRects().length) return;
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.focus();
+  });
   $("#server-list").addEventListener("click", (event) => {
     const button = event.target.closest("[data-server]");
     if (!button) return;
@@ -2891,9 +3075,7 @@ function setup() {
       toggle.focus();
     }
   });
-  document.addEventListener("error", (event) => {
-    if (event.target instanceof HTMLImageElement && event.target.matches(".steam-avatar img")) event.target.remove();
-  }, true);
+  setupConsole();
   $$("[data-icon]").forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
   pageState.sessions.filters = { active: "1" };
   for (const key of ["sessions", "audit"]) {
@@ -3011,7 +3193,10 @@ function setup() {
     if (item) selectInventoryItem(Number(item.dataset.inventoryItem), item);
   });
   const narrow = matchMedia("(max-width: 850px)");
-  const orientTabs = () => $(".tabs").setAttribute("aria-orientation", narrow.matches ? "horizontal" : "vertical");
+  const orientTabs = () => {
+    $(".tabs").setAttribute("aria-orientation", narrow.matches ? "horizontal" : "vertical");
+    toggle.setAttribute("aria-expanded", "false");
+  };
   orientTabs();
   narrow.addEventListener("change", orientTabs);
   $("#search").addEventListener("input", (event) => { state.filter = event.target.value; renderPlayers(); });
