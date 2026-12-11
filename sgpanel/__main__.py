@@ -1,17 +1,20 @@
 """Arranque del panel y utilidades de línea de comandos.
 
-- `sgpanel` / `sgpanel-server` — sirve el panel.
+- `sgpanel` / `sgpanel-server` — sirve el panel (o el agente con `[role] mode = "agent"`).
 - `sgpanel set-password` — genera un hash argon2 interactivamente.
 - `sgpanel hash-stdin` — lee una línea de stdin e imprime el hash argon2 (instalador).
 - `sgpanel check-config --config X` — carga y valida `panel.toml` sin arrancar.
 - `sgpanel emergency-link --config X` — enlace de un solo uso para entrar sin Steam (V3 §12).
 - `sgpanel map-from-game --out mapa.png` — PNG del mapa desde el DayZ local.
+- `sgpanel agent-token` — token nuevo del agente (32 bytes) y su sha256.
 """
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
+import secrets
 import sys
 import time
 
@@ -54,6 +57,8 @@ def _serve(argv: list[str]) -> int:
         return 2
 
     cfg.ensure_dirs()
+    if cfg.role == "agent":
+        return _serve_agent(cfg, host, port)
     try:
         ssl_args = _ssl_args(cfg)
     except Exception as exc:  # certificado imposible: no se sirve en claro
@@ -95,6 +100,36 @@ def _serve(argv: list[str]) -> int:
         # pendientes es ahora por IP dentro de `NetGate` y los plazos de Caddy y del
         # propio middleware acotan cada petición.
         **ssl_args,
+    )
+    return 0
+
+
+def _serve_agent(cfg, host: str, port: int) -> int:
+    """Modo agente (SPEC-F1): sin interfaz ni TLS propio, solo `/healthz` en loopback."""
+    from .agent.app import create_agent_app
+    from .agent.config import load_agent_config
+
+    try:
+        agent_cfg = load_agent_config(cfg)
+    except ConfigError as exc:
+        _report_config_error(exc)
+        return 2
+
+    print(f"SimpleGroup Panel v{__version__} — agente")
+    print(f"  Config: {cfg.path}")
+    print(f"  Agente: {agent_cfg.id} (servidor {agent_cfg.server_id})")
+    print(f"  Central: {agent_cfg.central_url}")
+    print(f"  healthz: http://{host}:{port}/healthz", flush=True)
+
+    import uvicorn
+
+    uvicorn.run(
+        create_agent_app(cfg, agent_cfg),
+        host=host,
+        port=port,
+        log_level="info",
+        access_log=False,
+        proxy_headers=False,
     )
     return 0
 
@@ -151,6 +186,12 @@ def _check_config(argv: list[str]) -> int:
     try:
         cfg = load_config(args.config)
         cfg.validate()
+        if cfg.role == "agent":
+            # El modo agente además exige [agent] y su token: `check-config`
+            # debe avisar de lo mismo que impediría arrancar.
+            from .agent.config import load_agent_config
+
+            load_agent_config(cfg)
     except ConfigError as exc:
         _report_config_error(exc)
         return 2
@@ -204,10 +245,27 @@ def _emergency_link(argv: list[str]) -> int:
     return 0
 
 
+def _agent_token(argv: list[str]) -> int:
+    """Imprime un token nuevo (32 bytes) y su sha256, sin más datos.
+
+    El token va a `SGPANEL_AGENT_TOKEN` (o a `token_file`, con permisos
+    restringidos); el hash (64 hex) va a `[[agents]] token_sha256` del central.
+    """
+    parser = argparse.ArgumentParser(prog="sgpanel agent-token")
+    parser.parse_args(argv)
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    print(f"token: {token}")
+    print(f"sha256: {digest}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "set-password":
         return _set_password(args[1:])
+    if args and args[0] == "agent-token":
+        return _agent_token(args[1:])
     if args and args[0] == "hash-stdin":
         return _hash_stdin(args[1:])
     if args and args[0] == "check-config":
