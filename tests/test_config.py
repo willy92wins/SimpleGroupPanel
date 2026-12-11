@@ -91,3 +91,85 @@ def test_unknown_adm_timezone_fails_to_start_with_a_clear_message(tmp_path: Path
 def test_local_in_any_case_is_the_local_zone(tmp_path: Path):
     cfg = load_config(_write(tmp_path, 'adm_timezone = "Local"'))
     cfg.validate()  # no es un nombre IANA, pero la comparación no distingue mayúsculas
+
+
+# -- [storage.categories] (BRIEF H7) -----------------------------------------
+
+
+def _write_storage(tmp_path: Path, extra: str) -> Path:
+    profile = tmp_path / "profile"
+    profile.mkdir(exist_ok=True)
+    path = tmp_path / "panel.toml"
+    path.write_text(
+        "\n".join(
+            [
+                "[server]",
+                'bind = "127.0.0.1"',
+                "port = 8443",
+                "",
+                "[auth]",
+                f'password_hash = "{PASSWORD_HASH}"',
+                "",
+                "[dayz]",
+                f'profile_dir = "{profile.as_posix()}"',
+                "",
+                extra,
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_storage_categories_default_without_the_section(tmp_path: Path):
+    from sgpanel.config import DEFAULT_STORAGE_CATEGORIES
+
+    cfg = load_config(_write_storage(tmp_path, ""))
+    assert cfg.storage.categories == DEFAULT_STORAGE_CATEGORIES
+    cfg.validate()
+
+
+def test_storage_categories_are_read_in_declaration_order(tmp_path: Path):
+    cfg = load_config(
+        _write_storage(
+            tmp_path,
+            '[storage.categories]\n"Cofres" = ["*Chest*"]\n"Bidones" = ["Barrel_*"]',
+        )
+    )
+    assert list(cfg.storage.categories) == ["Cofres", "Bidones"]
+    assert cfg.storage.categories["Cofres"] == ("*Chest*",)
+    cfg.validate()
+
+
+def test_storage_categories_must_be_a_table(tmp_path: Path):
+    with pytest.raises(ConfigError) as error:
+        load_config(_write_storage(tmp_path, "[storage]\ncategories = 5"))
+    assert "storage.categories" in str(error.value)
+
+
+def test_storage_category_without_patterns_is_rejected(tmp_path: Path):
+    with pytest.raises(ConfigError) as error:
+        load_config(_write_storage(tmp_path, '[storage.categories]\n"Cajas" = []'))
+    assert "storage.categories.Cajas" in str(error.value)
+
+
+def test_storage_category_pattern_must_be_text(tmp_path: Path):
+    with pytest.raises(ConfigError) as error:
+        load_config(_write_storage(tmp_path, '[storage.categories]\n"Cajas" = [3]'))
+    assert "storage.categories.Cajas" in str(error.value)
+
+
+def test_otros_is_reserved(tmp_path: Path):
+    with pytest.raises(ConfigError) as error:
+        load_config(_write_storage(tmp_path, '[storage.categories]\n"Otros" = ["*"]'))
+    assert "Otros" in str(error.value)
+
+
+def test_validate_catches_a_programmatic_bad_category(tmp_path: Path):
+    from sgpanel.config import StorageConfig
+
+    cfg = load_config(_write_storage(tmp_path, ""))
+    cfg.storage = StorageConfig(categories={"Cajas": ()})
+    with pytest.raises(ConfigError) as error:
+        cfg.validate()
+    assert "storage.categories.Cajas" in str(error.value)
