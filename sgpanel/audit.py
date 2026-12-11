@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sqlite3
 import time
@@ -9,15 +10,22 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+from sgpanel.auditmodel import AuditEntry
+
+# `steam64`, `session_id` e `ip` son las columnas de la V3 (docs/SPEC-V3.md §6).
+# En las BD nuevas las crea el esquema; en las de la V2 las añade `_migrate`.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit (
-    id     INTEGER PRIMARY KEY AUTOINCREMENT,
-    at     REAL NOT NULL,
-    action TEXT NOT NULL,
-    actor  TEXT NOT NULL DEFAULT '',
-    target TEXT NOT NULL DEFAULT '',
-    result TEXT NOT NULL DEFAULT 'ok',
-    detail TEXT NOT NULL DEFAULT ''
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    at         REAL NOT NULL,
+    action     TEXT NOT NULL,
+    actor      TEXT NOT NULL DEFAULT '',
+    target     TEXT NOT NULL DEFAULT '',
+    result     TEXT NOT NULL DEFAULT 'ok',
+    detail     TEXT NOT NULL DEFAULT '',
+    steam64    TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT '',
+    ip         TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -155,6 +163,15 @@ INVENTORY_OP_MIGRATIONS: dict[str, str] = {
     "photo_after": "BLOB",
 }
 
+# Columnas que la V3 añade a `audit` (docs/SPEC-V3.md §6). Aditivas: las filas de
+# la V2 se quedan como están y reciben la cadena vacía; `actor` se mantiene.
+AUDIT_MIGRATIONS: dict[str, str] = {
+    "steam64": "TEXT NOT NULL DEFAULT ''",
+    "session_id": "TEXT NOT NULL DEFAULT ''",
+    "ip": "TEXT NOT NULL DEFAULT ''",
+}
+
+
 # Columnas que la V2t añade a `incidents` (horas del evento). NULL en las filas
 # anteriores a la migración: la incidencia no sabe de qué evento venía.
 INCIDENT_MIGRATIONS: dict[str, str] = {
@@ -169,28 +186,94 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+#: BDs (ruta resuelta) ya inicializadas en este proceso. La migración se hace
+#: una sola vez, al inicializar (Sol R2: retirarla de las consultas ordinarias).
+_INITIALIZED: set[str] = set()
+
+
 def init_db(db_path: str | Path) -> None:
+    """Crea el esquema y migra la BD. Idempotente y una sola vez por proceso.
+
+    Es el **único** punto que migra (lo llaman el arranque del panel, el servicio
+    de autenticación y los escritores que pueden llegar sin panel). Las lecturas
+    ordinarias (`query`, `recent`, `get_order`, `get_inventory_op`, ...) no pasan
+    por aquí: si lo hicieran, pedirían `BEGIN IMMEDIATE` en cada consulta y una
+    lectura esperaría el `timeout` de SQLite a un escritor en curso (Sol R2, P2).
+
+    La BD se abre en WAL: un lector no bloquea al escritor ni espera su commit.
+    """
+    key = str(Path(db_path).resolve())
+    if key in _INITIALIZED:
+        return
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     try:
+        conn.execute("PRAGMA journal_mode=WAL")  # persistente en el fichero
         conn.executescript(SCHEMA)
         _migrate(conn)
         conn.commit()
     finally:
         conn.close()
+    _INITIALIZED.add(key)
+
+
+def _read_conn(db_path: str | Path) -> sqlite3.Connection:
+    """Conexión para una lectura ordinaria.
+
+    La migración va **una sola vez**, al inicializar la BD (`Panel`, el servicio
+    de autenticación, o el primer toque si el módulo se usa como biblioteca sin
+    panel): después la lectura no mira el esquema ni pide `BEGIN IMMEDIATE`, así
+    que no espera el `timeout` de SQLite detrás de un escritor en curso
+    (Sol R2, P2).
+    """
+    if str(Path(db_path).resolve()) not in _INITIALIZED:
+        init_db(db_path)  # primera vez en este proceso; luego es solo memoria
+    return connect(db_path)
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """Añade las columnas nuevas a las BD creadas por versiones anteriores."""
-    _add_columns(conn, "inventory_ops", INVENTORY_OP_MIGRATIONS)
-    _add_columns(conn, "incidents", INCIDENT_MIGRATIONS)
+    """Añade a una BD antigua las columnas nuevas (V2b, V2t y V3). Idempotente.
+
+    La inspección de columnas, los `ALTER` y los índices van en **un mismo
+    `BEGIN IMMEDIATE`** (BRIEF 15): dos procesos que abren la misma BD V2 se
+    serializan y ninguno ve el esquema a medias. `_add_columns` tolera además
+    «duplicate column» por si otro escritor se adelantó entre la inspección y
+    el `ALTER`.
+    """
+    if conn.in_transaction:  # `executescript` ya confirmó; por si acaso
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _add_columns(conn, "inventory_ops", INVENTORY_OP_MIGRATIONS)
+        _add_columns(conn, "incidents", INCIDENT_MIGRATIONS)
+        _add_columns(conn, "audit", AUDIT_MIGRATIONS)
+        # Índices de la consulta de la V3 (`query`) y de la purga por retención.
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_steam64_at ON audit(steam64, at)")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Nombres de columna de `table` (vacío si la tabla no existe)."""
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
 def _add_columns(conn: sqlite3.Connection, table: str, migrations: dict[str, str]) -> None:
-    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    existing = _columns(conn, table)
     for name, ddl in migrations.items():
-        if name not in existing:
+        if name in existing:
+            continue
+        try:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+        except sqlite3.OperationalError as exc:
+            # Otro inicializador pudo añadirla entre la inspección y el ALTER
+            # (BRIEF 15): la columna ya está, la migración sigue.
+            if "duplicate column" not in str(exc).lower():
+                raise
+        existing.add(name)
 
 
 def log(
@@ -216,7 +299,7 @@ def log(
 
 def recent(db_path: str | Path, limit: int = 200) -> list[dict[str, Any]]:
     limit = max(1, min(int(limit), 1000))
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         rows = conn.execute(
             "SELECT id, at, action, actor, target, result, detail FROM audit ORDER BY id DESC LIMIT ?",
@@ -238,6 +321,179 @@ def _iso(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts).isoformat(timespec="seconds")
 
 
+# -- auditoría de la V3 (docs/SPEC-V3.md §6) --------------------------------
+#
+# Las filas nuevas llevan, además del texto libre de `actor` de la V2, el
+# steam64, la sesión y la IP en columnas propias para poder filtrar. Los
+# escritores de la V3 no hacen commit: escriben con la conexión del llamador
+# (contrato de `sgpanel/auditmodel.py`).
+
+AUDIT_QUERY_COLUMNS = "id, at, action, actor, steam64, session_id, ip, target, result, detail"
+AUDIT_QUERY_LIMIT_MAX = 500
+
+
+def writer(conn: sqlite3.Connection, entry: AuditEntry) -> None:
+    """`AuditWriter` real: INSERT en `audit` con la conexión dada, **sin commit**.
+
+    La columna `actor` guarda el texto legible (`actor.label`; si no hay, el
+    steam64) y las columnas `steam64`/`session_id`/`ip` salen de `entry.actor`.
+    La base tiene que estar migrada (`init_db`) antes de abrir la transacción.
+    """
+    actor = entry.actor
+    conn.execute(
+        "INSERT INTO audit (at, action, actor, steam64, session_id, ip, target, result, detail) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            time.time() if entry.at is None else float(entry.at),
+            entry.action,
+            actor.label or actor.steam64,
+            actor.steam64,
+            actor.session_id,
+            actor.ip,
+            entry.target,
+            entry.result,
+            entry.detail,
+        ),
+    )
+
+
+def log_v3(
+    db_path: str | Path,
+    action: str,
+    *,
+    steam64: str = "",
+    session_id: str = "",
+    ip: str = "",
+    actor: str = "",
+    target: str = "",
+    result: str = "ok",
+    detail: str = "",
+    at: float | None = None,
+) -> int:
+    """Como `log`, pero con las columnas de la V3. Devuelve el `id` de la fila.
+
+    `actor` es el texto libre de la V2; `steam64`/`session_id`/`ip` son las
+    columnas nuevas. No sustituye a `log`: ese sigue igual para no romper a los
+    llamadores de la V2.
+    """
+    stamp = time.time() if at is None else float(at)
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute(
+            "INSERT INTO audit (at, action, actor, steam64, session_id, ip, target, result, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (stamp, action, actor, steam64, session_id, ip, target, result, detail),
+        )
+        conn.commit()
+        return int(cursor.lastrowid or 0)
+    finally:
+        conn.close()
+
+
+def _iso_utc(ts: float) -> str:
+    """ISO 8601 en UTC con sufijo `Z`, como los `at` de la V3."""
+    return dt.datetime.fromtimestamp(float(ts), dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _epoch(value: Any, name: str) -> float | None:
+    """Convierte un instante a epoch: epoch numérico o ISO 8601 (sin zona = UTC)."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{name}: instante inválido: {value!r}")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        iso = text[:-1] + "+00:00" if text[-1:] in ("Z", "z") else text
+        try:
+            parsed = dt.datetime.fromisoformat(iso)
+        except ValueError as exc:
+            raise ValueError(f"{name}: fecha ISO 8601 inválida: {value!r}") from exc
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    raise ValueError(f"{name}: instante inválido: {value!r}")
+
+
+def query(
+    db_path: str | Path,
+    *,
+    steam64: str | None = None,
+    action: str | None = None,
+    since: str | float | None = None,
+    until: str | float | None = None,
+    before_id: int | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Filas de `audit` con filtros, de la más nueva a la más antigua (id DESC).
+
+    `since` es inclusivo y `until` exclusivo (`at >= since`, `at < until`), igual
+    que `events_of_type` (audit.py:813-818). Los dos aceptan epoch o ISO 8601 UTC
+    (`2026-12-10T12:00:00Z`); las fechas sin zona se interpretan como UTC.
+    `before_id` pagina hacia atrás (id < before_id) y `limit` se acota a 500.
+    Cada fila lleva `at` (epoch) y `at_iso` (ISO 8601 UTC con `Z`).
+    """
+    limit = max(1, min(int(limit), AUDIT_QUERY_LIMIT_MAX))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if steam64:
+        clauses.append("steam64 = ?")
+        params.append(str(steam64))
+    if action:
+        clauses.append("action = ?")
+        params.append(str(action))
+    since_ts = _epoch(since, "since")
+    if since_ts is not None:
+        clauses.append("at >= ?")
+        params.append(since_ts)
+    until_ts = _epoch(until, "until")
+    if until_ts is not None:
+        clauses.append("at < ?")
+        params.append(until_ts)
+    if before_id is not None:
+        clauses.append("id < ?")
+        params.append(int(before_id))
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(limit)
+    conn = _read_conn(db_path)
+    try:
+        rows = conn.execute(
+            f"SELECT {AUDIT_QUERY_COLUMNS} FROM audit {where}ORDER BY id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["at_iso"] = _iso_utc(item["at"])
+        out.append(item)
+    return out
+
+
+def purge_older_than(db_path: str | Path, days: float, now: float) -> int:
+    """Borra la auditoría con `at` anterior a `now - days` y devuelve cuántas filas.
+
+    `days <= 0` desactiva la purga (devuelve 0): una retención mal configurada no
+    debe vaciar la tabla. Pensada para la tarea diaria de `[audit] retention_days`.
+    """
+    if float(days) <= 0:
+        return 0
+    cutoff = float(now) - float(days) * 86400.0
+    init_db(db_path)
+    conn = connect(db_path)
+    try:
+        cursor = conn.execute("DELETE FROM audit WHERE at < ?", (cutoff,))
+        conn.commit()
+        return int(cursor.rowcount)
+    finally:
+        conn.close()
+
+
 def set_state(db_path: str | Path, key: str, value: str) -> None:
     conn = connect(db_path)
     try:
@@ -251,7 +507,7 @@ def set_state(db_path: str | Path, key: str, value: str) -> None:
 
 
 def get_state(db_path: str | Path, key: str, default: str = "") -> str:
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
@@ -394,8 +650,7 @@ def save_inventory_photo(
 
 def latest_inventory_photo(db_path: str | Path, steam64: str) -> dict[str, Any] | None:
     """Última foto guardada del jugador: {at, source, blob, data} o None."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute(
             "SELECT steam64, at, source, data FROM inventory_photos WHERE steam64 = ?",
@@ -416,8 +671,7 @@ def latest_inventory_photo(db_path: str | Path, steam64: str) -> dict[str, Any] 
 
 
 def get_inventory_op(db_path: str | Path, order_id: str) -> dict[str, Any] | None:
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute(
             "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail, "
@@ -432,8 +686,7 @@ def get_inventory_op(db_path: str | Path, order_id: str) -> dict[str, Any] | Non
 
 def recent_inventory_ops(db_path: str | Path, limit: int = 200) -> list[dict[str, Any]]:
     limit = max(1, min(int(limit), 1000))
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         rows = conn.execute(
             "SELECT id, order_id, at, finished, actor, steam64, action, result, object_count, detail, "
@@ -449,8 +702,7 @@ def recent_inventory_ops(db_path: str | Path, limit: int = 200) -> list[dict[str
 
 def queued_order_ids(db_path: str | Path) -> list[str]:
     """Ids de órdenes en cola del mod (`queued`, §1.5), de la más antigua a la más nueva."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         rows = conn.execute(
             "SELECT id FROM admin_orders WHERE status = 'queued' ORDER BY created, id"
@@ -462,8 +714,7 @@ def queued_order_ids(db_path: str | Path) -> list[str]:
 
 def player_queued_orders(db_path: str | Path, steam64: str) -> list[dict[str, Any]]:
     """Órdenes en cola de un jugador, con el objeto afectado si lo hay."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         rows = conn.execute(
             "SELECT o.id, o.action, o.actor, o.created, o.updated, o.result, o.detail, "
@@ -520,8 +771,7 @@ def create_order(
 
 
 def get_order(db_path: str | Path, order_id: str) -> dict[str, Any] | None:
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute(
             "SELECT id, action, group_id, player_uid, actor, created, status, result, detail, updated "
@@ -558,6 +808,161 @@ def update_order(
         return cursor.rowcount == 1
     finally:
         conn.close()
+
+
+#: Marcador de «no tocar» para `commit_order_result(photo_after=...)`.
+UNSET = object()
+
+
+def commit_order_result(
+    db_path: str | Path,
+    order_id: str,
+    *,
+    status: str,
+    result: str = "",
+    detail: str = "",
+    updated: float | None = None,
+    expected: tuple[str, ...] = ("pending", "unknown"),
+    entry: AuditEntry | None = None,
+    photo: dict[str, Any] | None = None,
+    photo_after: Any = UNSET,
+    op: dict[str, Any] | None = None,
+) -> bool:
+    """Finalizador único de una orden: una transacción y **después** el fichero.
+
+    Confirma en un solo `BEGIN IMMEDIATE` el estado de `admin_orders`, la foto
+    nueva de `inventory_photos`, la foto «de después» de una edición y el cierre
+    de `inventory_ops`, y la entrada de auditoría (`entry`, escrita con
+    `writer`). El llamador consume `outbox/<id>.json` **solo** si esto devuelve
+    True: si la transacción falla, el resultado sigue en el fichero y se
+    reintenta (SPEC-V3 §6, BRIEF 9).
+
+    - `photo`: `{"steam64", "source", "data"}` o None (no hay foto nueva).
+    - `photo_after`: dato de la foto «después»; `UNSET` = no tocar esa columna.
+    - `op`: `{"result", "object_count", "detail"}` o None. Un resultado
+      provisional (`unknown`, `cancelled` por plazo, `pending`) se sustituye por
+      el real; si la fila de `inventory_ops` no existe, se recupera aquí.
+
+    El `outbox` solo debe consumirse si **todas** las piezas escribieron al menos
+    una fila: si alguna no casa con nada (por ejemplo, una fila de
+    `inventory_ops` ya cerrada en firme), se deshace la transacción y se devuelve
+    False, de modo que el resultado sigue en el fichero (Sol R2).
+
+    Devuelve False —sin escribir nada— si otro hilo/proceso ya cerró la orden.
+    """
+    stamp = time.time() if updated is None else float(updated)
+    init_db(db_path)
+    markers = ", ".join("?" for _ in expected) or "''"
+    conn = connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = conn.execute(
+                f"UPDATE admin_orders SET status = ?, result = ?, detail = ?, updated = ? "
+                f"WHERE id = ? AND status IN ({markers})",
+                (status, result, detail, stamp, order_id, *expected),
+            )
+            if cursor.rowcount != 1:  # otro hilo/proceso cerró antes: no duplicar
+                conn.rollback()
+                return False
+            # Filas escritas por cada pieza del finalizador. El `outbox` solo se
+            # consume si todas escribieron al menos una: una confirmación a
+            # medias no deja el resultado fuera de la BD (Sol R2).
+            written: dict[str, int] = {"estado": cursor.rowcount}
+            if op is not None:
+                # Primero `inventory_ops`: si el panel cayó entre el alta de la
+                # orden y la de su fila de inventario, se recupera aquí y
+                # `photo_after` ya tiene dónde ir.
+                written["inventory_ops"] = _finish_op(conn, order_id, stamp, op)
+            if photo is not None:
+                photo_cursor = conn.execute(
+                    "INSERT INTO inventory_photos (steam64, at, source, data) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(steam64) DO UPDATE SET at = excluded.at, source = excluded.source, "
+                    "data = excluded.data",
+                    (
+                        str(photo.get("steam64") or ""),
+                        stamp,
+                        str(photo.get("source") or ""),
+                        pack_photo(photo.get("data")),
+                    ),
+                )
+                written["foto"] = photo_cursor.rowcount
+            if photo_after is not UNSET:
+                after_cursor = conn.execute(
+                    "UPDATE inventory_ops SET photo_after = ? WHERE order_id = ?",
+                    (None if photo_after is None else pack_photo(photo_after), order_id),
+                )
+                written["foto_despues"] = after_cursor.rowcount
+            if entry is not None:
+                before = conn.total_changes
+                writer(conn, entry)
+                written["auditoria"] = conn.total_changes - before
+            missing = sorted(name for name, rows in written.items() if rows < 1)
+            if missing:  # pieza sin confirmar: ni se consume ni se da por hecha
+                conn.rollback()
+                return False
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()
+    return True
+
+
+#: Resultados de `inventory_ops` que aún no son la palabra final de la orden:
+#: el cierre por plazo (`unknown`, `cancelled`), la espera al jugador (`pending`,
+#: `queued` con `finished` NULL) se sustituyen por el resultado real que llega
+#: después (Sol R2).
+PROVISIONAL_OP_RESULTS = ("pending", "unknown", "cancelled")
+
+
+def _finish_op(
+    conn: sqlite3.Connection, order_id: str, stamp: float, op: dict[str, Any]
+) -> int:
+    """Cierra la fila de `inventory_ops` de la orden. Devuelve las filas escritas.
+
+    Sustituye el resultado provisional que dejó un cierre anterior (`unknown`,
+    `cancelled` por plazo, `pending`) —hasta ahora solo se reabría la fila
+    `cancelled`, y una orden `unknown` que luego era `ok` se quedaba en
+    `unknown`—. Si la fila no existe (el panel cayó entre el alta de
+    `admin_orders` y la de `inventory_ops`), se crea aquí, dentro de la misma
+    transacción, con los datos que sí quedaron guardados en la orden; así los
+    `UPDATE` de la foto «de después» tienen fila y el `outbox` no se consume sin
+    dejar el registro de inventario (Sol R2).
+
+    Devuelve 0 solo si la fila existe ya cerrada en firme por otro finalizador:
+    entonces no se pisa y el llamador no da la transacción por completa.
+    """
+    cursor = conn.execute(
+        "UPDATE inventory_ops SET result = ?, object_count = ?, detail = ?, finished = ? "
+        "WHERE order_id = ? AND (finished IS NULL OR result IN (?, ?, ?))",
+        (
+            str(op.get("result") or ""),
+            op.get("object_count"),
+            str(op.get("detail") or ""),
+            stamp,
+            order_id,
+            *PROVISIONAL_OP_RESULTS,
+        ),
+    )
+    if cursor.rowcount == 1:
+        return 1
+    if conn.execute("SELECT 1 FROM inventory_ops WHERE order_id = ?", (order_id,)).fetchone():
+        return 0  # cerrada en firme: no se sustituye
+    recovered = conn.execute(
+        "INSERT INTO inventory_ops "
+        "(order_id, at, actor, steam64, action, result, object_count, detail, finished) "
+        "SELECT id, created, actor, player_uid, action, ?, ?, ?, ? FROM admin_orders WHERE id = ?",
+        (
+            str(op.get("result") or ""),
+            op.get("object_count"),
+            str(op.get("detail") or ""),
+            stamp,
+            order_id,
+        ),
+    )
+    return recovered.rowcount
 
 
 # -- eventos del mod (V2c, SPEC-V2 §3) --------------------------------------
@@ -604,8 +1009,7 @@ def delete_events_for_file(db_path: str | Path, file: str) -> int:
 
 def event_stats(db_path: str | Path) -> dict[str, Any]:
     """{"count": filas, "last_at": epoch del último evento o None}."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute("SELECT COUNT(*) AS total, MAX(at) AS last_at FROM events").fetchone()
     finally:
@@ -624,7 +1028,6 @@ def events_of_type(
 ) -> list[dict[str, Any]]:
     """Eventos de un tipo, en orden cronológico (id creciente)."""
     limit = max(1, min(int(limit), 10000))
-    init_db(db_path)
     clauses = ["type = ?", "id > ?"]
     params: list[Any] = [kind, int(after_id)]
     if since is not None:
@@ -634,7 +1037,7 @@ def events_of_type(
         clauses.append("at < ?")
         params.append(float(until))
     params.append(limit)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         rows = conn.execute(
             "SELECT id, file, pos, at, t, type, uid, grp, payload FROM events "
@@ -676,8 +1079,7 @@ def find_incident(
     db_path: str | Path, rule: str, entity_key: str
 ) -> dict[str, Any] | None:
     """La incidencia más reciente de (regla, entidad), en cualquier estado."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute(
             f"SELECT {INCIDENT_COLUMNS} FROM incidents "
@@ -691,8 +1093,7 @@ def find_incident(
 
 def find_active_incident(db_path: str | Path, rule: str, entity_key: str) -> dict[str, Any] | None:
     """Incidencia abierta o vista de (regla, entidad); None si no hay."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute(
             f"SELECT {INCIDENT_COLUMNS} FROM incidents "
@@ -706,8 +1107,7 @@ def find_active_incident(db_path: str | Path, rule: str, entity_key: str) -> dic
 
 def active_incidents(db_path: str | Path, rule: str | None = None) -> list[dict[str, Any]]:
     """Todas las incidencias abiertas o vistas (opcionalmente de una regla)."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         if rule is None:
             rows = conn.execute(
@@ -832,8 +1232,7 @@ def touch_incident(
 
 
 def get_incident(db_path: str | Path, incident_id: int) -> dict[str, Any] | None:
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         row = conn.execute(
             f"SELECT {INCIDENT_COLUMNS} FROM incidents WHERE id = ?", (int(incident_id),)
@@ -912,8 +1311,7 @@ def list_incidents(
         params.append(severity)
     where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
     params.append(limit)
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         rows = conn.execute(
             f"SELECT {INCIDENT_COLUMNS} FROM incidents {where}"
@@ -927,8 +1325,7 @@ def list_incidents(
 
 def incident_counts(db_path: str | Path) -> dict[str, int]:
     """Contadores para la cabecera: abiertas (open+seen) por severidad."""
-    init_db(db_path)
-    conn = connect(db_path)
+    conn = _read_conn(db_path)
     try:
         rows = conn.execute(
             "SELECT severity, COUNT(*) AS total FROM incidents "

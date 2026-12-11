@@ -1,53 +1,87 @@
-"""Aplicación FastAPI: rutas, auth global, estáticos y ensamblado del estado (SPEC §3, §5)."""
+"""Aplicación FastAPI: estado en proceso, lifespan, middleware y ensamblado de routers.
+
+Las rutas viven en `sgpanel/routes/` (una por área) y las dependencias comunes en
+`sgpanel/deps.py`; aquí solo queda el estado (`Panel`), el `lifespan`, el
+middleware de cabeceras, la lista blanca y la comprobación de arranque
+(SPEC-V3 §7).
+"""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import datetime as dt
-import json
+import sqlite3
 import threading
 import time
-from pathlib import Path
-from typing import Any
-from urllib.parse import parse_qs
+from typing import Any, Callable, Iterable
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
+from starlette.datastructures import Headers
 
-from . import actions, audit, identity, inventory, incidents, orders, tls, typesxml
-from .auth import AuthService, csrf_matches, new_csrf_token
+from . import (
+    audit,
+    identity,
+    identitymap,
+    incidents,
+    inventory,
+    names,
+    netguard,
+    routes,
+    sessions,
+    steam_openid,
+    tls,
+    users,
+    v3ingest,
+)
+from .auth import AuthService, new_csrf_token
 from .config import Config
+from .deps import CSRF_COOKIE, POLICY_DEPENDENCIES, AuthRequired, revoke_emergency_sessions
 from .rcon import RconClient, RconError
-from .sources import adminqueue
+from .routes.serverlog import router as serverlog_router
 from .sources import adm as adm_source
+from .sources import admstore
 from .sources import events as events_source
 from .sources import groups as groups_source
-from .sources import mapdata, modconfig, playersdb, vehicles
+from .sources import serverlog as serverlog_source
+from .sources import adminqueue, modconfig, playersdb, vehicles
 
-SESSION_COOKIE = "sgp_session"
-CSRF_COOKIE = "sgp_csrf"
-STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # Única lista blanca: login (sin sesión posible) y su CSS. Todo lo demás exige sesión.
-WHITELIST: set[tuple[str, str]] = {("/login", "GET"), ("/login", "POST")}
+WHITELIST: set[tuple[str, str]] = {
+    ("/login", "GET"),
+    ("/login", "POST"),
+    # V3 §7: login con Steam y acceso de emergencia (públicas por diseño).
+    ("/auth/steam", "GET"),
+    ("/auth/steam/return", "GET"),
+    ("/auth/emergency", "GET"),
+}
 WHITELIST_PREFIXES: tuple[str, ...] = ("/static/login",)
 
 RCON_TTL_OK = 10.0
 RCON_TTL_ERROR = 5.0
 
+#: Clave de `kv` con el último día (UTC, entero) en que se purgó la auditoría (§6).
+PURGE_STATE_KEY = "audit_purge_day"
 
-class AuthRequired(Exception):
-    """Sin sesión válida en una ruta que devuelve HTML."""
+#: Rutas con su propio límite de peticiones (§11): `POST /login`, `/auth/steam*`, `/auth/emergency`.
+LOGIN_PATHS: tuple[str, ...] = ("/login", "/auth/emergency")
+LOGIN_PREFIXES: tuple[str, ...] = ("/auth/steam",)
+
+#: Vida de la caché de nombres DayZ (`Panel.dayz_names`). Son `groups.json` y el
+#: ADM ya leídos: el panel los sondea igual; esto solo evita releerlos en cada
+#: petición que necesita el nombre de una persona (BRIEF H1 §1).
+DAYZ_NAMES_TTL = 5.0
+
+
+def _is_login_path(path: str) -> bool:
+    return path in LOGIN_PATHS or path.startswith(LOGIN_PREFIXES)
 
 
 def _iso(value: dt.datetime | None) -> str | None:
     return value.isoformat(timespec="seconds") if value else None
-
-
-def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "desconocida"
 
 
 def _is_whitelisted(path: str, method: str) -> bool:
@@ -63,7 +97,7 @@ def _dependency_names(route: APIRoute) -> set[str]:
 
 
 def is_route_protected(route: APIRoute) -> bool:
-    return "require_session" in _dependency_names(route)
+    return bool(_dependency_names(route) & POLICY_DEPENDENCIES)
 
 
 def unprotected_routes(app: FastAPI) -> list[tuple[str, str]]:
@@ -80,6 +114,165 @@ def unprotected_routes(app: FastAPI) -> list[tuple[str, str]]:
     return found
 
 
+async def _reject(send, scope, receive, status: int, detail: str) -> None:
+    """Respuesta mínima del middleware de red (no pasa por los routers)."""
+    response = JSONResponse({"detail": detail}, status_code=status)
+    await response(scope, receive, send)
+
+
+# Hallazgo 14 de Sol: un cuerpo de pocos bytes enviado muy despacio no retiene la petición.
+BODY_READ_TIMEOUT_SECONDS = 30.0
+
+
+async def _read_body(receive, limit: int) -> tuple[bytes, bool, bool]:
+    """Lee el cuerpo por trozos y corta en cuanto pasa de `limit` (SPEC-V3 §11).
+
+    Devuelve `(cuerpo, pasado_de_tamaño, desconectado)`. Se lee en streaming: un cuerpo de 1 GB no se
+    carga para responder 413, se abandona en el trozo que cruza el límite.
+
+    Revisión de Sol R2 (P2): si el cliente se desconecta a mitad, el cuerpo que quedó es un prefijo
+    y NO vale como petición completa; se señala con `desconectado` para que `NetGate` no llame al
+    router. Antes se entregaba el fragmento acumulado como si estuviera entero.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return b"", False, True
+        if message["type"] != "http.request":
+            # Único otro evento del protocolo mínimo: sin cuerpo fiable no hay petición.
+            return b"", False, True
+        chunk = message.get("body", b"") or b""
+        total += len(chunk)
+        if total > limit:
+            return b"", True, False
+        chunks.append(chunk)
+        if not message.get("more_body", False):
+            break
+    return b"".join(chunks), False, False
+
+
+class NetGate:
+    """Middleware de red de SPEC-V3 §11 y §13: IP real, límites por IP y tamaño del cuerpo.
+
+    ASGI puro (no `BaseHTTPMiddleware`): así controla el `receive` y puede cortar un cuerpo
+    grande sin leerlo entero. Es el middleware **más externo** (se añade el último), de modo que
+    el límite y el 429 se aplican antes de tocar la base de datos o los ficheros del mod.
+
+    - IP: `netguard.client_ip(peer, X-Forwarded-For, trusted_proxies)`; queda en
+      `request.state.client_ip` para que `deps.client_ip` la use.
+    - Límite por IP (`ratelimit.per_ip_per_minute`) y otro para `/login`, `/auth/steam*` y
+      `/auth/emergency` (`ratelimit.login_per_ip_per_minute`) → 429 `{"detail": ...}`.
+      El límite por Steam64 (§11) lo aplica `deps._steam_principal`, que es donde ya se conoce
+      el Steam64 autenticado; aquí no se validaría la cookie dos veces por petición.
+    - Cuerpo mayor que `netguard.MAX_BODY_BYTES` → 413.
+    - En modo `steam`, subidas con el cuerpo pendiente por IP
+      (`netguard.MAX_PENDING_BODIES_PER_IP`, 4) → 429 la que sobra. Revisión de Sol R2 (P0):
+      sustituye al cupo global de Uvicorn, que dejaba al panel en 503 a merced de una sola IP.
+      El cupo se libera al terminar la lectura, no al responder.
+
+    En modo `password` (compatibilidad V2) solo se resuelve la IP y se aplica el tope de cuerpo:
+    la V2 no tenía límite de peticiones y su comportamiento no cambia (el cupo de subidas
+    pendientes es de la exposición nueva detrás de Caddy).
+    """
+
+    def __init__(
+        self,
+        app,
+        cfg: Config,
+        clock: Callable[[], float],
+        limiter_ip: netguard.RateLimiter,
+        limiter_login: netguard.RateLimiter,
+    ) -> None:
+        self.app = app
+        self.cfg = cfg
+        self.clock = clock
+        self.limiter_ip = limiter_ip
+        self.limiter_login = limiter_login
+        self.enforce_rate = cfg.auth_mode == "steam"
+        # Subidas con el cuerpo pendiente, por IP. Vive en el bucle de eventos (mismo hilo).
+        self._pending_bodies: dict[str, int] = {}
+
+    @staticmethod
+    def _carries_body(method: str, headers: Headers) -> bool:
+        """¿La petición puede tener un cuerpo pendiente? (para el cupo por IP)."""
+        if method.upper() in ("POST", "PUT", "PATCH"):
+            return True
+        declared = headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > 0:
+            return True
+        return "chunked" in (headers.get("transfer-encoding") or "").lower()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        peer = (scope.get("client") or ("", 0))[0]
+        ip = netguard.client_ip(peer, headers.get("x-forwarded-for"), self.cfg.server.trusted_proxies)
+        scope.setdefault("state", {})["client_ip"] = ip
+
+        if self.enforce_rate:
+            stamp = self.clock()
+            if not self.limiter_ip.allow(ip, stamp):
+                await _reject(send, scope, receive, 429, "demasiadas peticiones")
+                return
+            if _is_login_path(scope.get("path", "")) and not self.limiter_login.allow(ip, stamp):
+                await _reject(send, scope, receive, 429, "demasiadas peticiones")
+                return
+
+        declared = headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > netguard.MAX_BODY_BYTES:
+            await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
+            return
+
+        # Revisión de Sol R2 (P0): cupo POR IP de lecturas de cuerpo pendientes. Una IP sin
+        # cuenta no puede retener más de `MAX_PENDING_BODIES_PER_IP` subidas lentas ni agotar
+        # un cupo común: la que sobra recibe 429 al momento y el resto del panel sigue vivo.
+        pending = self.enforce_rate and self._carries_body(scope.get("method", ""), headers)
+        if pending:
+            active = self._pending_bodies.get(ip, 0)
+            if active >= netguard.MAX_PENDING_BODIES_PER_IP:
+                await _reject(send, scope, receive, 429, "demasiadas subidas en curso")
+                return
+            self._pending_bodies[ip] = active + 1
+
+        try:
+            body, too_big, disconnected = await asyncio.wait_for(
+                _read_body(receive, netguard.MAX_BODY_BYTES), BODY_READ_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            await _reject(send, scope, receive, 408, "el cuerpo de la petición tardó demasiado")
+            return
+        finally:
+            if pending:
+                left = self._pending_bodies.get(ip, 1) - 1
+                if left > 0:
+                    self._pending_bodies[ip] = left
+                else:
+                    self._pending_bodies.pop(ip, None)
+
+        if disconnected:
+            # El cliente se fue a mitad del cuerpo: no se entrega un prefijo al router.
+            return
+        if too_big:
+            await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
+            return
+
+        delivered = False
+
+        async def replay():
+            nonlocal delivered
+            if delivered:
+                return {"type": "http.disconnect"}
+            delivered = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
 class Panel:
     """Estado en proceso: caché de RCon, tailer del ADM y servicios."""
 
@@ -88,18 +281,87 @@ class Panel:
         cfg.ensure_dirs()
         audit.init_db(cfg.db_path)
         self.auth = AuthService(cfg.db_path, cfg.auth)
-        self.tailer = adm_source.AdmTailer(cfg.dayz.profile_dir, cfg.dayz.adm_glob, cfg.db_path)
+        # Registro de eventos del servidor (BRIEF h2-events): anillo en memoria que se
+        # alimenta del mismo sondeo del `.ADM` (nada de una segunda lectura del fichero).
+        # La zona la fija `[dayz] adm_timezone`: DayZ escribe el ADM en hora local.
+        self.adm_zone = adm_source.zone_for(cfg)
+        self.serverlog = serverlog_source.ServerLog(zone=self.adm_zone)
+        self.tailer = adm_source.AdmTailer(
+            cfg.dayz.profile_dir,
+            cfg.dayz.adm_glob,
+            cfg.db_path,
+            raw_sink=self._feed_serverlog,
+            zone=self.adm_zone,
+        )
+        # Al arrancar se rellena con el ADM actual: el primer sondeo lee el fichero
+        # entero (el anillo se queda con los últimos `ServerLog.capacity`).
+        self.tailer.poll()
         self._rcon_lock = threading.Lock()
         self._rcon_cache: tuple[float, list[Any], str] | None = None
         # V2c: ingesta del registro de eventos y motor de reglas (§3 y §4).
         self.events = events_source.EventsTailer(cfg.dayz.profile_dir, cfg.db_path)
+        # V3 §9 y §10 (solo modo steam): un tailer propio para el ADM persistido, sin offset en la BD,
+        # para no repartirse los eventos nuevos con el tailer de V2 (la ingesta es idempotente por clave).
+        self.v3_tailer = (
+            adm_source.AdmTailer(
+                cfg.dayz.profile_dir, cfg.dayz.adm_glob, zone=self.adm_zone
+            )
+            if cfg.auth_mode == "steam"
+            else None
+        )
+        self.adm_health: dict[str, Any] = {}
         self.incidents = incidents.Engine(
             cfg,
             events=self.events,
             rcon=self.rcon_snapshot,
             groups_reader=lambda: groups_source.read_groups(cfg.dayz.profile_dir),
+            conflict_source=self.conflict_inputs if self.v3_tailer is not None else None,
         )
+        # Caché de `dayz_names()` (steam64 -> nombre DayZ): (instante monotónico, mapa).
+        self._dayz_cache: tuple[float, dict[str, str]] | None = None
         self.fingerprint = self._fingerprint()
+
+    def conflict_inputs(self, now: float) -> incidents.ConflictInputs:
+        """Un ciclo V3: persiste el ADM, alimenta `uid_map` y arma las fuentes de §10."""
+        cfg = self.cfg
+        db = cfg.db_path
+        health = v3ingest.ingest_cycle(cfg, db, self.v3_tailer, now)
+        self.adm_health = health
+        try:
+            v3ingest.feed_identity(cfg, db, now)
+        except Exception:
+            pass  # la identidad es un extra: no tumba la regla
+        live = incidents.live_panel_sessions(cfg, now)
+        steam64s = {s.steam64 for s in live if getattr(s, "steam64", "")}
+        # BRIEF H5 §3: las alternativas declaradas cuentan como la cuenta del
+        # panel. Sus GUID/UID también hay que traducirlos, o la fuente no las
+        # vería jugando; `link_map` va en una sola lectura para todo el ciclo.
+        # Si esa lectura falla, la excepción sube y el ciclo no se evalúa (una
+        # lectura rota no es «sin alternativas»: no se cierran episodios a ciegas).
+        links = users.link_map(db)
+
+        def linked(steam64: str) -> frozenset[str]:
+            return links.get(str(steam64), frozenset())
+
+        steam64s |= {alt for account in steam64s for alt in linked(account)}
+        players, rcon_error = self.rcon_snapshot()
+        online_rcon = incidents.rcon_online_steam64(
+            steam64s, None if rcon_error else [player.guid for player in players]
+        )
+        generation = health.get("generation") or ""
+        adm_ok = health.get("status") in ("ok", "stale") and bool(generation)
+        online_adm = incidents.adm_online_steam64(
+            steam64s, admstore.online_uids(db, generation) if adm_ok else None
+        )
+        return incidents.ConflictInputs(
+            sessions=live,
+            online_rcon=online_rcon,
+            online_adm=online_adm,
+            perms_of=lambda steam64: users.grants_of(db, steam64),
+            owners=frozenset(cfg.auth.owner_steam64),
+            health={"rcon": "error" if rcon_error else "ok", "adm": str(health.get("status") or "error")},
+            linked=linked,
+        )
 
     def _fingerprint(self) -> str:
         cert = self.cfg.data_dir / tls.CERT_FILE
@@ -137,6 +399,114 @@ class Panel:
     def evaluate_incidents(self, now: float | None = None) -> dict[str, Any]:
         """Un ciclo de ingesta + reglas (lo llama el lifespan y los tests)."""
         return self.incidents.evaluate(now)
+
+    # -- mantenimiento de V3 (§5 y §6) -------------------------------------
+    def sweep_sessions(self, now: float) -> list[tuple[str, str, float]]:
+        """Barrido de sesiones vencidas. En modo `password` no hay tabla de V3: no hace nada."""
+        cfg = self.cfg
+        if cfg.auth_mode != "steam":
+            return []
+        return sessions.sweep(
+            cfg.db_path,
+            float(now),
+            float(cfg.auth.idle_minutes) * 60.0,
+            float(cfg.auth.absolute_hours) * 3600.0,
+            audit.writer,
+        )
+
+    def maintenance(self, now: float) -> dict[str, Any]:
+        """Un ciclo del barrido: sesiones vencidas y purga diaria de la auditoría (§5 y §6).
+
+        La purga se hace una vez por día UTC; el día queda en `kv` para que un reinicio no la
+        repita. `now` es inyectable (lifespan, tests) y nunca se usa `time.time()` aquí.
+        """
+        cfg = self.cfg
+        closed = self.sweep_sessions(now)
+        purged = 0
+        if cfg.auth_mode == "steam":
+            day = str(int(float(now) // 86400.0))
+            if audit.get_state(cfg.db_path, PURGE_STATE_KEY, "") != day:
+                purged = audit.purge_older_than(cfg.db_path, cfg.audit.retention_days, float(now))
+                audit.set_state(cfg.db_path, PURGE_STATE_KEY, day)
+        return {"closed": closed, "purged": purged}
+
+    # -- nombres de las personas (BRIEF H1, H3) ----------------------------
+    def steam_profiles(self) -> dict[str, dict]:
+        """`steam64 -> {"name", "avatar_url"}` de lo que guardó el login/refresco.
+
+        `users.name` es el nombre de Steam y `users.avatar_url` su foto (BRIEF
+        H3). En modo `password` la tabla `users` no existe: se devuelve vacío en
+        vez de romper el estado (que también sirve ahí).
+        """
+        try:
+            records = users.list_users(self.cfg.db_path)
+        except sqlite3.OperationalError:
+            return {}
+        return {
+            str(record["steam64"]): {
+                "name": str(record["name"] or ""),
+                "avatar_url": str(record["avatar_url"] or ""),
+            }
+            for record in records
+        }
+
+    def steam_names(self) -> dict[str, str]:
+        """`steam64 -> nombre de Steam` que guardó el login (`users.name`)."""
+        return {steam: item["name"] for steam, item in self.steam_profiles().items()}
+
+    @staticmethod
+    def dayz_by_steam(
+        gstate: groups_source.GroupsState,
+        adm_state: adm_source.AdmState,
+        steam64s: Iterable[str],
+    ) -> dict[str, str]:
+        """`steam64 -> nombre DayZ` con lo **ya leído**: grupo primero, si no el último ADM.
+
+        Puro a propósito: no toca ficheros ni BD, para que `build_state` (que ya
+        tiene grupos, ADM y miembros) y `dayz_names()` (que los lee) compartan la
+        misma regla sin duplicar lecturas. El uid del ADM se cruza con el Steam64
+        por `identity.steam64_to_uid`, igual que `build_state`.
+        """
+        names_by_steam: dict[str, str] = {}
+        for group in gstate.groups:
+            for member in group.members:
+                if member.uid and member.name:
+                    names_by_steam.setdefault(member.uid, member.name)
+        by_uid: dict[str, str] = {}
+        for steam in steam64s:
+            try:
+                by_uid.setdefault(identity.steam64_to_uid(steam), str(steam))
+            except identity.IdentityError:
+                continue
+        for uid, event in adm_state.latest.items():
+            steam = by_uid.get(uid)
+            if steam and not names_by_steam.get(steam) and event.name:
+                names_by_steam[steam] = event.name
+        return names_by_steam
+
+    def dayz_names(self) -> dict[str, str]:
+        """`steam64 -> nombre DayZ`: el de `groups.json` y, si no hay, el del ADM.
+
+        Es lo que consumen las rutas (`names.dayz_names_of`) para poner el
+        nombre de DayZ por delante del de Steam. Lee las mismas fuentes que
+        `build_state` (`groups_source.read_groups` y `self.tailer.poll`) y guarda
+        el resultado `DAYZ_NAMES_TTL` segundos: un sondeo del frontend no
+        relée `groups.json` una vez por jugador. Los Steam64 candidatos son los
+        de los grupos y los de las cuentas del panel (una cuenta sin grupo
+        también tiene nombre en el ADM).
+        """
+        cached = self._dayz_cache
+        if cached is not None and time.monotonic() - cached[0] < DAYZ_NAMES_TTL:
+            return dict(cached[1])
+        gstate = groups_source.read_groups(self.cfg.dayz.profile_dir)
+        adm_state = self.tailer.poll()
+        candidates = {
+            member.uid for group in gstate.groups for member in group.members if member.uid
+        }
+        candidates.update(self.steam_names())
+        computed = self.dayz_by_steam(gstate, adm_state, candidates)
+        self._dayz_cache = (time.monotonic(), dict(computed))
+        return computed
 
     # -- estado -----------------------------------------------------------
     def build_state(self) -> dict[str, Any]:
@@ -229,6 +599,16 @@ class Panel:
                 entry["name"] = event.name
             entry["adm_name"] = event.name
 
+        # BRIEF H1: `name` = nombre DayZ (grupo, si no ADM), si no el de Steam
+        # (`users.name`); `dayz_name` y `steam_name` van siempre. Se reutiliza lo
+        # que `build_state` ya leyó: grupos, ADM y miembros. La foto (BRIEF H3)
+        # sale de `users.avatar_url`, la misma ficha que el nombre de Steam.
+        steam_profiles = self.steam_profiles()
+        steam_by_steam = {steam: item["name"] for steam, item in steam_profiles.items()}
+        candidates = set(membership)
+        candidates.update(steam_by_steam)
+        dayz_by_steam = self.dayz_by_steam(gstate, adm_state, candidates)
+
         players_json: list[dict[str, Any]] = []
         for entry in entries.values():
             steam = entry["steam64"]
@@ -240,6 +620,16 @@ class Panel:
                     "last_event": self._event_json(event),
                     "dead": entry["alive"] == 0 if entry["alive"] is not None else None,
                 }
+            )
+            # El nombre que ya traía la fila (ADM de un jugador sin Steam64
+            # conocido) cuenta como DayZ: `resolve` solo decide la prioridad.
+            profile = steam_profiles.get(steam) or {}
+            entry.update(
+                names.resolve(
+                    dayz_by_steam.get(steam) or entry["name"],
+                    steam_by_steam.get(steam),
+                    profile.get("avatar_url", ""),
+                )
             )
             players_json.append(entry)
         players_json.sort(key=lambda item: (not item["online"], (item["name"] or item["uid"] or "").lower()))
@@ -330,6 +720,33 @@ class Panel:
         except identity.IdentityError:
             return None
 
+    # -- eventos del servidor (BRIEF h2-events) ----------------------------
+    def _membership_snapshot(self) -> dict[str, tuple[Any, Any]]:
+        """UID -> (grupo, miembro) de `groups.json`, igual que `build_state` (app.py:411-414)."""
+        gstate = groups_source.read_groups(self.cfg.dayz.profile_dir)
+        membership: dict[str, tuple[Any, Any]] = {}
+        for group in gstate.groups:
+            for member in group.members:
+                membership.setdefault(member.uid, (group, member))
+        return membership
+
+    def _feed_serverlog(self, lines: list[adm_source.RawLine]) -> None:
+        """Consumidor del sondeo del `.ADM`: llena el anillo de `ServerLog`.
+
+        El Steam64 se resuelve como en `build_state`: el UID del motor se cruza con
+        los Steam64 de `groups.json` (`identity.steam64_to_uid`), vía
+        `_steam_for_uid` (app.py:587-594). `ServerLog` cachea los aciertos por UID,
+        así que el cruce se paga una vez por jugador, no una vez por línea.
+        """
+        try:
+            membership = self._membership_snapshot()
+        except Exception:  # noqa: BLE001 - un groups.json roto no pierde los eventos
+            membership = {}
+        self.serverlog.feed(
+            lines,
+            resolve=lambda uid: self._steam_for_uid(uid, membership),
+        )
+
     @staticmethod
     def _steam_for_uid(uid: str, membership: dict[str, tuple[Any, Any]]) -> str | None:
         for steam in membership:
@@ -363,35 +780,16 @@ class Panel:
         }
 
 
-def _render(template: str, replacements: dict[str, str]) -> str:
-    html = (STATIC_DIR / template).read_text(encoding="utf-8")
-    for key, value in replacements.items():
-        html = html.replace("{{" + key + "}}", value)
-    return html
-
-
-async def _form_or_json(request: Request) -> dict[str, Any]:
-    raw = await request.body()
-    if not raw:
-        return {}
-    content_type = request.headers.get("content-type", "")
-    if "application/json" in content_type:
-        try:
-            doc = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            raise HTTPException(400, "JSON inválido")
-        return doc if isinstance(doc, dict) else {}
-    parsed = parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
-    return {key: values[0] if values else "" for key, values in parsed.items()}
-
-
 def create_app(
     cfg: Config,
     *,
     queued_poll_interval: float | None = inventory.POLL_QUEUED_INTERVAL_SECONDS,
     incidents_interval: float | None = None,
+    clock: Callable[[], float] | None = None,
+    sweep_interval: float | None = 30.0,
 ) -> FastAPI:
     panel = Panel(cfg)
+    clock = clock if clock is not None else time.time
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -402,10 +800,24 @@ def create_app(
         `incidents_interval` es el intervalo del motor de reglas; None usa
         `[incidents] interval_seconds` y <= 0 desactiva el sondeo (y la
         evaluación del arranque, que así queda en manos del test).
+
+        En modo `steam` (SPEC-V3 §1 del encargo, §5 y §6) se crean las tablas de V3
+        (`users`, `user_sessions`, `openid_nonces`, `uid_map`, `adm_events`) y corre el
+        mantenimiento: un barrido al arrancar y cada `sweep_interval` segundos (30 por
+        defecto), que cierra las sesiones vencidas y purga la auditoría una vez al día.
+        En modo `password` no se toca nada de esto (V2 exacto).
         """
+        tasks: list[asyncio.Task[None]] = []
         queued_task: asyncio.Task[None] | None = None
         if queued_poll_interval is not None and queued_poll_interval > 0:
             queued_task = asyncio.create_task(inventory.queued_poller(cfg, queued_poll_interval))
+            tasks.append(queued_task)
+        # El ciclo de la regla de §10 lee `user_alts` (BRIEF H5): su tabla y las de
+        # V3 tienen que existir **antes** del primer sondeo; si no, ese ciclo se
+        # saltaría y un solape corto del arranque no quedaría registrado (revisión
+        # de Sol R2). `users.init` es idempotente y el bucle de abajo lo repite.
+        if cfg.auth_mode == "steam":
+            users.init(cfg.db_path)
         interval = cfg.incidents.interval_seconds if incidents_interval is None else incidents_interval
         incidents_task: asyncio.Task[None] | None = None
         if interval is not None and interval > 0:
@@ -414,12 +826,37 @@ def create_app(
             except Exception:  # noqa: BLE001 - una BD rota no impide servir el panel
                 pass
             incidents_task = asyncio.create_task(incidents.evaluate_poller(panel.incidents, interval))
+            tasks.append(incidents_task)
+
+        sweeper: asyncio.Task[None] | None = None
+        if cfg.auth_mode == "steam":
+            users.init(cfg.db_path)
+            sessions.init(cfg.db_path)
+            # Sol R2 (hallazgo 11): con el canal apagado, ninguna sesión de emergencia sobrevive al arranque.
+            revoke_emergency_sessions(cfg, clock())
+            steam_openid.nonce_store_init(cfg.db_path)
+            identitymap.init(cfg.db_path)
+            admstore.init(cfg.db_path)
+            try:
+                await asyncio.to_thread(panel.maintenance, clock())
+            except Exception:  # noqa: BLE001 - el mantenimiento no impide servir el panel
+                pass
+            if sweep_interval is not None and sweep_interval > 0:
+
+                async def _maintenance_loop() -> None:
+                    while True:
+                        await asyncio.sleep(sweep_interval)
+                        try:
+                            await asyncio.to_thread(panel.maintenance, clock())
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                sweeper = asyncio.create_task(_maintenance_loop())
+                tasks.append(sweeper)
         try:
             yield
         finally:
-            for task in (queued_task, incidents_task):
-                if task is None:
-                    continue
+            for task in tasks:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
@@ -431,7 +868,14 @@ def create_app(
         title="SimpleGroup Panel",
         lifespan=lifespan,
     )
+    # Estado que leen los routers a través de `sgpanel/deps.py`.
     app.state.panel = panel
+    app.state.config = cfg
+    # Reloj del proceso (inyectable en tests) y límites en memoria de §11.
+    app.state.clock = clock
+    app.state.ratelimit_ip = netguard.RateLimiter(cfg.ratelimit.per_ip_per_minute)
+    app.state.ratelimit_login = netguard.RateLimiter(cfg.ratelimit.login_per_ip_per_minute)
+    app.state.ratelimit_steam64 = netguard.RateLimiter(cfg.ratelimit.per_ip_per_minute)
 
     @app.exception_handler(AuthRequired)
     async def _auth_required_handler(_request: Request, _exc: AuthRequired):
@@ -442,7 +886,13 @@ def create_app(
         response = await call_next(request)
         response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
         response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Content-Security-Policy", "default-src 'self'")
+        # BRIEF H3 §3: la foto de Steam se sirve desde `*.steamstatic.com`, así
+        # que `img-src` lo permite; el resto sigue en `default-src 'self'` (nada
+        # de scripts, estilos o conexiones de terceros).
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' https://*.steamstatic.com",
+        )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         if not request.cookies.get(CSRF_COOKIE) and request.url.path != "/login":
@@ -457,529 +907,31 @@ def create_app(
             )
         return response
 
-    # -- dependencias -----------------------------------------------------
-    async def require_session(request: Request) -> Any:
-        token = request.cookies.get(SESSION_COOKIE)
-        session = panel.auth.validate_session(token)
-        if session is None:
-            if request.url.path.startswith("/api/"):
-                raise HTTPException(401, "sesión requerida")
-            raise AuthRequired()
-        return session
-
-    def require_csrf(request: Request, supplied: str | None = None) -> None:
-        cookie = request.cookies.get(CSRF_COOKIE)
-        token = supplied or request.headers.get("X-CSRF-Token")
-        if not csrf_matches(cookie, token):
-            raise HTTPException(403, "token CSRF inválido o ausente")
-
-    protected = [Depends(require_session)]
-
-    # -- login ------------------------------------------------------------
-    def login_response(error: str = "", status_code: int = 200, csrf: str | None = None) -> HTMLResponse:
-        token = csrf or new_csrf_token()
-        html = _render(
-            "login.html",
-            {
-                "FINGERPRINT": panel.fingerprint,
-                "CSRF": token,
-                "ERROR": f'<p class="error">{error}</p>' if error else "",
-            },
-        )
-        response = HTMLResponse(html, status_code=status_code)
-        response.set_cookie(
-            CSRF_COOKIE,
-            token,
-            max_age=cfg.auth.session_hours * 3600,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/",
-        )
-        return response
-
-    @app.get("/login")
-    async def login_page(request: Request):
-        if panel.auth.validate_session(request.cookies.get(SESSION_COOKIE)):
-            return RedirectResponse("/", status_code=303)
-        return login_response()
-
-    @app.post("/login")
-    async def login_submit(request: Request):
-        form = await _form_or_json(request)
-        ip = _client_ip(request)
-        supplied = form.get("csrf_token") or request.headers.get("X-CSRF-Token")
-        if not csrf_matches(request.cookies.get(CSRF_COOKIE), supplied):
-            audit.log(cfg.db_path, "login", actor=f"ip={ip}", result="csrf", detail="token CSRF inválido")
-            return login_response("Formulario caducado: recarga la página.", 403)
-
-        remaining = panel.auth.lock_remaining(ip)
-        if remaining > 0:
-            audit.log(cfg.db_path, "login", actor=f"ip={ip}", result="locked", detail=f"{remaining:.0f}s")
-            response = login_response(
-                f"Demasiados intentos fallidos. Prueba de nuevo en {int(remaining) + 1} s.", 429
-            )
-            response.headers["Retry-After"] = str(int(remaining) + 1)
-            return response
-
-        token, remaining = panel.auth.login(ip, str(form.get("password", "")))
-        if token is None:
-            if remaining > 0:
-                audit.log(cfg.db_path, "login", actor=f"ip={ip}", result="locked", detail=f"{remaining:.0f}s")
-                return login_response("Cuenta bloqueada temporalmente.", 429)
-            audit.log(cfg.db_path, "login", actor=f"ip={ip}", result="fail", detail="contraseña incorrecta")
-            return login_response("Contraseña incorrecta.", 401)
-
-        session = panel.auth.validate_session(token)
-        audit.log(
-            cfg.db_path,
-            "login",
-            actor=f"ip={ip} session={session.session_id if session else '?'}",
-            result="ok",
-        )
-        response = RedirectResponse("/", status_code=303)
-        response.set_cookie(
-            SESSION_COOKIE,
-            token,
-            max_age=cfg.auth.session_hours * 3600,
-            httponly=True,
-            secure=True,
-            samesite="strict",
-            path="/",
-        )
-        return response
-
-    @app.post("/logout", dependencies=protected)
-    async def logout(request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        panel.auth.delete_session(request.cookies.get(SESSION_COOKIE))
-        audit.log(cfg.db_path, "logout", actor=f"ip={_client_ip(request)} session={session.session_id}")
-        response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(SESSION_COOKIE, path="/")
-        return response
-
-    # -- páginas ----------------------------------------------------------
-    @app.get("/", dependencies=protected)
-    async def index():
-        return HTMLResponse(_render("index.html", {}))
-
-    @app.get("/static/login.css")
-    async def login_css():
-        return _static_response("login.css", "text/css")
-
-    @app.get("/static/app.css", dependencies=protected)
-    async def app_css():
-        return _static_response("app.css", "text/css")
-
-    @app.get("/static/app.js", dependencies=protected)
-    async def app_js():
-        return _static_response("app.js", "application/javascript")
-
-    # -- API --------------------------------------------------------------
-    @app.get("/api/state", dependencies=protected)
-    async def api_state():
-        return JSONResponse(panel.build_state())
-
-    @app.get("/api/audit", dependencies=protected)
-    async def api_audit(limit: int = 200):
-        return JSONResponse({"entries": audit.recent(cfg.db_path, limit)})
-
-    def action_failed(exc: actions.ActionError) -> JSONResponse:
-        return JSONResponse({"ok": False, "error": exc.detail}, status_code=exc.status_code)
-
-    @app.post("/api/players/{steam64}/kick", dependencies=protected)
-    async def api_kick(steam64: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            result = actions.kick_player(cfg, gstate, steam64, body.get("reason"), actor)
-        except actions.ActionError as exc:
-            return action_failed(exc)
-        return JSONResponse({"ok": True, **result})
-
-    @app.post("/api/players/{steam64}/reset", dependencies=protected)
-    async def api_reset(steam64: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        confirm = body.get("confirm") is True or str(body.get("confirm", "")).lower() in ("true", "1", "on", "yes")
-        adm_latest = panel.tailer.poll().latest
-        try:
-            result = actions.reset_character(cfg, gstate, steam64, actor, confirm, adm_latest=adm_latest)
-        except actions.ActionError as exc:
-            return action_failed(exc)
-        return JSONResponse({"ok": True, **result})
-
-    # -- bans (V1.6, SPEC §1) ---------------------------------------------
-    @app.get("/api/bans", dependencies=protected)
-    async def api_bans():
-        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
-        try:
-            result = actions.list_bans(cfg, gstate)
-        except actions.ActionError as exc:
-            return action_failed(exc)
-        return JSONResponse({"ok": True, **result})
-
-    @app.post("/api/players/{steam64}/ban", dependencies=protected)
-    async def api_ban(steam64: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            result = actions.ban_player(
-                cfg, gstate, steam64, body.get("minutes"), body.get("reason"), actor
-            )
-        except actions.ActionError as exc:
-            return action_failed(exc)
-        return JSONResponse({"ok": True, **result})
-
-    @app.post("/api/bans/guid/{guid}/remove", dependencies=protected)
-    async def api_unban(guid: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            result = actions.unban_guid(cfg, guid, actor)
-        except actions.ActionError as exc:
-            return action_failed(exc)
-        return JSONResponse({"ok": True, **result})
-
-    # -- mapa (V1.6, SPEC §2) ---------------------------------------------
-    @app.get("/api/map", dependencies=protected)
-    async def api_map():
-        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
-        adm_state = panel.tailer.poll()
-        rcon_players, rcon_error = panel.rcon_snapshot()
-        online_guids = None if rcon_error else {player.guid.lower() for player in rcon_players}
-        return JSONResponse(mapdata.build_map(cfg, gstate, adm_state.latest, online_guids))
-
-    @app.get("/api/map/image", dependencies=protected)
-    async def api_map_image():
-        target = mapdata.image_target(cfg)
-        if target is None:
-            raise HTTPException(404, "no hay imagen de mapa configurada")
-        path, media_type = target
-        try:
-            content = path.read_bytes()
-        except OSError as exc:
-            raise HTTPException(404, f"no se puede leer la imagen del mapa: {exc}") from exc
-        return Response(
-            content=content,
-            media_type=media_type,
-            headers={"Cache-Control": "private, max-age=300"},
-        )
-
-    # -- órdenes panel -> mod (V1.5, docs/ADMIN-QUEUE.md) ------------------
-    def order_error(message: str, status_code: int) -> JSONResponse:
-        return JSONResponse({"ok": False, "error": message}, status_code=status_code)
-
-    def enqueue_order(action: str, group: groups_source.Group, player_uid: str, request: Request, session: Any) -> JSONResponse:
-        """Encuela (canal vivo), registra `pending` y audita. 202 o error."""
-        channel = adminqueue.channel_status(cfg.dayz.profile_dir)
-        if not channel["alive"]:
-            return order_error(f"Canal de admin inactivo: {channel['reason']}", 503)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            order_id = adminqueue.enqueue(cfg.dayz.profile_dir, action, group.id, player_uid, actor)
-        except adminqueue.AdminQueueError as exc:
-            return order_error(f"no se puede encolar la orden: {exc}", 400)
-        except OSError as exc:
-            return order_error(f"no se puede encolar la orden: {exc}", 503)
-        created = time.time()
-        audit.create_order(cfg.db_path, order_id, action, group.id, player_uid, actor, created)
-        orders.remember_poll_seconds(cfg, channel["poll_seconds"])
-        target = group.id if not player_uid else f"{group.id}/{player_uid}"
-        audit.log(
-            cfg.db_path,
-            action,
-            actor,
-            target=target,
-            result="pending",
-            detail=f"orden={order_id} encolada para el mod (grupo={group.name!r})",
-        )
-        return JSONResponse({"ok": True, "order_id": order_id}, status_code=202)
-
-    def group_by_id(group_id: str) -> groups_source.Group | None:
-        gstate = groups_source.read_groups(cfg.dayz.profile_dir)
-        return next((item for item in gstate.groups if item.id == group_id), None)
-
-    @app.post("/api/groups/{group_id}/dissolve", dependencies=protected)
-    async def api_group_dissolve(group_id: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        group = group_by_id(group_id)
-        if group is None:
-            return order_error("grupo desconocido en groups.json", 404)
-        confirm_name = body.get("confirm_name")
-        if not isinstance(confirm_name, str) or confirm_name != group.name:
-            return order_error("confirm_name no coincide con el nombre exacto del grupo", 400)
-        return enqueue_order("dissolve_group", group, "", request, session)
-
-    @app.post("/api/groups/{group_id}/members/{steam64}/remove", dependencies=protected)
-    async def api_group_remove_member(group_id: str, steam64: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        await _form_or_json(request)
-        try:
-            steam = str(identity.normalize_steam64(steam64))
-        except identity.IdentityError:
-            return order_error("Steam64 inválido", 400)
-        group = group_by_id(group_id)
-        if group is None:
-            return order_error("grupo desconocido en groups.json", 404)
-        # El mod guarda el miembro por identity.GetPlainId() (Steam64) y RemoveMember
-        # compara contra ese texto: se manda exactamente el m_PlayerUID de groups.json.
-        member = next((item for item in group.members if item.uid == steam), None)
-        if member is None:
-            return order_error("ese jugador no es miembro de ese grupo", 404)
-        return enqueue_order("remove_member", group, member.uid, request, session)
-
-    @app.get("/api/orders/{order_id}", dependencies=protected)
-    async def api_order(order_id: str):
-        if not adminqueue.valid_id(order_id):
-            return order_error("id de orden inválido", 400)
-        row = orders.resolve_order(cfg, order_id)
-        if row is None:
-            return order_error("orden desconocida", 404)
-        return JSONResponse({"ok": True, **row})
-
-    # -- inventario (V2a, docs/SPEC-V2.md §1.1 y §2) -----------------------
-    @app.post("/api/players/{steam64}/inventory/snapshot", dependencies=protected)
-    async def api_inventory_snapshot(steam64: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        await _form_or_json(request)
-        try:
-            steam = str(identity.normalize_steam64(steam64))
-        except identity.IdentityError:
-            return order_error("Steam64 inválido", 400)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            order_id, _channel = inventory.start_snapshot(cfg, steam, actor)
-        except inventory.InventoryError as exc:
-            return order_error(exc.detail, exc.status_code)
-        row, doc = await inventory.await_result(cfg, order_id)
-        status_code, body = inventory.complete(cfg, order_id, row, doc)
-        if not body.get("ok"):
-            body.setdefault("error", body.get("detail") or "sin resultado del mod")
-        return JSONResponse(body, status_code=status_code)
-
-    # -- inventario: edición (V2b, docs/SPEC-V2.md §1.2-§1.5 y §2) ---------
-    def _inventory_steam(steam64: str) -> str | None:
-        try:
-            return str(identity.normalize_steam64(steam64))
-        except identity.IdentityError:
-            return None
-
-    def _edit_response(result: tuple[int, dict[str, Any]]) -> JSONResponse:
-        status_code, body = result
-        if not body.get("ok"):
-            body.setdefault("error", body.get("detail") or "sin resultado del mod")
-        return JSONResponse(body, status_code=status_code)
-
-    @app.post("/api/players/{steam64}/inventory/remove", dependencies=protected)
-    async def api_inventory_remove(steam64: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        steam = _inventory_steam(steam64)
-        if steam is None:
-            return order_error("Steam64 inválido", 400)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            inventory.check_confirm(body)
-            item_type = inventory.request_type(body.get("type"))
-            has_net = body.get("net") is not None
-            has_path = body.get("path") is not None
-            if has_net == has_path:
-                raise inventory.InventoryError(
-                    "se espera 'net' o 'path' (exactamente uno)", 400
-                )
-            net = inventory.request_net(body.get("net")) if has_net else None
-            path = inventory.request_path(body.get("path")) if has_path else None
-            args: dict[str, Any] = {"type": item_type}
-            if net is not None:
-                args["net"] = net
-            else:
-                args["path"] = path
-            order_id, _channel = inventory.start_edit(
-                cfg,
-                steam,
-                actor,
-                inventory.REMOVE_ACTION,
-                args,
-                item_type=item_type,
-                net=net,
-                item_path=path,
-            )
-        except inventory.InventoryError as exc:
-            return order_error(exc.detail, exc.status_code)
-        row, doc = await inventory.await_result(cfg, order_id)
-        return _edit_response(inventory.complete_edit(cfg, order_id, row, doc))
-
-    @app.post("/api/players/{steam64}/inventory/add", dependencies=protected)
-    async def api_inventory_add(steam64: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        steam = _inventory_steam(steam64)
-        if steam is None:
-            return order_error("Steam64 inválido", 400)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            inventory.check_confirm(body)
-            item_type = inventory.request_type(body.get("type"))
-            parent_net = (
-                inventory.request_net(body["parent_net"])
-                if body.get("parent_net") is not None
-                else None
-            )
-            parent_path = (
-                inventory.request_path(body["parent_path"])
-                if body.get("parent_path") is not None
-                else None
-            )
-            if parent_net is not None and parent_path is not None:
-                raise inventory.InventoryError(
-                    "'parent_net' y 'parent_path' no pueden ir juntos", 400
-                )
-            quantity = inventory.request_quantity(body.get("quantity"))
-            args: dict[str, Any] = {
-                "type": item_type,
-                "parent_net": parent_net,
-                "parent_path": parent_path,
-                "quantity": quantity,
-            }
-            order_id, _channel = inventory.start_edit(
-                cfg,
-                steam,
-                actor,
-                inventory.ADD_ACTION,
-                args,
-                item_type=item_type,
-                net=parent_net,
-                item_path=parent_path,
-            )
-        except inventory.InventoryError as exc:
-            return order_error(exc.detail, exc.status_code)
-        row, doc = await inventory.await_result(cfg, order_id)
-        return _edit_response(inventory.complete_edit(cfg, order_id, row, doc))
-
-    @app.post(
-        "/api/players/{steam64}/inventory/pending/{order_id}/cancel", dependencies=protected
-    )
-    async def api_inventory_cancel(steam64: str, order_id: str, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        steam = _inventory_steam(steam64)
-        if steam is None:
-            return order_error("Steam64 inválido", 400)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            inventory.check_confirm(body)
-        except inventory.InventoryError as exc:
-            return order_error(exc.detail, exc.status_code)
-        if not adminqueue.valid_id(order_id):
-            return order_error("id de orden inválido", 400)
-        pending = audit.get_order(cfg.db_path, order_id)
-        if (
-            pending is None
-            or pending["player_uid"] != steam
-            or pending["status"] != orders.QUEUED
-            or pending["action"] not in inventory.EDIT_ACTIONS
-        ):
-            return order_error("orden pendiente desconocida para ese jugador", 404)
-        try:
-            cancel_id = inventory.start_cancel(cfg, steam, order_id, actor)
-        except inventory.InventoryError as exc:
-            return order_error(exc.detail, exc.status_code)
-        return JSONResponse(
-            {
-                "ok": True,
-                "pending": True,
-                "result": orders.QUEUED,
-                "id": order_id,
-                "cancel_order_id": cancel_id,
-            },
-            status_code=202,
-        )
-
-    @app.get("/api/players/{steam64}/inventory/pending", dependencies=protected)
-    async def api_inventory_pending(steam64: str):
-        steam = _inventory_steam(steam64)
-        if steam is None:
-            return order_error("Steam64 inválido", 400)
-        items = inventory.pending_orders(cfg, steam)
-        return JSONResponse({"ok": True, "pending": items, "count": len(items)})
-
-    @app.get("/api/inventory/classes", dependencies=protected)
-    async def api_inventory_classes(q: str = ""):
-        return JSONResponse(typesxml.list_classes(cfg, q))
-
-    # -- incidencias (V2c, docs/SPEC-V2.md §3 y §4) ------------------------
-    @app.get("/api/incidents", dependencies=protected)
-    async def api_incidents(state: str = "open", severity: str | None = None, limit: int = 200):
-        state = (state or "open").strip().lower()
-        if state not in incidents.STATE_VALUES:
-            return order_error(
-                f"state inválido: {state!r} (usa {', '.join(incidents.STATE_VALUES)})", 400
-            )
-        if severity is not None:
-            severity = severity.strip().lower() or None
-        if severity is not None and severity not in incidents.SEVERITY_VALUES:
-            return order_error(
-                f"severity inválida: {severity!r} (usa "
-                f"{', '.join(incidents.SEVERITY_VALUES)})",
-                400,
-            )
-        body = panel.incidents.snapshot(state=state, severity=severity, limit=limit)
-        return JSONResponse(body)
-
-    @app.post("/api/incidents/{incident_id}/seen", dependencies=protected)
-    async def api_incident_seen(incident_id: int, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            incident = incidents.mark_seen(cfg, incident_id, actor)
-        except incidents.IncidentsError as exc:
-            return order_error(exc.detail, exc.status_code)
-        return JSONResponse({"ok": True, "incident": incident})
-
-    @app.post("/api/incidents/{incident_id}/close", dependencies=protected)
-    async def api_incident_close(incident_id: int, request: Request):
-        session = await require_session(request)
-        require_csrf(request)
-        body = await _form_or_json(request)
-        actor = f"ip={_client_ip(request)} session={session.session_id}"
-        try:
-            incident = incidents.close(cfg, incident_id, body, actor)
-        except incidents.IncidentsError as exc:
-            return order_error(exc.detail, exc.status_code)
-        return JSONResponse({"ok": True, "incident": incident})
-
-    def _static_response(name: str, media_type: str) -> Response:
-        path = STATIC_DIR / name
-        if not path.is_file():
-            raise HTTPException(404, "no encontrado")
-        return Response(
-            content=path.read_bytes(),
-            media_type=media_type,
-            headers={"Cache-Control": "no-store"},
-        )
+    # Rutas: un router por área (`sgpanel/routes/`), en el orden de `ALL_ROUTERS`.
+    #
+    # Se aplanan las rutas en vez de usar `include_router`: el FastAPI de este
+    # proyecto difiere la inclusión en envoltorios (`_IncludedRouter`) que no son
+    # `APIRoute`, y entonces `unprotected_routes` —la comprobación fail-closed de
+    # abajo— no vería las rutas incluidas y el arranque dejaría de detectar una
+    # ruta sin `require_session`. `APIRouter` ya ha aplicado su prefijo y sus
+    # dependencias al construir cada `APIRoute`, así que aplanar es equivalente a
+    # lo que hacía `include_router` (que también solo copiaba las `APIRoute`).
+    for router in (*routes.ALL_ROUTERS, serverlog_router):
+        for route in router.routes:
+            app.router.routes.append(route)
 
     bad = unprotected_routes(app)
     if bad:  # fail-closed en el propio arranque del objeto app
         raise RuntimeError(f"rutas sin auth fuera de la lista blanca: {bad}")
+
+    # Middleware de red de §11, añadido el último = el más externo: el límite y el tope de
+    # cuerpo se aplican antes de que `security_headers` o los routers toquen nada.
+    app.add_middleware(
+        NetGate,
+        cfg=cfg,
+        clock=clock,
+        limiter_ip=app.state.ratelimit_ip,
+        limiter_login=app.state.ratelimit_login,
+    )
 
     return app

@@ -248,7 +248,7 @@ def test_full_login_and_api_state_through_proxy(tmp_path):
         with client.LocalProxy("127.0.0.1", server_port, fingerprint) as proxy:
             status, headers, body = _http(proxy.local_port, "GET", "/login")
             assert status == 200
-            assert b"SimpleGroup" in body
+            assert "<title>Acceso · Nexo</title>".encode("utf-8") in body
             csrf = _cookie(headers, "sgp_csrf")
             assert csrf, headers
 

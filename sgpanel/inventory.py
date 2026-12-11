@@ -475,6 +475,74 @@ def _validated(data: Any, row: dict[str, Any] | None) -> int:
     return count
 
 
+#: Acciones que tienen fila en `inventory_ops` (las que el finalizador cierra).
+FINALIZE_ACTIONS = (SNAPSHOT_ACTION,) + EDIT_ACTIONS
+
+
+def result_persistence(
+    row: dict[str, Any] | None,
+    doc: dict[str, Any] | None,
+    result: str = "",
+    detail: str = "",
+) -> dict[str, Any]:
+    """Lo que el finalizador escribe junto al estado de una orden (sin tocar la BD).
+
+    Calcula qué foto (`inventory_photos`), qué foto «de después» y qué cierre de
+    `inventory_ops` corresponden al resultado del `outbox`, con las mismas reglas
+    que `complete`/`complete_edit` (validación incluida). `orders` lo pasa a
+    `audit.commit_order_result`, de modo que estado, foto, cierre y auditoría se
+    confirman en una transacción **antes** de consumir el fichero (SPEC-V3 §6).
+    `result`/`detail` son los que se están confirmando (para un cierre sin
+    `outbox`: plazo vencido).
+
+    Devuelve `{"photo"?, "photo_after"?, "op"?}`; `{}` si la orden no es de
+    inventario, si aún no es final (`queued`) o si no hay nada que persistir.
+    """
+    action = str((row or {}).get("action") or "")
+    if action not in FINALIZE_ACTIONS:
+        return {}
+    edit = action in EDIT_ACTIONS
+    if doc is None:
+        # Cierre sin resultado del mod (plazo vencido / sin confirmar).
+        return {
+            "op": {
+                "result": str(result or (row or {}).get("status") or "unknown"),
+                "object_count": None,
+                "detail": str(detail or ""),
+            }
+        }
+    code = str(doc.get("m_Result") or "failed")
+    detail = str(doc.get("m_Detail") or "")
+    if code == adminqueue.QUEUED_RESULT:  # no final: la fila sigue abierta
+        return {}
+    if code != "ok":
+        return {"op": {"result": code, "object_count": None, "detail": detail}}
+
+    data = doc.get("m_Data")
+    if data is None and edit:
+        # El mod aplicó la edición pero la foto no cabía en el outbox (V2b).
+        return {
+            "op": {
+                "result": "ok",
+                "object_count": None,
+                "detail": detail or APPLIED_WITHOUT_PHOTO_DETAIL,
+            }
+        }
+    try:
+        count = _validated(data, row)
+    except SnapshotDataError as exc:
+        return {"op": {"result": "bad_data", "object_count": None, "detail": str(exc)}}
+
+    steam64 = str((row or {}).get("player_uid") or _snapshot_steam(data))
+    payload: dict[str, Any] = {
+        "photo": {"steam64": steam64, "source": _source_of(data), "data": data},
+        "op": {"result": "ok", "object_count": count, "detail": detail},
+    }
+    if edit:
+        payload["photo_after"] = data
+    return payload
+
+
 def complete(
     cfg: Config,
     order_id: str,
@@ -687,67 +755,35 @@ def start_cancel(cfg: Config, steam64: str, pending_id: str, actor: str) -> str:
 
 
 def poll_queued_orders(cfg: Config) -> list[dict[str, Any]]:
-    """Resuelve las órdenes en cola, concilia las tardías y cierra su auditoría.
+    """Resuelve las órdenes en cola y concilia las tardías.
 
     Idempotente: si el mod aún no ha dejado resultado final la orden sigue
-    `queued` y no se toca nada; si lo dejó, `resolve_order` la cierra y aquí se
-    guarda la foto de después (o el código) en `inventory_ops`.
+    `queued` y no se toca nada; si lo dejó, `resolve_order` la cierra con el
+    finalizador único (estado, foto «de después», cierre de `inventory_ops` y
+    auditoría en una transacción, antes de consumir el `outbox`).
 
     V2q: además recoge los resultados que llegaron después de que el panel
-    cancelara por plazo (`orders.reconcile_late`) y los trata como un resultado
-    normal (foto «de después» incluida).
+    cancelara por plazo (`orders.reconcile_late`), con el mismo finalizador.
     """
     closed: list[dict[str, Any]] = []
     for order_id in audit.queued_order_ids(cfg.db_path):
-        captured: dict[str, Any] = {}
-        row = orders.resolve_order(cfg, order_id, capture=captured)
+        row = orders.resolve_order(cfg, order_id)
         if row is None or row.get("status") == orders.QUEUED:
             continue  # sigue esperando al jugador
-        complete_edit(cfg, order_id, row, captured.get("doc"))
         closed.append(row)
     closed.extend(_complete_reconciled(cfg))
     return closed
 
 
-def _reopen_inventory_op(cfg: Config, order_id: str) -> None:
-    """Reabre la fila que el cierre por plazo dejó terminada en `cancelled`.
-
-    `audit.finish_inventory_op` solo escribe filas con `finished IS NULL`, así
-    que una orden que se cerró por plazo y luego se aplicó no podría registrarse
-    con el resultado real. `audit.py` no entra en este carril: la reapertura se
-    hace aquí, acotada a la fila de esa orden y solo si sigue en `cancelled`.
-    """
-    conn = audit.connect(cfg.db_path)
-    try:
-        conn.execute(
-            "UPDATE inventory_ops SET result = 'pending', detail = '', finished = NULL "
-            "WHERE order_id = ? AND result = 'cancelled'",
-            (order_id,),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def _complete_reconciled(cfg: Config) -> list[dict[str, Any]]:
-    """Cierra en `inventory_ops` las órdenes que `orders.reconcile_late` concilió.
+    """Recoge las órdenes que `orders.reconcile_late` concilió.
 
-    El estado y la auditoría de la orden ya los dejó `orders`; aquí se hace lo
-    mismo que con un resultado normal: validar `m_Data`, guardar la foto «de
-    después» y cerrar la fila de `inventory_ops`.
+    El estado, la foto «de después» y el cierre de `inventory_ops` ya los dejó
+    el finalizador único de `orders` (`audit.commit_order_result`) en su
+    transacción, antes de consumir el `outbox`; aquí solo se devuelven las filas
+    para el recuento del sondeo.
     """
-    closed: list[dict[str, Any]] = []
-    for item in orders.reconcile_late(cfg):
-        order_id = item["order_id"]
-        row = item["row"]
-        if row.get("action") in (SNAPSHOT_ACTION,) + EDIT_ACTIONS:
-            _reopen_inventory_op(cfg, order_id)
-            if row["action"] == SNAPSHOT_ACTION:
-                complete(cfg, order_id, row, item["doc"])
-            else:
-                complete_edit(cfg, order_id, row, item["doc"])
-        closed.append(row)
-    return closed
+    return [item["row"] for item in orders.reconcile_late(cfg)]
 
 
 async def queued_poller(cfg: Config, interval: float = POLL_QUEUED_INTERVAL_SECONDS) -> None:
@@ -765,13 +801,22 @@ async def queued_poller(cfg: Config, interval: float = POLL_QUEUED_INTERVAL_SECO
             continue
 
 
-def pending_orders(cfg: Config, steam64: str) -> list[dict[str, Any]]:
-    """Órdenes `queued` de un jugador, en la forma que consume la interfaz."""
+def pending_orders(
+    cfg: Config, steam64: str, *, with_details: bool = False
+) -> list[dict[str, Any]]:
+    """Órdenes `queued` de un jugador, en la forma que consume la interfaz.
+
+    `actor` sale como **etiqueta de operador** (Steam64, o «panel» en modo
+    password): nunca su IP ni su id de sesión (`BRIEF` 8; el texto completo solo
+    con `audit.view`). Con `with_details=True` se devuelve el texto de auditoría
+    completo, para una ruta cuya sesión tenga `audit.view`.
+    """
     out: list[dict[str, Any]] = []
     for row in audit.player_queued_orders(cfg.db_path, steam64):
         net = _loads_or_none(row.get("net"))
         item_path = _loads_or_none(row.get("item_path"))
         created = row.get("created")
+        actor = str(row.get("actor") or "")
         out.append(
             {
                 "id": row["id"],
@@ -781,7 +826,7 @@ def pending_orders(cfg: Config, steam64: str) -> list[dict[str, Any]]:
                 "path": item_path,
                 "created": created,
                 "created_iso": _iso(created),
-                "actor": row.get("actor") or "",
+                "actor": actor if with_details else orders.operator_label(actor),
                 "detail": row.get("detail") or "",
             }
         )

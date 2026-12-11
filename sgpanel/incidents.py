@@ -24,6 +24,19 @@ Cuatro reglas:
 
 La deduplicación es por (regla, clave de entidad) mientras la incidencia esté
 abierta o vista (índice único parcial en `audit.SCHEMA`).
+
+V3c (SPEC-V3 §10): `panel_while_playing`, «conectado al panel y jugando».
+`evaluate_conflict` cruza sesiones vivas del panel (vistas hace <= 90 s) con
+las dos fuentes de «está jugando» (RCon por GUID, ADM de la generación
+vigente por UID), ambas inyectadas, y mantiene un aviso por episodio con
+`entity_key("player", steam64)`: se abre tras `grace_seconds` de solape
+continuo, se actualiza mientras dure y se resuelve al terminar. Si las dos
+fuentes están caídas la regla no se evalúa. `[conflict] recent_logout_minutes`
+activa un aviso menor (`panel_while_playing_recent`) para quien entra al juego
+poco después de cerrar su sesión del panel. Las fuentes reales las pone el
+integrador: `live_panel_sessions`, `rcon_online_steam64` y `adm_online_steam64`
+las construyen a partir de `sessions.active`, la lista `players` de RCon y
+`admstore.online_uids`.
 """
 
 from __future__ import annotations
@@ -31,14 +44,16 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import json
+import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import audit, identity
+from . import audit, conflict, identity
 from .config import Config
 from .sources import events as events_source
 from .sources import groups as groups_source
@@ -71,6 +86,9 @@ SEVERITY = {
     RULE_BUILD_BLOCKED: "warning",
     RULE_DROP_BLOCKED: "warning",
     RULE_FLAG_EXPIRING: "warning",
+    # V3 §10: el solape es el aviso importante; el del cierre reciente es menor.
+    "panel_while_playing": "critical",
+    "panel_while_playing_recent": "warning",
 }
 
 SEVERITY_VALUES = ("critical", "warning")
@@ -160,6 +178,123 @@ def incident_json(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: Reglas cuya evidencia (IP, sesiones, acciones) es material de auditoría: solo
+#: viaja en la respuesta con `audit.view` (§7 y §10). Espeja
+#: `RULE_PANEL_WHILE_PLAYING`, declarada más abajo con la regla.
+# Las dos reglas del solape llevan sesiones, IP y Steam64 en su evidencia.
+EVIDENCE_RULES: tuple[str, ...] = ("panel_while_playing", "panel_while_playing_recent")
+
+#: Etiqueta de un operador humano cuando no hay nombre visible que dar.
+GENERIC_OPERATOR = "operador"
+
+#: `closed_by` de un cierre humano es el actor de V2/V3
+#: (`routes/orders.actor_text`): `ip=… session=… [steam=…]`.
+_ACTOR_TEXT_RE = re.compile(r"(?:^|\s)(?:ip|session)=")
+_ACTOR_STEAM_RE = re.compile(r"(?:^|\s)steam=(7656119\d{10})(?=\s|$)")
+
+
+def _user_name(db: Path | None, steam64: str) -> str:
+    """Nombre visible del operador en `users`; `''` sin tabla (V2) o sin fila."""
+    if db is None or not steam64:
+        return ""
+    conn = audit.connect(db)
+    try:
+        row = conn.execute("SELECT name FROM users WHERE steam64 = ?", (steam64,)).fetchone()
+    except sqlite3.Error:
+        return ""
+    finally:
+        conn.close()
+    return str(row["name"] or "").strip() if row is not None else ""
+
+
+def operator_label(db: Path | None, closed_by: str) -> str:
+    """Etiqueta de operador para `closed_by`, sin IP ni ID de sesión.
+
+    El texto de un cierre humano es el actor de V2 (`ip=… session=… [steam=…]`).
+    Se reduce al nombre visible del operador; si no hay fila o no hay Steam64
+    (modo password, emergencia), a `operador`. `system` ya es una etiqueta y se
+    queda como está.
+    """
+    text = str(closed_by or "").strip()
+    if not text:
+        return ""
+    if text == CLOSED_BY_SYSTEM:
+        return text
+    match = _ACTOR_STEAM_RE.search(text)
+    if match:
+        return _user_name(db, match.group(1)) or GENERIC_OPERATOR
+    if _ACTOR_TEXT_RE.search(text):
+        return GENERIC_OPERATOR
+    return text  # nunca fue un actor de V2: ya era una etiqueta
+
+
+def _already_serialized(row: dict[str, Any]) -> bool:
+    """¿La fila ya pasó por `incident_json`? (`snapshot`, `seen` y `close` lo hacen.)
+
+    Una fila de `audit.list_incidents`/`get_incident` trae `entity_kind` y
+    `entity_key`; la forma que consume la interfaz trae `entity` y ya no las
+    columnas. Distinguirlas evita serializar dos veces (ronda 2 de Sol,
+    hallazgo P2: la segunda pasada convertía la entidad en `kind="mod"`).
+    """
+    return "entity" in row and "entity_kind" not in row
+
+
+#: Un Steam64 dentro de un texto libre (título de incidencia).
+_STEAM64_IN_TEXT_RE = re.compile(r"(?<!\d)7656119\d{10}(?!\d)")
+
+
+def _redacted_conflict_title(item: dict[str, Any]) -> str:
+    """Título de una regla de conflicto sin Steam64 ajenos a la entidad.
+
+    La proyección de §7 quita `evidence` sin `audit.view`, pero el título se
+    servía tal cual: una fila escrita por una versión anterior del panel (o a
+    mano) podía nombrar la alternativa, y el historial o un `seen`/`close` la
+    devolvían (revisión de Sol R2). Se sustituyen por «otra cuenta» los Steam64
+    del texto que no sean el de la entidad (lo único que una incidencia de
+    `player` ya revela); el resto del título se conserva tal cual.
+    """
+    entity = item.get("entity")
+    own = str(entity.get("steam64") or "") if isinstance(entity, dict) else ""
+    title = str(item.get("title") or "")
+
+    def _keep_own(match: re.Match[str]) -> str:
+        return match.group(0) if match.group(0) == own else "otra cuenta"
+
+    return _STEAM64_IN_TEXT_RE.sub(_keep_own, title)
+
+
+def project(
+    row: dict[str, Any],
+    principal: Any = None,
+    *,
+    db: Path | None = None,
+) -> dict[str, Any]:
+    """Proyección ÚNICA de una incidencia para una sesión (§7).
+
+    La usan la bandeja, la ficha y las respuestas de `seen`/`close`, para que el
+    filtrado no dependa del llamador (hallazgos 7 y 8 de la revisión de Sol):
+
+    - `evidence` de las reglas de `EVIDENCE_RULES` solo con `audit.view`; sin él
+      el bloque no aparece y el resto de la incidencia se sirve igual.
+    - `title` de esas reglas sin `audit.view` se recompone con la cuenta del
+      panel (`_redacted_conflict_title`): el título guardado no es una vía para
+      ver otra cuenta (revisión de Sol R2).
+    - `closed_by` sin `audit.view` se reduce a `operator_label`: nombre del
+      operador o `system`, nunca IP, ID de sesión ni Steam64.
+
+    Serializa una sola vez: si la fila ya viene de `incident_json`, redacta
+    sobre ese objeto (que ya tiene `entity`) sin volver a serializarla.
+    """
+    item = dict(row) if _already_serialized(row) else incident_json(row)
+    can_audit = bool(principal is not None and principal.has("audit.view"))
+    if not can_audit:
+        if item.get("rule") in EVIDENCE_RULES:
+            item.pop("evidence", None)
+            item["title"] = _redacted_conflict_title(item)
+        item["closed_by"] = operator_label(db, str(item.get("closed_by") or ""))
+    return item
+
+
 def _payload(row: dict[str, Any]) -> dict[str, Any]:
     try:
         doc = json.loads(row.get("payload") or "{}")
@@ -188,6 +323,76 @@ def _hours(value: float) -> str:
     return f"{value:.1f}".rstrip("0").rstrip(".")
 
 
+def _open_or_touch_incident(
+    db_path: Path,
+    *,
+    rule: str,
+    kind: str,
+    key: str,
+    title: str,
+    evidence: dict[str, Any],
+    now: float,
+    reopen: bool = True,
+    first_event_at: float | None = None,
+    last_event_at: float | None = None,
+) -> bool:
+    """Abre si no había incidencia activa; si la había, actualiza. True = abierta.
+
+    `reopen=False`: si esa (regla, entidad) ya se cerró a mano, no se vuelve a
+    abrir (las reglas de evento no deben resucitar lo que un admin cerró).
+
+    `first_event_at`/`last_event_at` son la hora del evento (reglas de evento)
+    o de la detección (reglas de estado); si no se pasan, quedan sin tocar.
+    """
+    active = audit.find_active_incident(db_path, rule, key)
+    if active is None:
+        if not reopen and audit.find_incident(db_path, rule, key) is not None:
+            return False
+        audit.create_incident(
+            db_path,
+            rule=rule,
+            severity=SEVERITY[rule],
+            entity_kind=kind,
+            entity_key=key,
+            title=title,
+            evidence=evidence,
+            at=now,
+            first_event_at=first_event_at,
+            last_event_at=last_event_at,
+        )
+        return True
+    audit.touch_incident(
+        db_path,
+        int(active["id"]),
+        title=title,
+        evidence=evidence,
+        at=now,
+        first_event_at=first_event_at,
+        last_event_at=last_event_at,
+    )
+    return False
+
+
+def _close_incident(db_path: Path, incident: dict[str, Any], now: float, *, note: str) -> None:
+    """Cierra una incidencia en nombre del sistema y lo audita."""
+    audit.close_incident(
+        db_path,
+        int(incident["id"]),
+        by=CLOSED_BY_SYSTEM,
+        note=note,
+        at=now,
+    )
+    audit.log(
+        db_path,
+        "incident_auto_close",
+        actor="system",
+        target=f"incident:{incident['id']}",
+        result="ok",
+        detail=f"regla={incident['rule']} {note}",
+        at=now,
+    )
+
+
 class Engine:
     """Ingesta + evaluación de reglas. Un `threading.Lock` serializa los ciclos."""
 
@@ -199,6 +404,7 @@ class Engine:
         rcon: Callable[[], tuple[list[Any], str]] | None = None,
         groups_reader: Callable[[], groups_source.GroupsState] | None = None,
         clock: Callable[[], float] | None = None,
+        conflict_source: Callable[[float], ConflictInputs] | None = None,
     ):
         self.cfg = cfg
         self.events = events
@@ -208,6 +414,10 @@ class Engine:
         self._lock = threading.Lock()
         self.evaluated_at: float | None = None
         self._rules: list[dict[str, Any]] = self._default_rules()
+        # V3c §10: sin proveedor la regla no se evalúa ni aparece en `rules()`
+        # (así el panel V2 que todavía no la cablea sigue igual).
+        self._conflict_source = conflict_source
+        self._conflict_rules: list[dict[str, Any]] = _default_conflict_rules(cfg)
         self._ingest: dict[str, Any] = {
             "status": "missing",
             "dir": None,
@@ -238,7 +448,14 @@ class Engine:
                 return
 
     def rules(self) -> list[dict[str, Any]]:
-        return [dict(item) for item in self._rules]
+        items = [dict(item) for item in self._rules]
+        if self._conflict_source is not None:
+            items += [dict(item) for item in self._conflict_rules]
+        return items
+
+    def conflict_rules(self) -> list[dict[str, Any]]:
+        """Estado de la regla de §10 (aunque no haya proveedor configurado)."""
+        return [dict(item) for item in self._conflict_rules]
 
     def ingest(self) -> dict[str, Any]:
         return dict(self._ingest)
@@ -255,7 +472,11 @@ class Engine:
 
     # -- ciclo ------------------------------------------------------------
     def evaluate(self, now: float | None = None) -> dict[str, Any]:
-        """Un ciclo completo: ingesta incremental y las cuatro reglas."""
+        """Un ciclo completo: ingesta incremental y las reglas.
+
+        Las cuatro reglas de la bandeja de V2c y, si el integrador dio
+        `conflict_source`, la de §10 «conectado al panel y jugando».
+        """
         now = self._clock() if now is None else float(now)
         with self._lock:
             if self.events is not None:
@@ -272,14 +493,23 @@ class Engine:
             flag_opened, flag_closed = self._rule_flag_expiring(gstate, now)
             opened += flag_opened
             closed += flag_closed
+            conflict_result: dict[str, Any] | None = None
+            if self._conflict_source is not None:
+                conflict_result = evaluate_conflict(self.cfg, now, self._conflict_source(now))
+                self._conflict_rules = [dict(item) for item in conflict_result["rules"]]
+                opened += conflict_result["opened"]
+                closed += conflict_result["closed"]
             self.evaluated_at = now
-            return {
+            summary = {
                 "at": now,
                 "at_iso": iso(now),
                 "opened": opened,
                 "closed": closed,
                 "ingest": dict(self._ingest),
             }
+            if conflict_result is not None:
+                summary["conflict"] = conflict_result
+            return summary
 
     # -- reglas -----------------------------------------------------------
     def _open_or_touch(
@@ -297,57 +527,23 @@ class Engine:
     ) -> bool:
         """Abre si no había incidencia activa; si la había, actualiza. True = abierta.
 
-        `reopen=False`: si esa (regla, entidad) ya se cerró a mano, no se vuelve a
-        abrir (las reglas de evento no deben resucitar lo que un admin cerró).
-
-        `first_event_at`/`last_event_at` son la hora del evento (reglas de evento)
-        o de la detección (reglas de estado); si no se pasan, quedan sin tocar.
+        Ver `_open_or_touch_incident` (la regla de §10 usa la misma pieza).
         """
-        active = audit.find_active_incident(self.cfg.db_path, rule, key)
-        if active is None:
-            if not reopen and audit.find_incident(self.cfg.db_path, rule, key) is not None:
-                return False
-            audit.create_incident(
-                self.cfg.db_path,
-                rule=rule,
-                severity=SEVERITY[rule],
-                entity_kind=kind,
-                entity_key=key,
-                title=title,
-                evidence=evidence,
-                at=now,
-                first_event_at=first_event_at,
-                last_event_at=last_event_at,
-            )
-            return True
-        audit.touch_incident(
+        return _open_or_touch_incident(
             self.cfg.db_path,
-            int(active["id"]),
+            rule=rule,
+            kind=kind,
+            key=key,
             title=title,
             evidence=evidence,
-            at=now,
+            now=now,
+            reopen=reopen,
             first_event_at=first_event_at,
             last_event_at=last_event_at,
         )
-        return False
 
     def _close(self, incident: dict[str, Any], now: float, *, note: str) -> None:
-        audit.close_incident(
-            self.cfg.db_path,
-            int(incident["id"]),
-            by=CLOSED_BY_SYSTEM,
-            note=note,
-            at=now,
-        )
-        audit.log(
-            self.cfg.db_path,
-            "incident_auto_close",
-            actor="system",
-            target=f"incident:{incident['id']}",
-            result="ok",
-            detail=f"regla={incident['rule']} {note}",
-            at=now,
-        )
+        _close_incident(self.cfg.db_path, incident, now, note=note)
 
     def _close_active(self, rule: str, now: float, *, note: str = "condición resuelta") -> int:
         count = 0
@@ -672,6 +868,626 @@ class Engine:
             "evaluated_at": self.evaluated_at,
             "evaluated_iso": iso(self.evaluated_at),
         }
+
+
+# -- regla «conectado al panel y jugando» (SPEC-V3 §10) ----------------------
+
+RULE_PANEL_WHILE_PLAYING = "panel_while_playing"
+#: Aviso menor opcional (`[conflict] recent_logout_minutes > 0`): alguien entra
+#: al juego menos de N minutos después de cerrar su sesión del panel.
+RULE_PANEL_WHILE_PLAYING_RECENT = "panel_while_playing_recent"
+
+CONFLICT_RULE_ORDER = (RULE_PANEL_WHILE_PLAYING, RULE_PANEL_WHILE_PLAYING_RECENT)
+
+#: Clave de `audit.kv` con el inicio del episodio de solape de un Steam64
+#: mientras todavía no se ha abierto la incidencia. En cuanto la incidencia
+#: existe, el inicio canónico es su `first_event_at`/`evidence["overlap"]`; la
+#: clave se borra al terminar el episodio. Persistirla hace que un reinicio del
+#: panel a mitad de la ventana de gracia no reinicie la cuenta.
+EPISODE_KEY_PREFIX = "incidents_conflict:episode:"
+
+#: Tope de filas de auditoría que se copian a la evidencia (el resto se cuenta).
+CONFLICT_ACTIONS_LIMIT = 100
+
+RECENT_LOGOUT_DISABLED_REASON = (
+    "recent_logout_minutes = 0: el aviso menor está desactivado"
+)
+
+
+@dataclass(frozen=True)
+class PanelLogout:
+    """Sesión del panel que ya se cerró (§10, aviso menor).
+
+    La construye el integrador a partir de `user_sessions` (`ended_at` no
+    nulo); este módulo no lee la tabla de sesiones.
+    """
+
+    session_id: str
+    steam64: str
+    ended_at: float
+
+
+@dataclass(frozen=True)
+class GameJoin:
+    """Conexión al juego de un Steam64 (evento `connected` del ADM)."""
+
+    steam64: str
+    at: float
+
+
+@dataclass(frozen=True)
+class ConflictInputs:
+    """Fuentes de un ciclo de la regla, todas inyectadas (§10 y §13).
+
+    - `sessions`: sesiones vivas del panel, ya filtradas por el llamador
+      (`ended_at IS NULL` y `now - last_seen <= 90 s`); ver
+      `live_panel_sessions`. Basta con que tengan `session_id`, `steam64` y,
+      opcionalmente, `kind`, `ip`, `created_at`, `last_activity`.
+    - `online_rcon` / `online_adm`: Steam64 online según cada fuente, o `None`
+      si esa fuente está caída. Ver `rcon_online_steam64` y
+      `adm_online_steam64`.
+    - `perms_of`: permisos concedidos a un Steam64 (los del dueño son
+      implícitos; `owners` es aparte).
+    - `owners`: Steam64 de los dueños (`[auth] owner_steam64`).
+    - `health`: salud de cada fuente por nombre (`rcon`, `adm`): `ok`, `missing`,
+      `stale`, `error`... Vacía = se deduce de `online_*`.
+    - `linked`: cuentas alternativas de juego (BRIEF H5 §3): dado un Steam64,
+      las **demás** cuentas de su grupo (las que declaró como alternativa y la
+      que lo declaró a él). La sesión del panel de A cuenta como todo su grupo.
+      `None` = sin alternativas declaradas.
+    - `recent_logouts` / `game_joins`: solo para el aviso menor; vacías si
+      `recent_logout_minutes = 0`.
+    """
+
+    sessions: Sequence[Any] = ()
+    online_rcon: set[str] | None = None
+    online_adm: set[str] | None = None
+    perms_of: Callable[[str], frozenset[str]] | None = None
+    owners: frozenset[str] = frozenset()
+    health: Mapping[str, str] = field(default_factory=dict)
+    recent_logouts: Sequence[PanelLogout] = ()
+    game_joins: Sequence[GameJoin] = ()
+    linked: Callable[[str], frozenset[str]] | None = None
+
+
+def scope_filter(
+    cfg_conflict: Any,
+    perms_of: Callable[[str], frozenset[str]] | None,
+    owners: Iterable[str] = (),
+) -> Callable[[str], bool]:
+    """`in_scope` de §10 según `[conflict] scope` e `include_owner`.
+
+    - `scope = "privileged"`: cuentas con algún permiso concedido o dueñas.
+    - `scope = "all"`: cualquiera con sesión.
+    - `include_owner = false`: el dueño queda fuera aunque sea privilegiado.
+
+    Un Steam64 vacío (sesión de emergencia, §12) nunca está en alcance. Con
+    `scope = "privileged"` y sin lector de permisos no hay nadie en alcance:
+    el fallo es del lado seguro (no se alerta de lo que no se sabe).
+    """
+    scope = str(getattr(cfg_conflict, "scope", "") or "").strip().lower()
+    include_owner = bool(getattr(cfg_conflict, "include_owner", False))
+    owner_set = {str(item) for item in owners if str(item)}
+
+    def in_scope(steam64: str) -> bool:
+        if not steam64:
+            return False
+        is_owner = steam64 in owner_set
+        if is_owner and not include_owner:
+            return False
+        if scope == "all" or is_owner:
+            return True
+        if perms_of is None:
+            return False
+        return bool(perms_of(steam64))
+
+    return in_scope
+
+
+def _online_from(
+    steam64s: Iterable[str],
+    online: Iterable[str] | None,
+    convert,
+    *,
+    case_insensitive: bool = False,
+) -> set[str] | None:
+    """Cruza candidatos Steam64 con un conjunto de UIDs/GUID online (None = caída)."""
+    if online is None:
+        return None
+    raw = {str(item).strip() for item in online if str(item).strip()}
+    known = {item.lower() for item in raw} if case_insensitive else raw
+    found: set[str] = set()
+    for steam64 in dict.fromkeys(str(item) for item in steam64s):
+        if not steam64:
+            continue
+        try:
+            key = convert(steam64)
+        except identity.IdentityError:
+            continue
+        if (key.lower() if case_insensitive else key) in known:
+            found.add(steam64)
+    return found
+
+
+def rcon_online_steam64(
+    steam64s: Iterable[str], online_guids: Iterable[str] | None
+) -> set[str] | None:
+    """Steam64 de `steam64s` que están online según los GUID de RCon (§10).
+
+    `online_guids is None` = RCon caído → `None` (la fuente no habla). Se
+    compara sin distinguir mayúsculas: el GUID de BattlEye es hexadecimal y la
+    lista `players` no garantiza el caso.
+    """
+    return _online_from(
+        steam64s, online_guids, identity.steam64_to_guid, case_insensitive=True
+    )
+
+
+def adm_online_steam64(
+    steam64s: Iterable[str], online_uids: Iterable[str] | None
+) -> set[str] | None:
+    """Steam64 de `steam64s` que están online según los UID del ADM (§9 y §10).
+
+    `online_uids is None` = ADM sin datos de la generación vigente → `None`.
+    El UID del motor es base64: la comparación distingue mayúsculas.
+    """
+    return _online_from(steam64s, online_uids, identity.steam64_to_uid)
+
+
+def live_panel_sessions(cfg: Config, now: float) -> list[Any]:
+    """Sesiones vivas del panel (§10): abiertas y vistas hace <= 90 s.
+
+    Azúcar para el integrador; la regla recibe la lista ya hecha.
+    """
+    from . import sessions as session_store  # otro carril; import perezoso
+
+    return session_store.active(
+        cfg.db_path, float(now), seen_within_s=conflict.LIVE_SEEN_WITHIN_S
+    )
+
+
+def _default_conflict_rules(cfg: Config) -> list[dict[str, Any]]:
+    """Estado de las dos reglas de §10, en el orden de `CONFLICT_RULE_ORDER`."""
+    recent = int(getattr(cfg.conflict, "recent_logout_minutes", 0) or 0)
+    spec: dict[str, tuple[bool, str]] = {
+        RULE_PANEL_WHILE_PLAYING: (True, "sin evaluar todavía"),
+        RULE_PANEL_WHILE_PLAYING_RECENT: (
+            recent > 0,
+            "" if recent > 0 else RECENT_LOGOUT_DISABLED_REASON,
+        ),
+    }
+    return [
+        {
+            "rule": rule,
+            "severity": SEVERITY[rule],
+            "available": spec[rule][0],
+            "reason": spec[rule][1],
+        }
+        for rule in CONFLICT_RULE_ORDER
+    ]
+
+
+def _set_rule_state(states: list[dict[str, Any]], rule: str, *, available: bool, reason: str) -> None:
+    for item in states:
+        if item["rule"] == rule:
+            item["available"] = available
+            item["reason"] = reason
+            return
+
+
+def _source_health(inputs: ConflictInputs) -> dict[str, str]:
+    """Salud de las fuentes: la inyectada o, si no, deducida de `online_*`."""
+    provided = inputs.health or {}
+    out: dict[str, str] = {}
+    for name, online in (("rcon", inputs.online_rcon), ("adm", inputs.online_adm)):
+        value = str(provided.get(name) or "").strip().lower()
+        out[name] = value or ("ok" if online is not None else "unavailable")
+    return out
+
+
+def _down_reason(health: Mapping[str, str]) -> str:
+    parts = [
+        f"{label} ({health.get(name) or 'unavailable'})"
+        for name, label in (("rcon", "RCon caído"), ("adm", "ADM sin datos"))
+    ]
+    return f"{' y '.join(parts)}: la regla no se evalúa"
+
+
+def _episode_starts(db_path: Path) -> dict[str, float]:
+    """Inicios de episodio guardados en `audit.kv` (Steam64 → epoch)."""
+    audit.init_db(db_path)
+    conn = audit.connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT key, value FROM kv WHERE key LIKE ?",
+            (EPISODE_KEY_PREFIX + "%",),
+        ).fetchall()
+    finally:
+        conn.close()
+    starts: dict[str, float] = {}
+    for row in rows:
+        steam64 = str(row[0])[len(EPISODE_KEY_PREFIX) :]
+        if not steam64:
+            continue
+        try:
+            starts[steam64] = float(row[1])
+        except (TypeError, ValueError):
+            continue
+    return starts
+
+
+def _set_episode(db_path: Path, steam64: str, start: float) -> None:
+    audit.set_state(db_path, EPISODE_KEY_PREFIX + steam64, str(float(start)))
+
+
+def _clear_episode(db_path: Path, steam64: str) -> None:
+    audit.init_db(db_path)
+    conn = audit.connect(db_path)
+    try:
+        conn.execute("DELETE FROM kv WHERE key = ?", (EPISODE_KEY_PREFIX + steam64,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _session_actions(
+    db_path: Path, session_ids: Sequence[str], since: float, until: float
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Acciones auditadas de esas sesiones en `[since, until]`.
+
+    Devuelve `(filas, total, truncado)`; las filas van en orden cronológico y,
+    si hay más de `CONFLICT_ACTIONS_LIMIT`, se quedan las más recientes.
+    """
+    ids = [str(item) for item in dict.fromkeys(session_ids) if str(item)]
+    if not ids:
+        return ([], 0, False)
+    audit.init_db(db_path)
+    marks = ",".join("?" * len(ids))
+    conn = audit.connect(db_path)
+    try:
+        total = int(
+            conn.execute(
+                f"SELECT COUNT(*) FROM audit WHERE session_id IN ({marks}) "
+                "AND at >= ? AND at <= ?",
+                (*ids, float(since), float(until)),
+            ).fetchone()[0]
+        )
+        rows = conn.execute(
+            f"SELECT at, action, target, result, detail, session_id FROM audit "
+            f"WHERE session_id IN ({marks}) AND at >= ? AND at <= ? "
+            "ORDER BY at DESC, id DESC LIMIT ?",
+            (*ids, float(since), float(until), CONFLICT_ACTIONS_LIMIT),
+        ).fetchall()
+    finally:
+        conn.close()
+    items = [
+        {
+            "at": float(row["at"]),
+            "at_iso": iso(row["at"]),
+            "action": str(row["action"]),
+            "target": str(row["target"]),
+            "result": str(row["result"]),
+            "detail": str(row["detail"]),
+            "session_id": str(row["session_id"]),
+        }
+        for row in reversed(rows)
+    ]
+    return (items, total, total > len(items))
+
+
+def _sessions_json(overlap: conflict.Overlap, sessions: Sequence[Any]) -> list[dict[str, Any]]:
+    """Datos de sesión que van a la evidencia (sin tokens, §5)."""
+    by_id = {str(getattr(item, "session_id", "")): item for item in sessions}
+    out: list[dict[str, Any]] = []
+    for session_id in overlap.session_ids:
+        session = by_id.get(session_id)
+        if session is None:
+            continue
+        out.append(
+            {
+                "session_id": session_id,
+                "kind": str(getattr(session, "kind", "") or ""),
+                "ip": str(getattr(session, "ip", "") or ""),
+                "created_at": float(getattr(session, "created_at", 0.0) or 0.0),
+                "last_activity": float(getattr(session, "last_activity", 0.0) or 0.0),
+            }
+        )
+    return out
+
+
+def _conflict_evidence(
+    cfg: Config,
+    overlap: conflict.Overlap,
+    inputs: ConflictInputs,
+    start: float,
+    now: float,
+    health: Mapping[str, str],
+) -> dict[str, Any]:
+    sessions = _sessions_json(overlap, inputs.sessions)
+    actions, total, truncated = _session_actions(
+        cfg.db_path, [item["session_id"] for item in sessions], start, now
+    )
+    return {
+        "steam64": overlap.steam64,
+        # BRIEF H5 §3: con qué cuentas del grupo está jugando. `steam64` es la
+        # cuenta del panel (a la que se asocia la incidencia); `playing` dice qué
+        # cuenta del grupo está online y `playing_alts`, cuáles son alternativas.
+        "playing": list(overlap.accounts) or [overlap.steam64],
+        "playing_alts": [item for item in overlap.accounts if item != overlap.steam64],
+        "sources": list(overlap.sources),
+        "health": dict(health),
+        "ips": sorted({item["ip"] for item in sessions if item["ip"]}),
+        "sessions": sessions,
+        "overlap": {
+            "first_at": float(start),
+            "first_iso": iso(start),
+            "last_at": float(now),
+            "last_iso": iso(now),
+            "seconds": round(float(now) - float(start), 3),
+        },
+        "actions": actions,
+        "actions_total": int(total),
+        "actions_truncated": bool(truncated),
+        "checked_at": float(now),
+        "checked_iso": iso(now),
+    }
+
+
+def _open_once(
+    db_path: Path,
+    *,
+    rule: str,
+    kind: str,
+    key: str,
+    title: str,
+    evidence: dict[str, Any],
+    now: float,
+    first_event_at: float | None = None,
+    last_event_at: float | None = None,
+) -> bool:
+    """Abre una incidencia solo si esa (regla, entidad) no tiene historia activa.
+
+    Para reglas de evento que no deben resucitar lo que un admin cerró ni
+    volver a tocarse en cada ciclo (`build_blocked_daily` no lo usa: agrega).
+    """
+    if audit.find_active_incident(db_path, rule, key) is not None:
+        return False
+    if audit.find_incident(db_path, rule, key) is not None:
+        return False
+    audit.create_incident(
+        db_path,
+        rule=rule,
+        severity=SEVERITY[rule],
+        entity_kind=kind,
+        entity_key=key,
+        title=title,
+        evidence=evidence,
+        at=now,
+        first_event_at=first_event_at,
+        last_event_at=last_event_at,
+    )
+    return True
+
+
+def _recent_logout_evidence(
+    logout: PanelLogout, joined_at: float, window_s: float, now: float, playing: str = ""
+) -> dict[str, Any]:
+    delay = float(joined_at) - float(logout.ended_at)
+    return {
+        "steam64": logout.steam64,
+        "session_id": logout.session_id,
+        # BRIEF H5 §3: con qué cuenta del grupo entró al juego (la del panel o
+        # una alternativa declarada por ella).
+        "playing": playing or logout.steam64,
+        "playing_alt": bool(playing) and playing != logout.steam64,
+        "logout_at": float(logout.ended_at),
+        "logout_iso": iso(logout.ended_at),
+        "joined_at": float(joined_at),
+        "joined_iso": iso(joined_at),
+        "delay_s": round(delay, 3),
+        "window_s": float(window_s),
+        "checked_at": float(now),
+        "checked_iso": iso(now),
+    }
+
+
+def _conflict_title(overlap: conflict.Overlap) -> str:
+    """Título de la incidencia: solo la cuenta del panel (`incidents.view`).
+
+    Qué cuenta del grupo está jugando es dato de la evidencia, que §7 reserva a
+    `audit.view`: el título no debe enseñarlo a quien solo ve la bandeja
+    (revisión de Sol R1). Tampoco depende de la alternativa, así que el título de
+    un episodio no cambia cuando cambia la cuenta que juega.
+    """
+    return f"Conectado al panel y jugando: {overlap.steam64}"
+
+
+def evaluate_conflict(cfg: Config, now: float, inputs: ConflictInputs) -> dict[str, Any]:
+    """Un ciclo de la regla `panel_while_playing` (§10). Devuelve el resumen.
+
+    Función pura respecto a las fuentes: no lee el reloj (`now` inyectado), ni
+    RCon, ni el ADM. Solo escribe en `panel.db` (incidencias y `kv` para el
+    inicio del episodio). El llamador pasa las fuentes reales; ver
+    `live_panel_sessions`, `rcon_online_steam64` y `adm_online_steam64`.
+
+    - Un `Overlap` por Steam64: se abre tras `grace_seconds` de solape
+      observado continuo, se actualiza mientras dure y se resuelve cuando la
+      sesión deja de estar viva o el jugador ya no consta online.
+    - Las cuentas alternativas (`inputs.linked`, BRIEF H5 §3) forman un grupo en
+      los dos sentidos: la sesión del panel de A salta con A o con cualquier
+      cuenta de su grupo online. La incidencia queda asociada a A (la cuenta del
+      panel) y su evidencia dice con qué cuenta se está jugando.
+    - Si las dos fuentes están caídas (`overlaps` devuelve `None`) la regla no
+      se evalúa: no abre, no cierra y **no** reinicia los episodios en curso.
+    - `recent_logout_minutes > 0`: aviso menor de severidad `warning` cuando
+      alguien entra al juego menos de N minutos después de cerrar su sesión del
+      panel; es una regla de evento y solo la cierra un admin.
+    """
+    now = float(now)
+    in_scope = scope_filter(cfg.conflict, inputs.perms_of, inputs.owners)
+    found = conflict.overlaps(
+        inputs.sessions, inputs.online_rcon, inputs.online_adm, in_scope, inputs.linked
+    )
+    health = _source_health(inputs)
+    states = _default_conflict_rules(cfg)
+    summary: dict[str, Any] = {
+        "at": now,
+        "at_iso": iso(now),
+        "evaluated": found is not None,
+        "opened": 0,
+        "closed": 0,
+        "health": health,
+        "overlaps": [],
+        "minor": [],
+        "rules": states,
+    }
+
+    # El aviso menor no depende de la salud de las dos fuentes online: se
+    # alimenta de los eventos `connected` del ADM inyectados (si el ADM está
+    # caído, la lista de conexiones llega vacía y no hay aviso). Por eso se
+    # evalúa también cuando la regla principal no se puede evaluar.
+    _evaluate_recent_logout(cfg, now, inputs, in_scope, summary, states)
+
+    if found is None:
+        _set_rule_state(
+            states,
+            RULE_PANEL_WHILE_PLAYING,
+            available=True,
+            reason=_down_reason(health),
+        )
+        return summary
+    _set_rule_state(states, RULE_PANEL_WHILE_PLAYING, available=True, reason="")
+
+    db = cfg.db_path
+    grace = float(cfg.conflict.grace_seconds)
+    episodes = _episode_starts(db)
+    keep: set[str] = set()
+
+    for overlap in found:
+        key = entity_key("player", overlap.steam64)
+        keep.add(key)
+        start = episodes.pop(overlap.steam64, None)
+        if start is None:
+            start = now
+            _set_episode(db, overlap.steam64, start)
+        alerted = (now - start) >= grace
+        summary["overlaps"].append(
+            {
+                "steam64": overlap.steam64,
+                "session_ids": list(overlap.session_ids),
+                "sources": list(overlap.sources),
+                "playing": list(overlap.accounts),
+                "start_at": float(start),
+                "start_iso": iso(start),
+                "alerted": alerted,
+            }
+        )
+        if not alerted:
+            continue
+        evidence = _conflict_evidence(cfg, overlap, inputs, start, now, health)
+        if _open_or_touch_incident(
+            db,
+            rule=RULE_PANEL_WHILE_PLAYING,
+            kind="player",
+            key=key,
+            title=_conflict_title(overlap),
+            evidence=evidence,
+            now=now,
+            first_event_at=start,
+            last_event_at=now,
+        ):
+            summary["opened"] += 1
+
+    # Episodios que ya no se ven: terminó el solape (o salió del alcance).
+    for steam64 in list(episodes):
+        _clear_episode(db, steam64)
+    summary["closed"] = _close_conflict_incidents(cfg, keep, now)
+    return summary
+
+
+def _close_conflict_incidents(cfg: Config, keep: set[str], now: float) -> int:
+    """Cierra las incidencias de la regla cuyo episodio ya no está en curso."""
+    closed = 0
+    for incident in audit.active_incidents(cfg.db_path, RULE_PANEL_WHILE_PLAYING):
+        if incident["entity_key"] in keep:
+            continue
+        _close_incident(cfg.db_path, incident, now, note="el solape terminó")
+        closed += 1
+    return closed
+
+
+def _evaluate_recent_logout(
+    cfg: Config,
+    now: float,
+    inputs: ConflictInputs,
+    in_scope: Callable[[str], bool],
+    summary: dict[str, Any],
+    states: list[dict[str, Any]],
+) -> None:
+    """Aviso menor opcional: del panel al juego con menos de N minutos (§10)."""
+    minutes = int(getattr(cfg.conflict, "recent_logout_minutes", 0) or 0)
+    if minutes <= 0:
+        _set_rule_state(
+            states,
+            RULE_PANEL_WHILE_PLAYING_RECENT,
+            available=False,
+            reason=RECENT_LOGOUT_DISABLED_REASON,
+        )
+        return
+    window_s = float(minutes) * 60.0
+    _set_rule_state(states, RULE_PANEL_WHILE_PLAYING_RECENT, available=True, reason="")
+
+    joins_by_steam: dict[str, list[float]] = {}
+    for join in inputs.game_joins:
+        steam64 = str(getattr(join, "steam64", "") or "")
+        if steam64:
+            joins_by_steam.setdefault(steam64, []).append(float(join.at))
+
+    for logout in inputs.recent_logouts:
+        steam64 = str(getattr(logout, "steam64", "") or "")
+        if not steam64 or not in_scope(steam64):
+            continue
+        ended = float(logout.ended_at)
+        # BRIEF H5 §3: el grupo de la cuenta del panel, en los dos sentidos. El
+        # aviso queda asociado a la cuenta del panel (la de la sesión cerrada) y
+        # la evidencia dice con qué cuenta del grupo se entró al juego.
+        candidates = sorted(
+            (at, account)
+            for account in conflict.account_group(steam64, inputs.linked)
+            for at in joins_by_steam.get(account, ())
+            if 0.0 <= at - ended < window_s
+        )
+        if not candidates:
+            continue
+        joined_at, playing = candidates[0]
+        key = entity_key("player", steam64, suffix=f"logout:{logout.session_id}")
+        evidence = _recent_logout_evidence(logout, joined_at, window_s, now, playing)
+        summary["minor"].append(
+            {
+                "steam64": steam64,
+                "session_id": logout.session_id,
+                "playing": playing,
+                "joined_at": joined_at,
+                "delay_s": evidence["delay_s"],
+            }
+        )
+        title = (
+            f"Salió del panel y entró al juego {evidence['delay_s']:.0f} s después: {steam64}"
+        )
+        # Sin la cuenta que jugó en el título (revisión de Sol R1): eso va en la
+        # evidencia, que solo se sirve con `audit.view`.
+        if _open_once(
+            cfg.db_path,
+            rule=RULE_PANEL_WHILE_PLAYING_RECENT,
+            kind="player",
+            key=key,
+            title=title,
+            evidence=evidence,
+            now=now,
+            first_event_at=joined_at,
+            last_event_at=now,
+        ):
+            summary["opened"] += 1
 
 
 # -- acciones de la API ------------------------------------------------------

@@ -1,0 +1,38 @@
+******************************************************************************
+AdminLog started on 2026-12-03 at 18:00:00
+18:00:01 | Player "Dev" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=) is connecting
+18:00:02 | Player "Dev" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<8090.86, 3332.24, 6.66>) is connected
+18:00:05 | Player "Dev" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<8089.30, 3332.20, 6.63>) performed EmoteThroat
+18:00:10 | [StorageLog] [ACTION] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] ActionOpenBarrel on Barrel_Blue [<8089.3, 3332.2, 6.63>] at a distance of [1.55943] m.
+18:00:11 | [StorageLog] [DETACH] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] SparkPlug from PowerGenerator [<8089.3, 3332.2, 6.63>] (attached:SparkPlug) TO CHARACTER (hands) at a distance of [1.6641] m.
+18:00:12 | [StorageLog] [ATTACH] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] SparkPlug from CHARACTER (hands) TO PowerGenerator [<8089.3, 3332.2, 6.63>] (attached:SparkPlug) at a distance of [1.6641] m.
+18:00:13 | [StorageLog] [PICKUP] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] Apple (125/125) from ground [<8089.31, 3332.18, 6.60>] TO CHARACTER (hands) at a distance of [1.41422] m.
+18:00:14 | [StorageLog] [DROP] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] Ammo_762x39 (20/20) from CHARACTER (hands) TO ground [<8089.30, 3332.19, 6.61>] at a distance of [0.00299072] m.
+18:00:15 | [StorageLog] [TAKE] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] Mag_AKM_30Rnd (30/30) from WoodenCrate [<8089.29, 3332.21, 6.62>] (cargo) TO CHARACTER (cargo) at a distance of [1.2] m.
+18:00:16 | [StorageLog] [PUT] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] Ammo_762x39 (20/20) from CHARACTER (hands) TO Barrel_Blue [<8089.3, 3332.2, 6.63>] (cargo) at a distance of [1.1] m.
+18:00:17 | [StorageLog] [MOVE] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] Apple (125/125) from WoodenCrate [<8089.29, 3332.21, 6.62>] (cargo) TO ground [<8089.30, 3332.19, 6.61>] at a distance of [1.58136] / [0.016191] m.
+18:00:18 | [StorageLog] [MOVE?nearest] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] WoodenCrate +1 items inside from UndergroundStash [<8089.29, 3332.21, 6.62>] (cargo) TO ground [<8089.30, 3332.19, 6.61>] at a distance of [1.80407] / [1.80278] m.
+18:00:19 | [StorageLog] [DROP] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] Rag (1/1) from CHARACTER (hands) TO ground [<8089.30, 3332.19, 6.61>] at a distance of [0.5] m. [SUSPICIOUS]
+18:00:20 | [StorageLog] [FLIP] [76561190000000001] "Dev" [<8089.30, 3332.20, 6.63>] Fence from ground [<8089.30, 3332.19, 6.61>] TO ground [<8089.31, 3332.18, 6.60>] at a distance of [2.0] m.
+18:00:50 | Player "Dev" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4179.6, 7403.3, 288.4>)[HP: 87.5] hit by FallDamageHealth
+18:01:00 | Player "Dev" (DEAD) (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4179.6, 7403.3, 288.4>)[HP: 0] hit by FallDamageHealth
+18:01:00 | Player "Dev" (DEAD) (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4179.6, 7403.3, 288.4>) died. Stats> Water: 1234 Energy: 1234 Bleed sources: 0
+18:02:00 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) killed by Player "Ana" (id=aCmkbGGjbvoEOXGJd7ayb9tbbk1JaGudM2p8oG7rLwg= pos=<12940.1, 8410.2, 6.1>) with AKM from 45.2 meters
+18:02:05 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) killed by ZmbM_CitizenASkinny_Blue
+18:02:10 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) hit by Player "Ana" (id=aCmkbGGjbvoEOXGJd7ayb9tbbk1JaGudM2p8oG7rLwg= pos=<12940.1, 8410.2, 6.1>) into Head(0) for 35 damage (Bullet_762x39) with AKM from 45 meters
+18:02:15 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) hit by Infected into LeftArm(0) for 10 damage
+18:02:20 | Player "Ana" (id=aCmkbGGjbvoEOXGJd7ayb9tbbk1JaGudM2p8oG7rLwg= pos=<12940.1, 8410.2, 6.1>) committed suicide
+18:02:30 | Player "Berto" (DEAD) (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) bled out
+18:02:40 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) is unconscious
+18:02:45 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) regained consciousness
+18:02:50 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) placed FenceKit
+18:02:55 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) Built WoodenWall on Fence with Hammer
+18:03:00 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) Dismantled WoodenWall from Fence with Hammer
+18:03:05 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) Folded Fence
+18:03:10 | Player "Ana" (id=aCmkbGGjbvoEOXGJd7ayb9tbbk1JaGudM2p8oG7rLwg= pos=<12940.1, 8410.2, 6.1>) has been disconnected
+18:04:00 | [COT] tick 4242
+18:04:01 | [UpdateCheck] v1.2.3 disponible
+esto no es una linea del ADM
+18:04:02 | basura sin estructura
+18:04:03 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<1.0, 2.0, 3.0>) did something unknown
+99:99:99 | Player "Berto" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=) is connected
