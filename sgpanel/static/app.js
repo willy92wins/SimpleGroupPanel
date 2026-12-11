@@ -1,6 +1,7 @@
 "use strict";
 
 const POLL_MS = 15000;
+const CHAT_POLL_MS = 3000;
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const state = { me: null, data: null, health: null, error: "", tab: "", filter: "", selected: null, bans: null, bansRcon: null, map: null };
@@ -109,7 +110,7 @@ function renderServerNote() {
     unknown: "Todavía no se ha recibido la primera foto de este servidor.",
   };
   const message = messages[server.status];
-  notice($("#server-note"), message && !["sessions", "audit"].includes(state.tab) ? (server.name || server.id) + " · " + message : "");
+  notice($("#server-note"), message && !["chat", "sessions", "audit"].includes(state.tab) ? (server.name || server.id) + " · " + message : "");
 }
 function selectServer(id) {
   const selected = servers.find((item) => item.id === id);
@@ -155,16 +156,18 @@ const views = [
   ["map", "Mapa", "map", "map.view", "Servidor"],
   ["incidents", "Incidencias", "alert", "incidents.view", "Administración"],
   ["bans", "Bans", "ban", "players.ban", "Administración"],
+  ["chat", "Chat", "chat", "chat.use", "Administración"],
   ["access", "Accesos", "key", "users.view", "Administración"],
   ["sessions", "Sesiones", "clock", "audit.view", "Administración"],
   ["audit", "Auditoría", "log", "audit.view", "Administración"],
 ];
-const viewKeys = { self: "p", players: "j", groups: "g", map: "m", incidents: "i", bans: "b", access: "a", sessions: "s", audit: "u" };
+const viewKeys = { self: "p", players: "j", groups: "g", map: "m", incidents: "i", bans: "b", chat: "c", access: "a", sessions: "s", audit: "u" };
 const has = (perm) => state.me?.perms.includes(perm) === true;
 const isPassword = () => !state.me.steam64 && state.me.session.idle_minutes === 0;
 function allowedView(name) {
   const view = views.find(([id]) => id === name);
   if (!state.me || !view) return false;
+  if (name === "chat" && !server) return false;
   if (server && ["self", "access"].includes(name)) return false;
   if (name === "self") return !!state.me.steam64;
   if (["access", "sessions"].includes(name) && isPassword()) return false;
@@ -197,11 +200,13 @@ function configureAccount(me) {
     if (server && ["sessions", "audit"].includes(id)) category = "Panel central";
     const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
     section = category;
-    const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' : "";
+    const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' :
+      id === "chat" ? ' <span id="nav-chat-count" class="count" hidden></span>' : "";
     return heading + `<button id="nav-${id}" class="tab" data-tab="${id}" role="tab" aria-selected="false" aria-controls="tab-${id}" tabindex="-1">${icon(glyph)}${label}${count}</button>`;
   }).join("");
   put($(".tabs"), nav);
   bindTabs($$(".tab"), (button) => switchTab(button.dataset.tab));
+  if (allowedView("chat")) setupChat();
   $("#quick-search").hidden = !allowedView("players");
   put($("#shortcut-list"), views.filter(([id]) => allowedView(id)).map(([id, label]) =>
     `<div><dt>${label}</dt><dd><kbd>g</kbd> <kbd>${viewKeys[id]}</kbd></dd></div>`).join("") +
@@ -237,6 +242,8 @@ const icons = {
   layers: '<path d="m3 8 9-5 9 5-9 5zm0 5 9 5 9-5m-18 5 9 5 9-5"/>',
   map: '<path d="m3 5 6-2 6 3 6-2v15l-6 2-6-3-6 2zm6-2v15m6-12v15"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
+  chat: '<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/>',
+  send: '<path d="m21 3-7 18-3-8-8-3 18-7Zm0 0L11 13"/>',
   alert: '<path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 3v.5"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   inbox: '<path d="M3 15 6 5h12l3 10v4H3zm0 0h5l2 3h4l2-3h5"/>',
@@ -316,12 +323,16 @@ function notice(node, message) {
   put(node, linkedIds(message, node.id));
   node.hidden = !message;
 }
-function toast(message, bad = false) {
+function toast(message, bad = false, action) {
   const node = $("#toast");
   node.classList.toggle("bad", bad);
-  put(node, linkedIds(message, node.id));
+  put(node, linkedIds(message, node.id) + (action ? ` <button class="button small">${esc(action.label)}</button>` : ""));
+  if (action) node.querySelector("button").onclick = action.run;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => put(node, ""), 6500);
+  toast.timer = setTimeout(function dismiss() {
+    if (node.contains(document.activeElement)) toast.timer = setTimeout(dismiss, 1000);
+    else put(node, "");
+  }, 6500);
 }
 function csrfToken() {
   const match = document.cookie.match(/(?:^|;\s*)sgp_csrf=([^;]+)/);
@@ -354,6 +365,8 @@ async function request(path, body, method = body === undefined ? "GET" : "POST")
   const payload = await response.json().catch(() => null);
   // El POST puede contestar 202 solo con command_id, o 200 con el resultado del agente.
   if (response.ok && server && path.startsWith("/api/servers/") && payload?.command_id) return payload;
+  // El envío de chat devuelve el mensaje guardado sin el indicador ok.
+  if (response.ok && method === "POST" && path === "/api/chat/messages" && payload?.ok !== false && payload?.message?.id != null) return payload;
   if (!response.ok || !payload || payload.ok === false || (method !== "GET" && payload.ok !== true)) {
     let detail = payload?.error || payload?.detail;
     if (response.status === 429 && detail === "demasiadas subidas en curso") detail = "Ya hay cuatro subidas en curso desde tu IP (429).";
@@ -2578,6 +2591,299 @@ function setupMap() {
     else { activeTip = node.dataset.marker; displayTip(); }
   });
 }
+// El chat pertenece al central. Cada apertura invalida las respuestas de la vista anterior.
+let chatSession, chatTimer, chatMentions = null;
+const chatDate = new Intl.DateTimeFormat("es-ES", { dateStyle: "short", timeStyle: "short" });
+const chatTime = new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit" });
+function chatCount(count) {
+  chatMentions = count;
+  const label = count ? "Chat, " + count + (count === 1 ? " mención sin leer" : " menciones sin leer") : "Chat";
+  setCount("#nav-chat-count", count);
+  $("#nav-chat-count").hidden = !count;
+  $("#nav-chat").setAttribute("aria-label", label);
+  $("#nav-chat").title = label;
+}
+async function checkChatMentions(session) {
+  if (session.pending) return;
+  session.pending = true;
+  try {
+    const { mentions } = await request("/api/chat/unread");
+    if (session !== chatSession) return;
+    if (chatMentions !== null && mentions > chatMentions) {
+      toast("Te han mencionado en el chat", false, {
+        label: "Abrir chat",
+        run() { switchTab("chat"); $("#chat-text").focus(); },
+      });
+    }
+    chatCount(mentions);
+  } catch (error) {
+    // Conservar el recuento ante un fallo transitorio. /api/me renovará la cuenta si perdió el permiso.
+    if (session === chatSession && error.status === 403) clearInterval(chatTimer);
+  } finally { session.pending = false; }
+}
+function startChatPolling(open) {
+  clearInterval(chatTimer);
+  const session = chatSession = { open, first: null, last: null, people: null };
+  $("#poll-label").textContent = "Cada " + age((open ? CHAT_POLL_MS : POLL_MS) / 1000);
+  if (open) {
+    if ($("#toast button")) put($("#toast"), "");
+    $("#tab-chat").setAttribute("aria-busy", "true");
+    $("#chat-empty").textContent = "Cargando mensajes…";
+    $("#chat-empty").hidden = false;
+    $("#chat-older").hidden = $("#chat-new").hidden = $("#chat-typing").hidden = true;
+    notice($("#chat-status"), "");
+  }
+  $("#chat-archive").replaceChildren();
+  $("#chat-messages").replaceChildren();
+  closeChatOptions();
+  const poll = () => open ? loadChat(session) : checkChatMentions(session);
+  poll();
+  chatTimer = setInterval(poll, open ? CHAT_POLL_MS : 10000);
+}
+function chatText({ text, mentions }, people) {
+  // El servidor identifica las cuentas, no las posiciones. Se busca el nombre más largo primero.
+  if (!mentions.length) return esc(text);
+  const names = people.filter((p) => mentions.includes(p.id));
+  const { steam64, name } = state.me;
+  if (name && mentions.includes(steam64) && !names.some((p) => p.id === steam64)) names.push({ id: steam64, name });
+  if (mentions.includes("nexobot") && !names.some((p) => p.id === "nexobot")) names.push({ id: "nexobot", name: "NexoBot" });
+  if (!names.length) return esc(text);
+  names.sort((a, b) => b.name.length - a.name.length);
+  let html = "", end = 0;
+  for (const { index } of text.matchAll(/@/g)) {
+    if (index < end || (index && /[\p{L}\p{N}_]/u.test(text[index - 1]))) continue;
+    const rest = text.slice(index + 1);
+    const match = names.find(({ name }) => rest.slice(0, name.length).toLowerCase() === name.toLowerCase() &&
+      !/^[\p{L}\p{N}_]/u.test(rest.slice(name.length)));
+    if (!match) continue;
+    html += esc(text.slice(end, index));
+    end = index + 1 + match.name.length;
+    const mine = match.id === state.me.steam64 ? ' class="mine"' : "";
+    html += `<mark${mine}>${esc(text.slice(index, end))}</mark>`;
+  }
+  return html + esc(text.slice(end));
+}
+function chatRow(message, people) {
+  const { author, at } = message, date = new Date(at * 1000);
+  const bot = author.bot || author.id === "nexobot";
+  const own = author.id === state.me.steam64;
+  const tag = bot ? '<span class="chat-ai">IA</span> ' : "";
+  const title = esc(chatDate.format(date));
+  return `<p class="chat-row${bot ? " bot" : own ? " own" : ""}" title="${title}">
+    <time datetime="${date.toISOString()}" aria-label="${title}">${chatTime.format(date)}</time>
+    <span>${tag}<strong>${esc(author.name)}:</strong> ${chatText(message, people)}</span></p>`;
+}
+function chatAtEnd() {
+  const log = $("#chat-scroll");
+  return log.scrollHeight - log.clientHeight - log.scrollTop <= 6;
+}
+function chatToEnd() {
+  const log = $("#chat-scroll");
+  chatSession.follow = true;
+  log.scrollTop = log.scrollHeight;
+  $("#chat-new").hidden = true;
+}
+async function loadChatPeople(session) {
+  if (session.loadingPeople) { session.refreshPeople = true; return; }
+  session.loadingPeople = true;
+  session.refreshPeople = false;
+  try {
+    const { participants } = await request("/api/chat/participants");
+    if (session !== chatSession) return;
+    const changed = JSON.stringify(participants) !== JSON.stringify(session.people);
+    session.people = participants;
+    if (changed && session.completing) showChatOptions();
+  } catch { /* El historial sigue disponible. Se reintenta sin borrar la última lista válida. */ }
+  finally {
+    session.loadingPeople = false;
+    if (session === chatSession && session.refreshPeople && session.completing) loadChatPeople(session);
+  }
+}
+async function loadChat(session, older = false) {
+  const initial = session.last === null;
+  const pending = older ? "loadingOlder" : "pending";
+  if (session[pending] || (older && (initial || !session.more))) return;
+  session[pending] = true;
+  const params = new URLSearchParams({ limit: 50 });
+  if (older) params.set("before_id", session.first);
+  else if (!initial) params.set("after_id", session.last);
+  try {
+    const [data] = await Promise.all([
+      request("/api/chat/messages?" + params),
+      session.people ? null : loadChatPeople(session),
+    ]);
+    if (session !== chatSession) return;
+    const { messages, has_more, bot_busy } = data;
+    // Solo los mensajes que llegan en directo se anuncian al lector de pantalla.
+    const log = $("#chat-scroll"), list = $(older || initial ? "#chat-archive" : "#chat-messages");
+    const follow = initial || chatAtEnd(), height = log.scrollHeight;
+    const rows = messages.map((message) => chatRow(message, session.people || [])).join("");
+    if (older || initial) {
+      session.more = has_more && messages.length > 0;
+      $("#chat-older").hidden = !session.more;
+    }
+    if (messages.length) {
+      if (older || session.first == null) session.first = messages[0].id;
+      list.insertAdjacentHTML(older ? "afterbegin" : "beforeend", rows);
+    }
+    if (older) {
+      // Medimos justo antes de insertar, por si el operador se movió durante la petición.
+      log.scrollTop += log.scrollHeight - height;
+      return;
+    }
+    session.last = messages.at(-1)?.id ?? session.last ?? 0;
+    if (initial) $("#chat-empty").textContent = "Aún no hay mensajes.";
+    $("#chat-empty").hidden = session.first !== null;
+    $("#chat-typing").hidden = !bot_busy;
+    if (follow) chatToEnd();
+    else if (messages.length) $("#chat-new").hidden = false;
+    if (initial || messages.length || session.retryRead) {
+      session.retryRead = true;
+      await request("/api/chat/read", { last_id: session.last });
+      if (session !== chatSession) return;
+      session.retryRead = false;
+      chatCount(0);
+    }
+    notice($("#chat-status"), session.people ? "" : "No se pudieron cargar las menciones. Reintentando…");
+  } catch (error) {
+    if (session !== chatSession) return;
+    if (error.status === 403 && !session.retryRead) clearInterval(chatTimer);
+    if (initial && session.last === null) $("#chat-empty").hidden = true;
+    notice($("#chat-status"), error.message);
+  } finally {
+    session[pending] = false;
+    if (initial && session === chatSession) $("#tab-chat").removeAttribute("aria-busy");
+  }
+}
+
+function closeChatOptions() {
+  chatSession.completing = false;
+  $("#chat-options").hidden = true;
+  $("#chat-text").removeAttribute("aria-activedescendant");
+}
+function selectChatOption(index) {
+  const list = $("#chat-options"), options = list.children;
+  const option = options[(index + options.length) % options.length];
+  list.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
+  option.setAttribute("aria-selected", "true");
+  $("#chat-text").setAttribute("aria-activedescendant", option.id);
+  option.scrollIntoView({ block: "nearest" });
+}
+function showChatOptions() {
+  const input = $("#chat-text"), list = $("#chat-options");
+  const prefix = input.value.slice(0, input.selectionStart);
+  const at = prefix.lastIndexOf("@"), query = prefix.slice(at + 1).toLowerCase();
+  closeChatOptions();
+  if (at < 0 || input.selectionStart !== input.selectionEnd || query.includes("\n") ||
+      (at && /[\p{L}\p{N}_]/u.test(prefix[at - 1]))) return;
+  chatSession.completing = true;
+  const matches = (chatSession.people || []).filter((p) => p.name.toLowerCase().includes(query));
+  if (!matches.length) return;
+  list.replaceChildren(...matches.map((person, i) => {
+    const option = document.createElement("div");
+    option.id = "chat-option-" + i;
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", "false");
+    option.dataset.name = person.name;
+    option.innerHTML = esc(person.name) + (person.bot ? ' <span class="chat-ai">IA</span>' : "");
+    return option;
+  }));
+  list.hidden = false;
+  selectChatOption(0);
+}
+function setupChat() {
+  const log = $("#chat-scroll"), input = $("#chat-text"), list = $("#chat-options");
+  const form = $("#chat-form"), send = $("#chat-send");
+  let sending = false;
+  new ResizeObserver(() => {
+    if (chatSession?.open && chatSession.follow) chatToEnd();
+  }).observe(log);
+  log.addEventListener("scroll", () => {
+    if (!chatSession.open) return;
+    chatSession.follow = chatAtEnd();
+    $("#chat-older").tabIndex = log.scrollTop < 40 ? 0 : -1;
+    if (chatSession.follow) $("#chat-new").hidden = true;
+    if (log.scrollTop <= 1) loadChat(chatSession, true);
+  });
+  $("#chat-older").addEventListener("click", () => loadChat(chatSession, true));
+  $("#chat-new").addEventListener("click", () => {
+    chatToEnd();
+    log.focus({ preventScroll: true });
+  });
+  function updateDraft() {
+    const length = [...input.value].length;
+    $("#chat-count").textContent = length + " / 2000";
+    input.setAttribute("aria-invalid", String(length > 2000));
+    if (length > 2000) notice($("#chat-error"), "El mensaje admite hasta 2000 caracteres.");
+    send.disabled = sending || !input.value.trim() || length > 2000;
+  }
+  function choose(option) {
+    const end = input.selectionStart;
+    input.setRangeText("@" + option.dataset.name + " ", input.value.lastIndexOf("@", end - 1), end, "end");
+    closeChatOptions();
+    updateDraft();
+    input.focus();
+  }
+  list.addEventListener("mousedown", (event) => event.preventDefault());
+  list.addEventListener("click", (event) => {
+    const option = event.target.closest("[role=option]");
+    if (option) choose(option);
+  });
+  input.addEventListener("blur", closeChatOptions);
+  input.addEventListener("input", (event) => {
+    notice($("#chat-error"), "");
+    updateDraft();
+    showChatOptions();
+    // El filtro es local. Al iniciar otra mención se incorporan altas o cambios de nombre.
+    if (event.data === "@" && chatSession.completing) loadChatPeople(chatSession);
+  });
+  input.addEventListener("click", showChatOptions);
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    const key = event.key;
+    if (!list.hidden) {
+      const current = list.querySelector('[aria-selected="true"]');
+      if (key === "Escape") { event.preventDefault(); closeChatOptions(); return; }
+      if (key === "ArrowUp" || key === "ArrowDown") {
+        event.preventDefault();
+        selectChatOption([...list.children].indexOf(current) + (key === "ArrowDown" ? 1 : -1));
+        return;
+      }
+      if (!event.shiftKey && (key === "Enter" || key === "Tab")) {
+        event.preventDefault();
+        choose(current);
+        return;
+      }
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) closeChatOptions();
+    }
+    if (key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat && !send.disabled) form.requestSubmit();
+    }
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!chatSession.open || send.disabled) return;
+    const text = input.value;
+    sending = true;
+    updateDraft();
+    closeChatOptions();
+    notice($("#chat-error"), "");
+    input.focus();
+    try {
+      await request("/api/chat/messages", { text });
+      if (input.value === text) input.value = "";
+      // Leer desde el último id mostrado incluye también los mensajes cruzados durante el POST.
+      if (chatSession.open) loadChat(chatSession);
+    } catch (error) {
+      notice($("#chat-error"), error.message);
+    } finally {
+      sending = false;
+      updateDraft();
+    }
+  });
+}
+
 const permissionNames = {
   "players.view": "Ver jugadores y grupos", "map.view": "Ver el mapa", "inventory.view": "Consultar inventarios",
   "inventory.edit": "Editar inventarios", "players.kick": "Expulsar jugadores", "players.ban": "Gestionar bans",
@@ -2975,6 +3281,7 @@ function switchTab(name, load = true) {
     }
   }
   if (load) window.scrollTo(0, 0);
+  if (allowedView("chat") && chatSession?.open !== (name === "chat")) startChatPolling(name === "chat");
   activeTip = null;
   if (name === "map") scheduleMap();
   if (load && name === "self") loadCard(state.selected);
@@ -3298,7 +3605,10 @@ function setup() {
     $("#custom-duration").hidden = !custom;
     form.elements.minutes.disabled = !custom;
   });
-  $("#refresh").addEventListener("click", () => refresh(true));
+  $("#refresh").addEventListener("click", () => {
+    if (chatSession?.open) loadChat(chatSession);
+    refresh(true);
+  });
   $("#logout").addEventListener("click", async () => {
     try {
       const response = await fetch("/logout", { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken() } });
