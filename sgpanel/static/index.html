@@ -77,7 +77,20 @@
     </svg>
     <div><strong>Panel de control</strong><small>Nexo</small></div>
   </div>
+  <div id="server-picker" hidden>
+    <label class="sr-only" for="server-select">Servidor seleccionado</label>
+    <span data-icon="server"></span>
+    <select id="server-select"></select>
+    <span data-icon="chevron"></span>
+  </div>
+  <button id="server-toggle" class="button" aria-controls="server-panel" aria-expanded="false" hidden>
+    <span id="server-current"></span><span class="sr-only">Estado de los servidores</span><span data-icon="chevron"></span>
+  </button>
   <nav class="tabs" role="tablist" aria-label="Vistas del panel" aria-orientation="vertical"></nav>
+  <section id="server-panel" aria-labelledby="servers-title" hidden>
+    <h2 id="servers-title">Servidores <span class="count" id="server-count"></span></h2>
+    <div id="server-list"></div>
+  </section>
 </aside>
 <div class="shell">
   <header class="topbar">
@@ -91,6 +104,7 @@
     </div>
   </header>
   <main id="workspace" tabindex="-1">
+    <p id="server-note" class="notice warn" role="status" hidden></p>
     <div id="state-error" class="notice error" role="status" hidden></div>
     <p id="startup-status" class="muted" role="status">Cargando tu cuenta…</p>
     <section id="tab-self" class="view" role="tabpanel" aria-labelledby="nav-self" hidden>
@@ -120,7 +134,7 @@
       <div class="view-title"><h1>Grupos</h1></div>
       <article class="card"><div class="card-bar"><h2>Grupos registrados <span id="groups-count" class="count">—</span></h2></div>
         <div class="table-wrap" role="region" aria-label="Tabla de grupos" tabindex="0"><table aria-label="Grupos registrados">
-          <thead><tr><th>Grupo / Líder</th><th class="num">Almacenes</th><th class="num">Miembros</th><th class="num">En línea</th><th class="num">Nivel</th><th class="num">Desplegables</th><th class="num">Parcelas</th><th class="num">Vehículos</th><th>Bandera</th></tr></thead>
+          <thead><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th><th class="num">Miembros</th><th class="num">En línea</th><th class="num">Nivel</th><th class="num">Desplegables</th><th class="num">Parcelas</th><th class="num">Vehículos</th><th>Bandera</th></tr></thead>
           <tbody id="groups-body"><tr><td class="empty" colspan="9">Cargando grupos…</td></tr></tbody>
         </table></div>
       </article>

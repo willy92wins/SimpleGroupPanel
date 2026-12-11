@@ -4,6 +4,109 @@ const POLL_MS = 15000;
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const state = { me: null, data: null, health: null, error: "", tab: "", filter: "", selected: null, bans: null, bansRcon: null, map: null };
+let servers = [], server = null, receivedAt = 0;
+const serverStatuses = {
+  online: "En línea", agent_down: "Agente sin conexión", server_down: "Servidor caído", unknown: "Sin datos",
+};
+function serverPath(resource, id = server?.id) {
+  return (id ? "/api/servers/" + encodeURIComponent(id) : "/api") + "/" + resource;
+}
+async function loadServers() {
+  let data;
+  try { data = await request("/api/servers"); }
+  catch (error) {
+    if (!state.me && error.status === 404) return; // Panel 1.x
+    throw error;
+  }
+  if (!Array.isArray(data.servers) || !data.servers.length) throw new Error("No hay servidores disponibles.");
+  servers = data.servers;
+  receivedAt = performance.now();
+  let id = server?.id;
+  if (!id) {
+    try { id = localStorage.getItem("sgp-server"); } catch { /* Almacenamiento deshabilitado. */ }
+  }
+  const selected = servers.find((item) => item.id === id);
+  if (server && !selected) {
+    // Un cambio de configuración invalida también las confirmaciones de órdenes abiertas.
+    location.reload();
+    throw new Error("El servidor seleccionado ya no está disponible.");
+  }
+  server = selected || servers[0];
+  renderServers();
+}
+function renderServerAge() {
+  const elapsed = (performance.now() - receivedAt) / 1000;
+  $$("#server-list .snapshot-age").forEach((node, i) => {
+    const seconds = servers[i].age_seconds;
+    node.textContent = seconds == null ? "Sin foto" : "Foto hace " + age(seconds + elapsed);
+  });
+}
+function renderServers() {
+  const select = $("#server-select");
+  put(select, servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name || s.id)}</option>`).join(""));
+  select.value = server.id;
+  setCount("#server-count", servers.length);
+  const status = (s) => `<span class="server-status ${esc(s.status)}">${esc(serverStatuses[s.status])}</span>`;
+  const online = (n) => n == null ? "Sin recuento" : reading(n) + (n === 1 ? " jugador" : " jugadores");
+  put($("#server-current"), status(server));
+  put($("#server-list"), servers.map((s) => `
+    <button class="server-row-button" data-server="${esc(s.id)}" data-focus="server:${esc(s.id)}" aria-current="${s.id === server.id}">
+      <span class="server-name">${esc(s.name || s.id)}${s.id === server.id ? icon("check") : ""}</span>
+      ${status(s)}
+      <span class="server-meta"><span title="Jugadores en línea">${icon("users")}${online(s.counts?.online)}<span class="sr-only"> en línea</span></span>
+        <span class="snapshot-age" title="${esc(dateTime(s.last_snapshot_at))}"></span></span>
+    </button>`).join(""));
+  renderServerAge();
+  document.body.classList.toggle("no-snapshot", server.status === "unknown");
+  renderServerNote();
+}
+function renderServerNote() {
+  if (!server) return;
+  const messages = {
+    agent_down: "El agente no responde. Se muestra la última foto recibida.",
+    server_down: "El servidor está detenido o ha dejado de enviar latidos.",
+    unknown: "Todavía no se ha recibido la primera foto de este servidor.",
+  };
+  const message = messages[server.status];
+  notice($("#server-note"), message && !["sessions", "audit"].includes(state.tab) ? (server.name || server.id) + " · " + message : "");
+}
+function selectServer(id) {
+  const selected = servers.find((item) => item.id === id);
+  if (!selected || server.id === id) return;
+  server = selected;
+  try { localStorage.setItem("sgp-server", id); } catch { /* La selección sigue activa en esta página. */ }
+  // Invalidar también las respuestas e imágenes que estén en vuelo, incluso entre mapas iguales.
+  for (const name of ["map", "incidents", "bans"]) {
+    viewRequests[name]++;
+    $("#tab-" + name).removeAttribute("aria-busy");
+  }
+  state.data = state.health = state.bans = state.bansRcon = state.selected = null;
+  state.error = state.filter = $("#search").value = "";
+  notice($("#state-error"), "");
+  notice($("#bans-status"), "");
+  setCount("#guid-count", null);
+  setCount("#ip-count", null);
+  put($("#guid-body"), empty(5, "Cargando bans…"));
+  put($("#ip-body"), empty(3, "Cargando bans…"));
+  inbox.rows = [];
+  inbox.counts = inbox.detail = null;
+  put($("#incidents-body"), empty(7, "Cargando incidencias…"));
+  put($("#incidents-list-note"), "");
+  background.version++;
+  background.bitmap?.close();
+  background.bitmap = background.configured = activeTip = null;
+  camera.size = 0;
+  $("#map-coords").textContent = "X — · Z —";
+  clearServerEvents();
+  eventsError = "";
+  renderEventStatus();
+  updateMap(null, null, false);
+  renderServers();
+  renderHealth();
+  if (has("players.view")) { renderPlayers(); renderGroups(); }
+  renderIncidentCounts();
+  refresh();
+}
 const views = [
   ["self", "Mi personaje", "user", "", "Cuenta"],
   ["players", "Jugadores", "users", "players.view", "Servidor"],
@@ -20,6 +123,7 @@ const isPassword = () => !state.me.steam64 && state.me.session.idle_minutes === 
 function allowedView(name) {
   const view = views.find(([id]) => id === name);
   if (!state.me || !view) return false;
+  if (server && ["self", "access"].includes(name)) return false;
   if (name === "self") return !!state.me.steam64;
   if (["access", "sessions"].includes(name) && isPassword()) return false;
   return has(view[3]);
@@ -33,8 +137,21 @@ function renderAccountIdentity(me) {
 }
 function configureAccount(me) {
   state.me = me;
+  if (server) {
+    document.body.classList.add("central");
+    $(".brand small").textContent = "Nexo · Central";
+    $("#server-picker").hidden = $("#server-toggle").hidden = $("#server-panel").hidden = false;
+    $("#storage-column").hidden = $("#incident-sources").hidden = true;
+    $("#player-tab-inventory").hidden = true;
+    setInterval(renderServerAge, 1000);
+  }
+  const localActions = ["reset", "dissolve_group", "remove_member", "order_reconciled", "incident_seen", "incident_close"];
+  put($("#audit-action-list"), Object.entries(auditActions)
+    .filter(([key]) => !server || (!key.startsWith("inventory_") && !localActions.includes(key)))
+    .map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join(""));
   let section = "";
   const nav = views.filter(([id]) => allowedView(id)).map(([id, label, glyph, , category]) => {
+    if (server && ["sessions", "audit"].includes(id)) category = "Panel central";
     const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
     section = category;
     const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' : "";
@@ -48,16 +165,19 @@ function configureAccount(me) {
   $("#account-role").hidden = !me.owner;
   $("#account-role").textContent = me.steam64 || isPassword() ? "Dueño" : "Emergencia";
   $("#my-sessions").hidden = false;
-  $(".header-health").hidden = false;
+  $(".header-health").hidden = !!server && !has("players.view");
   $("#open-incidents").hidden = !has("incidents.view");
-  $("#startup-status").hidden = true;
-  switchTab(allowedView("players") ? "players" : "self", false);
+  const initial = allowedView("players") ? "players" : $(".tab")?.dataset.tab;
+  $("#startup-status").hidden = !!initial;
+  if (initial) switchTab(initial, false);
+  else $("#startup-status").textContent = "Tu cuenta no tiene acceso a las vistas de este panel.";
   for (const key of ["sgp-permission-message", "sgp-applied-edit"]) {
     const message = sessionStorage.getItem(key);
     if (message) { sessionStorage.removeItem(key); toast(message, key === "sgp-permission-message"); }
   }
 }
 const icons = {
+  check: '<path d="m5 12 4 4L19 6"/>',
   user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   key: '<circle cx="8" cy="10" r="4"/><path d="m11 13 7 7 3-3-2-2-2 2"/>',
@@ -166,6 +286,8 @@ async function request(path, body, method = body === undefined ? "GET" : "POST")
     throw Object.assign(new Error("La sesión ha caducado."), { status: 401 });
   }
   const payload = await response.json().catch(() => null);
+  // El POST puede contestar 202 solo con command_id, o 200 con el resultado del agente.
+  if (response.ok && server && path.startsWith("/api/servers/") && payload?.command_id) return payload;
   if (!response.ok || !payload || payload.ok === false || (method !== "GET" && payload.ok !== true)) {
     let detail = payload?.error || payload?.detail;
     if (response.status === 429 && detail === "demasiadas subidas en curso") detail = "Ya hay cuatro subidas en curso desde tu IP (429).";
@@ -248,8 +370,10 @@ function sourceHealthRows(health, online) {
     ["Registro ADM", adm.status === "ok" ? "Último evento hace " + age(adm.age_seconds) : "Sin registro legible", adm.status === "ok" ? "good" : "warn", adm.error || adm.file],
     ["Identidades BE", online ? health.identities.text : "Cruce pendiente de RCon", !online || health.identities.ok === false ? "warn" : health.identities.ok ? "good" : "", ""],
     ["Base de jugadores", db.ok ? db.rows + " registros" : "Ilegible", db.ok ? "good" : "bad", db.error],
-    ["Reset de personaje", resetModes[health.reset_mode] || health.reset_mode, health.reset_mode === "pending" ? "warn" : "", ""],
-    ["Canal de admin", channel.alive ? "Activo" : "Inactivo", channel.alive ? "good" : "warn", channel.alive ? "Latido hace " + age(channel.age_seconds) : channel.reason],
+    ...(server ? [] : [
+      ["Reset de personaje", resetModes[health.reset_mode] || health.reset_mode, health.reset_mode === "pending" ? "warn" : "", ""],
+      ["Canal de admin", channel.alive ? "Activo" : "Inactivo", channel.alive ? "good" : "warn", channel.alive ? "Latido hace " + age(channel.age_seconds) : channel.reason],
+    ]),
     ["Hora del servidor", dateTime(health.server_time), "", ""],
   ];
 }
@@ -262,7 +386,8 @@ function renderHealth() {
   const dot = $("#health-dot");
   dot.className = "signal";
   const pill = $("#server-heartbeat");
-  pill.hidden = !health;
+  pill.hidden = !health || server?.status === "agent_down";
+  $("#open-health").hidden = server?.status === "unknown";
   if (!health) {
     $("#open-health").title = "Estado sin actualizar";
     put($("#health"), '<p class="notice error">Estado del servidor sin actualizar.</p>');
@@ -270,19 +395,19 @@ function renderHealth() {
     return;
   }
 
-  const server = health.server;
-  const [label, tone] = heartbeatStatus(server?.status);
-  const fps = reading(server?.fps_avg), uptime = reading(server?.uptime_s, age);
+  const heartbeat = health.server;
+  const [label, tone] = heartbeatStatus(heartbeat?.status);
+  const fps = reading(heartbeat?.fps_avg), uptime = reading(heartbeat?.uptime_s, age);
   pill.className = "badge heartbeat" + (tone ? " " + tone : "");
   const status = $("#heartbeat-status");
   if (status.textContent !== label) status.textContent = label;
   const metrics = $("#heartbeat-metrics");
-  metrics.hidden = server?.status !== "online";
+  metrics.hidden = heartbeat?.status !== "online";
   metrics.textContent = metrics.hidden ? "" : fps + " FPS · " + uptime;
 
-  const details = facts([["FPS medio", fps], ["FPS mínimo", reading(server?.fps_min)],
-    ["Jugadores en línea", reading(server?.identities)], ["Mapa", server?.world || "—"],
-    ["Tiempo activo", uptime], ["Antigüedad del latido", reading(server?.age_s, age)]]);
+  const details = facts([["FPS medio", fps], ["FPS mínimo", reading(heartbeat?.fps_min)],
+    ["Jugadores en línea", reading(heartbeat?.identities)], ["Mapa", heartbeat?.world || "—"],
+    ["Tiempo activo", uptime], ["Antigüedad del latido", reading(heartbeat?.age_s, age)]]);
   const serverRow = '<div class="health-row server-row"><dt>Servidor</dt><dd>' + badge(label, tone) + details + "</dd></div>";
   const rows = state.data ? sourceHealthRows(health, online) : [];
   const tones = [tone, ...rows.map((row) => row[2])];
@@ -295,8 +420,15 @@ function renderHealth() {
 }
 
 function playerKey(player) { return player.uid || player.steam64; }
+const snapshotPlayers = new Map();
 function renderPlayers() {
   const data = state.data;
+  if (server) {
+    snapshotPlayers.clear();
+    for (const player of data?.players || []) {
+      if (player.steam64) snapshotPlayers.set(player.steam64, player);
+    }
+  }
   setCount("#metric-online", data?.health.rcon.ok ? data.counts.online : null);
   setCount("#metric-players", data?.counts.players);
   setCount("#metric-groups", data?.counts.groups);
@@ -333,14 +465,14 @@ function renderGroups() {
     const storage = groupStorage(g);
     return `<tr data-group="${esc(g.id)}">
     <td><button class="row-link" data-focus="group:${esc(g.id)}">${esc(g.name || g.id)}</button><span class="secondary">${g.leader_uid ? playerLink(g.leader_uid, g.leader_name, "leader:" + g.id) : esc(g.leader_name || "Sin líder")}</span></td>
-    <td class="num">${storage ? reading(storage.deployed_total) : noStorage}</td>
+    ${server ? "" : '<td class="num">' + (storage ? reading(storage.deployed_total) : noStorage) + "</td>"}
     <td class="num">${esc(g.member_count)}</td><td class="num">${state.data.health.rcon.ok ? esc(g.members_online) : "—"}</td>
     <td class="num">${esc(g.tier)}</td><td class="num">${esc(g.deployed_count)} / ${esc(g.deploy_limit ?? "—")}</td>
     <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(position(g.flag_position))}</td></tr>`;
   }).join("");
   const groupState = state.data?.health.groups;
   const unreadable = groupState && ["unreadable", "missing"].includes(groupState.status);
-  put($("#groups-body"), rows || empty(9, state.error || unreadable ? "No se pudieron leer los grupos." : groups ? "Sin grupos registrados." : "Cargando grupos…", !!state.error || unreadable));
+  put($("#groups-body"), rows || empty(server ? 8 : 9, state.error || unreadable ? "No se pudieron leer los grupos." : groups ? "Sin grupos registrados." : "Cargando grupos…", !!state.error || unreadable));
   const cfg = state.data?.config;
   put($("#modconfig"), cfg?.available ? Object.entries(configLabels).filter(([key]) => key in cfg).map(([key, label]) =>
     `<div><dt>${label}</dt><dd>${esc(Array.isArray(cfg[key]) ? cfg[key].join(" / ") : cfg[key])}</dd></div>`).join("") : "");
@@ -356,6 +488,10 @@ const incidentStates = { open: "Abierta", seen: "Vista", closed: "Cerrada" };
 const inbox = { rows: [], detail: null, marking: new Set(), actionError: "" };
 function incidentDate(iso) { return dateTime(iso).replace(/(?:Z|\+00:00)$/, " UTC"); }
 function incidentTime(item, first, cell = false) {
+  if (item.source === "agent") {
+    const iso = first ? item.opened_at : item.details?.last_iso;
+    return cell ? timeTag(iso, true) : incidentDate(iso);
+  }
   const event = first ? item.first_event_iso : item.last_event_iso;
   const stamp = event || (first ? item.opened_iso : item.updated_iso);
   const fallback = first ? "Hora de apertura" : "Hora de actualización";
@@ -400,7 +536,19 @@ function incidentFilter() { return $("#incident-states input:checked").value; }
 function incidentsPath(filter, severity, limit = 200) {
   const params = new URLSearchParams({ state: filter, limit });
   if (severity) params.set("severity", severity);
-  return "/api/incidents?" + params;
+  return serverPath("incidents?") + params;
+}
+function incidentRows(data) {
+  if (!server) return data.incidents;
+  // Las incidencias abiertas del agente tienen IDs propios y un formato distinto al del central.
+  const rules = { read_only: "mod_read_only", build_blocked: "build_blocked_daily", drop_blocked: "drop_blocked_daily" };
+  return data.incidents.map((item) => {
+    if (item.source !== "agent") return item;
+    const evidence = item.details || {};
+    const entity = evidence.group_id ? { kind: "group", id: evidence.group_id } :
+      evidence.steam64 ? { kind: "player", steam64: evidence.steam64 } : { kind: "mod" };
+    return { ...item, rule: rules[item.kind] || item.kind, entity, evidence, state: "open" };
+  });
 }
 function renderIncidentRows(incidents) {
   inbox.rows = incidents;
@@ -412,7 +560,7 @@ function renderIncidentRows(incidents) {
     const groupLink = item.entity.kind === "group" && entity.key;
     const entityName = groupLink ? `<button type="button" class="row-link" data-incident-group="${esc(entity.key)}" data-focus="incident-group:${esc(item.id)}" aria-haspopup="dialog">${esc(entity.name)}</button>` :
       playerLink(item.entity.kind === "player" ? entity.id : null, entity.name, "incident-player:" + item.id);
-    return `<tr data-incident="${esc(item.id)}"><td>${incidentSeverity(item.severity)}</td>
+    return `<tr data-incident="${esc(item.id)}" data-source="${esc(item.source)}"><td>${incidentSeverity(item.severity)}</td>
       <td><button class="row-link" aria-haspopup="dialog" data-focus="incident:${esc(item.id)}">${esc(incidentRules[item.rule] || item.rule)}</button>${item.rule === "panel_while_playing" ? "" : '<span class="secondary">' + linkedIds(item.title, "incident-title:" + item.id) + "</span>"}</td>
       <td>${entityName}<span class="secondary">${esc(entity.type)}</span></td>
       <td class="mono">${incidentTime(item, true, true)}</td><td class="mono">${incidentTime(item, false, true)}</td>
@@ -502,10 +650,11 @@ function renderAudit(entries) {
     const result = auditResults[e.result] || [e.result, ""];
     const actor = e.steam64 ? steamProfileLink(e.steam64, "actor:" + e.id) : linkedIds(e.actor || "—", "actor:" + e.id);
     const provenance = [e.ip, e.session_id].filter(Boolean).join(" · ");
+    const scope = server && e.server_id ? `<span class="secondary">${esc(e.server_id)}</span>` : "";
     let detail = e.detail;
     if (e.action === "session_end") detail = endReasons[detail] || detail;
     if (e.action === "login_failed" && Object.hasOwn(steamLoginFailures, detail)) detail = detail + " · " + steamLoginFailures[detail];
-    return `<tr><td class="mono">${timeTag(e.at_iso, true)}</td><td>${esc(auditActions[e.action] || e.action)}</td>
+    return `<tr><td class="mono">${timeTag(e.at_iso, true)}</td><td>${esc(auditActions[e.action] || e.action)}${scope}</td>
       <td class="mono">${actor}<span class="secondary">${esc(provenance)}</span></td><td class="mono">${linkedIds(e.target || "—", "target:" + e.id)}</td><td>${badge(...result)}</td><td>${linkedIds(detail || "—", "audit-detail:" + e.id)}</td></tr>`;
   }).join("") || empty(6, "Sin entradas de auditoría."));
 }
@@ -526,12 +675,12 @@ function renderBans(data, error) {
 }
 function actionButton(action, label, key, blocked = "") {
   const perm = { ban: "players.ban", kick: "players.kick", reset: "players.reset", remove: "groups.manage", dissolve: "groups.manage" }[action];
-  if (!has(perm)) return "";
+  if (!has(perm) || (server && !["ban", "kick"].includes(action))) return "";
   return `<button type="button" class="button small danger" data-action="${action}" data-id="${esc(key)}" data-focus="${esc(action + ":" + key)}"${blocked ? ' disabled title="' + esc(blocked) + '"' : ""}>${esc(label)}</button>`;
 }
 function rconGate(steam) {
   if (!steam) return "Steam64 desconocido";
-  if (!state.data?.health.rcon.ok) return "RCon sin conexión confirmada";
+  if (!server && !state.data?.health.rcon.ok) return "RCon sin conexión confirmada";
   return "";
 }
 const channelOff = "Canal de admin inactivo. Activa m_AdminQueueEnabled en config.json del mod.";
@@ -564,7 +713,7 @@ function storageDetail(group) {
     ${unbound > 0 ? '<p class="notice warn">' + icon("alert") + reading(unbound) + (unbound === 1 ? " vehículo sin vincular" : " vehículos sin vincular") + "</p>" : ""}`;
 }
 function groupDetail(g) {
-  const gate = state.data.admin_channel.alive ? "" : channelOff;
+  const gate = server || state.data.admin_channel.alive ? "" : channelOff;
   const members = g.members.map((m) => {
     const leader = m.steam64 === g.leader_uid;
     return `<li><span class="member-name">${playerLink(m.steam64, m.name || "Sin nombre", "member:" + m.steam64)}</span> ${connection(onlineOf(m))}
@@ -578,14 +727,15 @@ function groupDetail(g) {
       ["Miembros", g.member_count], ["En línea", state.data.health.rcon.ok ? g.members_online : "Sin confirmar"],
       ["Nivel", g.tier], ["Desplegables", g.deployed_count + " / " + (g.deploy_limit ?? "—")], ["Parcelas", g.garden_plot_count],
       ["Vehículos protegidos", g.vehicles], ["Bandera (X, altura, Z)", position(g.flag_position), true]]) +
-    '<section class="group-storage" aria-labelledby="storage-title">' + storageDetail(g) + "</section>" +
+    (server ? "" : '<section class="group-storage" aria-labelledby="storage-title">' + storageDetail(g) + "</section>") +
     `<h3>Miembros del grupo</h3><ul class="member-list">${members || '<li class="muted">Sin miembros.</li>'}</ul>
-      ${has("groups.manage") ? '<h3>Administración del grupo</h3><div class="actions">' + actionButton("dissolve", "Disolver grupo", g.id, gate) + "</div>" : ""}
+      ${!server && has("groups.manage") ? '<h3>Administración del grupo</h3><div class="actions">' + actionButton("dissolve", "Disolver grupo", g.id, gate) + "</div>" : ""}
       ${has("groups.manage") && gate ? '<p class="secondary">' + esc(gate) + "</p>" : ""}`;
 }
 const unavailable = "No disponible";
 const validSteam = (steam) => /^7656119\d{10}$/.test(steam || "");
-const canOpenCard = (steam) => validSteam(steam) && (steam === state.me?.steam64 || has("players.view"));
+const canOpenCard = (steam) => validSteam(steam) && (server ? has("players.view") && snapshotPlayers.has(steam)
+  : steam === state.me?.steam64 || has("players.view"));
 function playerLink(steam, label, focus) {
   const name = esc(label || "Sin nombre");
   const card = canOpenCard(steam) ? `<button type="button" class="row-link" data-card="${esc(steam)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${name}</button>` : name;
@@ -711,10 +861,21 @@ function characterSummary(card) {
     (Object.hasOwn(card, "equipment") ? cardBlock("Equipo guardado", "backpack", savedEquipment(card.equipment)) : "") +
     cardBlock("Estadísticas", "pulse", stats) + (card.admin ? cardAdmin(card.admin) : "") + "</div>" + cardActions(card);
 }
+function snapshotSummary(player) {
+  const event = player.last_event;
+  const activity = facts([["Evento", eventNames[event?.kind] || event?.kind], ["Fecha", dateTime(event?.at)],
+    ["Posición", position(event?.position), true]]);
+  const group = facts([["Nombre", player.group_name], ["Rol", roleNames[player.role] || player.role]]);
+  // La foto no garantiza la conexión en el instante de ejecución. El agente la comprueba por RCon.
+  return '<div class="character-grid">' + cardBlock("Último evento ADM", "clock", activity) +
+    cardBlock("Grupo", "layers", group) + '</div><div class="actions character-actions">' +
+    actionButton("ban", "Banear", player.steam64) + actionButton("kick", "Echar del servidor", player.steam64) + "</div>";
+}
 function renderDetail() {
   const selected = state.selected;
   if (!selected) return;
-  const { kind, id, card } = selected;
+  const { kind, id } = selected;
+  const card = server && kind === "player" ? snapshotPlayers.get(id) : selected.card;
   $("#detail-kind").textContent = kind === "group" ? "Ficha de grupo" : "Ficha de personaje";
   $("#detail").classList.toggle("character-drawer", kind !== "group");
   $("#player-sections").hidden = !card;
@@ -722,13 +883,18 @@ function renderDetail() {
     $("#detail").classList.remove("inventory-open");
     const g = kind === "group" && state.data?.groups.find((item) => item.id === id);
     const flag = kind === "group" && state.map?.flags.find((item) => item.group_id === id);
-    const fallback = kind === "group" ? "Grupo no disponible" : selected.error || "Cargando personaje…";
+    const fallback = kind === "group" ? "Grupo no disponible" : server ? "Jugador no disponible en la última foto." : selected.error || "Cargando personaje…";
     put($("#detail-overview"), g ? groupDetail(g) : flag ? '<h2 id="detail-title">' + esc(flag.name) + "</h2>" + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", "X " + flag.x + " · Z " + flag.z]]) : '<h2 id="detail-title" role="status">' + esc(fallback) + "</h2>");
     return;
   }
   const alive = card.alive == null ? badge("Vida · No disponible") : card.alive ? badge("Vivo", "good") : badge("Muerto", "bad");
-  const online = card.online == null ? badge("Conexión · No disponible") : connection(card.online);
+  const online = server ? connection(onlineOf(card)) : card.online == null ? badge("Conexión · No disponible") : connection(card.online);
   put($("#detail-overview"), `<div class="character-hero"><span class="character-emblem">${icon("user")}</span><div><h2 id="detail-title">${esc(card.name || "Sin nombre")}</h2><p class="mono">${steamProfileLink(card.steam64, "card-steam:" + card.steam64)}</p><div class="character-badges">${alive}${online}</div></div></div><p class="uid-line">UID de DayZ <span class="mono">${esc(card.uid || unavailable)}</span></p>`);
+  if (server) {
+    $("#player-tabs").hidden = true;
+    put($("#player-summary"), snapshotSummary(card));
+    return;
+  }
   put($("#player-summary"), characterSummary(card));
   drawCardMap(card);
   const manages = !card.self && (card.actions.includes("inventory.snapshot") && has("inventory.view") || card.actions.includes("inventory.edit") && has("inventory.edit"));
@@ -748,7 +914,7 @@ function renderDetail() {
   updateInventoryControls(selected.inventory);
 }
 async function loadCard(selected) {
-  if (!selected || selected.kind === "group") return;
+  if (server || !selected || selected.kind === "group") return;
   const sequence = selected.sequence = (selected.sequence || 0) + 1;
   const withheld = selected.inventory?.withheld;
   try {
@@ -815,7 +981,7 @@ function renderIncidentDetail(item, problem = "") {
     ["Fecha de cierre", incidentDate(item.closed_iso)], ["Nota", item.note || "Sin nota registrada", false, linkedIds],
   ]));
   notice($("#incident-message"), problem || (closed ? "" : inbox.actionError));
-  $("#incident-actions").hidden = closed || !has("incidents.manage");
+  $("#incident-actions").hidden = !!server || closed || !has("incidents.manage");
   $("#incident-seen").hidden = item.state !== "open";
   $("#incident-seen").disabled = !!problem;
   $("#incident-seen").setAttribute("aria-busy", String(inbox.marking.has(item.id)));
@@ -830,7 +996,8 @@ function renderIncidentDetail(item, problem = "") {
 async function syncIncidentDetail(sequence) {
   const selected = inbox.detail;
   if (!selected) return;
-  const row = inbox.rows.find((item) => item.id === selected.id);
+  const matches = (item) => item.id === selected.id && item.source === selected.source;
+  const row = inbox.rows.find(matches);
   if (row || selected.state === "closed") {
     renderIncidentDetail(row || selected);
     return;
@@ -839,7 +1006,7 @@ async function syncIncidentDetail(sequence) {
   try {
     const data = await request(incidentsPath("all", selected.severity, 1000));
     if (sequence !== viewRequests.incidents || inbox.detail !== selected) return;
-    const current = data.incidents.find((item) => item.id === selected.id);
+    const current = incidentRows(data).find(matches);
     renderIncidentDetail(current || selected, current ? "" : "La incidencia ya no figura entre los resultados recientes.");
   } catch (error) {
     if (sequence === viewRequests.incidents && inbox.detail === selected) renderIncidentDetail(selected, "Detalle sin actualizar. " + error.message);
@@ -1593,7 +1760,7 @@ function openAction(spec, opener) {
   action = spec;
   $("#action-dialog").classList.toggle("inventory-action", !!spec.verb);
   $("#action-title").textContent = spec.title;
-  $("#action-description").textContent = spec.description;
+  $("#action-description").textContent = spec.server ? (spec.server.name || spec.server.id) + " · " + spec.description : spec.description;
   $("#action-fields").innerHTML = spec.fields || "";
   $("#action-fields").hidden = false;
   $("#action-cancel").textContent = spec.dismiss || "Cancelar";
@@ -1607,7 +1774,11 @@ function openAction(spec, opener) {
   ($("#action-fields").querySelector("input:not(:disabled), textarea") || $("#action-cancel")).focus();
 }
 function receipt(spec, message, tone, consult = false) {
-  if (action !== spec || !$("#action-dialog").open) { toast(message, tone === "error"); return; }
+  if (action !== spec || !$("#action-dialog").open) {
+    const source = spec.server ? `${spec.server.name || spec.server.id} · ${spec.title} · ` : "";
+    toast(source + message, tone === "error");
+    return;
+  }
   const status = $("#action-status");
   status.className = "notice " + tone;
   notice(status, message);
@@ -1619,6 +1790,26 @@ function receipt(spec, message, tone, consult = false) {
   $("#action-cancel").textContent = "Cerrar";
   $("#action-cancel").focus();
 }
+async function commandResult(target, reply, current = () => true) {
+  const id = reply.command_id;
+  if (!id) throw new Error("No se recibió el identificador de la orden.");
+  const path = serverPath("commands/" + encodeURIComponent(id), target.id);
+  let command = reply;
+  // El POST devuelve el resultado plano. El GET confirma la consulta en ok y anida el
+  // resultado real en command.result. Nunca repetir la emisión para consultar su estado.
+  while (command.status !== "done" && command.status !== "expired") {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    if (!current()) return null;
+    try { command = (await request(path)).command; }
+    catch (error) { throw new Error("Orden enviada, resultado sin confirmar. " + error.message); }
+    if (command?.id !== id || command.server_id !== target.id) throw new Error("La respuesta no corresponde a esta orden.");
+    if (!["pending", "done", "expired"].includes(command.status)) throw new Error("Estado de orden desconocido.");
+  }
+  const result = command === reply ? reply : command.result;
+  if (command.status === "expired") throw new Error("Orden caducada · " + (result?.detail || "expired"));
+  if (result?.ok !== true) throw new Error("Error de la orden · " + (result?.detail || "El agente no confirmó el resultado."));
+  return result;
+}
 async function submitAction(event) {
   event.preventDefault();
   const spec = action, form = event.currentTarget;
@@ -1629,9 +1820,14 @@ async function submitAction(event) {
   $("#action-submit").disabled = true;
   for (const field of form.querySelectorAll("input, textarea")) field.disabled = true;
   $("#action-status").className = "notice";
-  notice($("#action-status"), "Enviando la orden…");
+  notice($("#action-status"), spec.server ? "En cola · Esperando la respuesta del agente…" : "Enviando la orden…");
   try {
-    const result = await spec.run(values);
+    if (spec.server && server.id !== spec.server.id) throw new Error("Ha cambiado el servidor. Vuelve a abrir la acción.");
+    let result = await spec.run(values);
+    if (spec.server) {
+      const completed = await commandResult(spec.server, result);
+      result = { message: "Orden completada" + (completed.detail ? " · " + completed.detail : "") };
+    }
     receipt(spec, result.message, result.tone || (result.order ? "" : "success"), result.consult);
     if (result.order) watchOrder(spec, result.order);
   } catch (error) {
@@ -1667,23 +1863,27 @@ function banPlayer(target, opener) {
     `<label class="preset"><input class="sr-only" type="radio" name="duration" value="${value}"${i === 0 ? " checked" : ""}><span>${name}</span></label>`).join("") + "</fieldset>" +
     '<label id="custom-duration" class="field" hidden>Minutos<input type="number" name="minutes" min="0" max="5256000" step="1" inputmode="numeric" required disabled><small>De 0 a 5 256 000 minutos. Cero indica un ban permanente.</small></label>';
   openAction({
+    server,
     title: "Banear jugador", description: `${target.name || "Sin nombre"} · Steam64 ${target.steam64}`, submit: "Aplicar ban",
     fields: '<p class="guid-note">El GUID de BattlEye es calculado a partir del Steam64. Comprueba la identidad antes de aplicar el ban.</p>' + durationFields + reasonField(120),
     validate: validateReason,
     run: async (values) => {
       const minutes = Number(values.get("duration") === "custom" ? values.get("minutes") : values.get("duration"));
       const data = await request(playerPath(target.steam64, "ban"), { minutes, reason: cleanReason(values) });
+      if (server) return data;
       return { message: `Ban confirmado · ${data.mode === "online" ? "Jugador en línea (online)" : "Jugador desconectado (offline)"}. Duración: ${duration(data.minutes || null)}. GUID: ${data.guid}.` };
     },
   }, opener);
 }
-function playerPath(steam, verb) { return "/api/players/" + encodeURIComponent(steam) + "/" + verb; }
+function playerPath(steam, verb) { return serverPath("players/" + encodeURIComponent(steam) + "/" + verb); }
 function kickPlayer(target, opener) {
   openAction({
+    server,
     title: "Echar del servidor", description: `Se expulsará a ${target.name || target.steam64} de la sesión actual.`, submit: "Echar jugador",
     fields: reasonField(80, "Expulsado por un administrador"), validate: validateReason,
     run: async (v) => {
       const data = await request(playerPath(target.steam64, "kick"), { reason: cleanReason(v) });
+      if (server) return data;
       return { message: `Expulsión confirmada · ${data.kicked} (puesto RCon ${data.slot}).` };
     },
   }, opener);
@@ -1702,9 +1902,11 @@ function unban(guid, opener) {
   const ban = state.bans?.guid_bans.find((item) => item.guid === guid);
   if (!ban) return;
   openAction({
+    server,
     title: "Quitar ban", description: `Se retirará el ban de ${ban.name ? ban.name + " · " : ""}${guid}. El jugador podrá volver a entrar.`,
     submit: "Quitar ban", run: async () => {
-      await request("/api/bans/guid/" + encodeURIComponent(guid) + "/remove", {});
+      const data = await request(serverPath("bans/guid/" + encodeURIComponent(guid) + "/remove"), {});
+      if (server) return data;
       return { message: "Ban retirado y verificado en RCon." };
     },
   }, opener);
@@ -1866,7 +2068,7 @@ async function loadServerEvents(sequence) {
   const params = new URLSearchParams({ limit: String(serverEventLimit) });
   if (eventSince !== null) params.set("since", String(eventSince));
   try {
-    let data = await request("/api/server-events?" + params);
+    let data = await request(serverPath("server-events?") + params);
     if (sequence !== viewRequests.map) return;
     const total = Object.values(data.categories).reduce((sum, count) => sum + count, 0);
     // Un anillo continuo no encoge y devuelve la línea del cursor o alguna posterior.
@@ -1874,7 +2076,7 @@ async function loadServerEvents(sequence) {
       clearServerEvents();
       if (data.events.length < total) {
         params.set("since", "0");
-        data = await request("/api/server-events?" + params);
+        data = await request(serverPath("server-events?") + params);
         if (sequence !== viewRequests.map) return;
       }
     }
@@ -1959,13 +2161,14 @@ function renderImageStatus() {
   const labels = { idle: "Sin datos", loading: "Cargando fondo…", server: "Imagen del servidor", portable: "Imagen de DayZ", waiting: "Rejilla", missing: "Rejilla" };
   $("#map-source").textContent = labels[phase];
   const note = phase === "waiting" ? "Generando mapa desde tu DayZ…" : phase === "missing" ?
+    server ? "Para añadir el fondo, configura la imagen del terreno en [central.maps] del panel.toml del central." :
     "Para añadir el fondo, configura [map].image en panel.toml o abre el panel con el cliente portable y DayZ instalado." : "";
   notice($("#map-image-note"), note);
 }
 async function readBitmap(path) {
   const response = await fetch(path, { credentials: "same-origin", mode: "same-origin", cache: path.startsWith("/__client/") ? "no-store" : "default" });
-  if (response.status === 401 && path === "/api/map/image") expiredSession();
-  if (response.status === 403 && path === "/api/map/image") toast(permissionMessage("Imagen del mapa."), true);
+  if (response.status === 401 && path === serverPath("map/image")) expiredSession();
+  if (response.status === 403 && path === serverPath("map/image")) toast(permissionMessage("Imagen del mapa."), true);
   if (response.status !== 200) return { status: response.status };
   return { bitmap: await createImageBitmap(await response.blob()) };
 }
@@ -2014,11 +2217,13 @@ async function prepareImage(configured, retryMissing) {
   imagePhase("loading");
   if (configured) {
     try {
-      const result = await readBitmap("/api/map/image");
+      const result = await readBitmap(serverPath("map/image"));
       if (result.bitmap) { useBitmap(result.bitmap, "server", version); return; }
     } catch { /* El cliente portable es el siguiente origen. */ }
   }
-  await portableImage(version);
+  if (server) {
+    if (version === background.version) imagePhase("missing");
+  } else await portableImage(version);
 }
 function drawGrid(ctx, view) {
   const { w, h, left, top, scale } = view;
@@ -2508,26 +2713,42 @@ function applyFilters(key) {
 const viewRequests = { audit: 0, map: 0, bans: 0, incidents: 0, access: 0, sessions: 0 };
 async function loadView(name, retryImage = false) {
   if (!allowedView(name) || !Object.hasOwn(viewRequests, name)) return;
-  const sequence = ++viewRequests[name];
   const panel = $("#tab-" + name);
+  if (server?.status === "unknown" && name === "map") return;
+  // GET bans envía una orden en el central. Una actualización no debe duplicarla.
+  if (server && name === "bans" && panel.hasAttribute("aria-busy")) return;
+  const sequence = ++viewRequests[name];
   panel.setAttribute("aria-busy", "true");
   const eventsLoad = name === "map" ? loadServerEvents(sequence) : null;
   try {
-    let path = name === "audit" || name === "sessions" ? historyPath(name) : "/api/" + name;
+    let path = name === "audit" || name === "sessions" ? historyPath(name) : serverPath(name);
     if (name === "access") path = "/api/users";
     if (name === "incidents") path = incidentsPath(incidentFilter(), $("#incident-severity").value);
-    const data = await request(path);
+    if (server && name === "bans") {
+      $("#bans-status").className = "notice";
+      notice($("#bans-status"), "Consultando los bans al agente…");
+    }
+    let data = await request(path);
     if (sequence !== viewRequests[name]) return;
     if (name === "access") renderAccess(data.users);
     if (name === "sessions") sessionList(name, data.sessions);
     if (name === "audit") renderAudit(slicePage(name, data.entries, "id"));
-    if (name === "bans") renderBans(data);
+    if (name === "bans") {
+      if (server && data.command_id) {
+        notice($("#bans-status"), "Consulta de bans en cola. Esperando al agente…");
+        const result = await commandResult(server, data, () => sequence === viewRequests.bans);
+        if (sequence !== viewRequests.bans) return;
+        data = result.data;
+      }
+      if (!Array.isArray(data?.guid_bans) || !Array.isArray(data?.ip_bans)) throw new Error("Respuesta de bans incompleta.");
+      renderBans(data);
+    }
     if (name === "map") updateMap(data, null, retryImage);
     if (name === "incidents") {
       inbox.counts = data.counts;
       renderIncidentCounts();
-      renderIncidentRows(data.incidents);
-      renderIncidentSources(data);
+      renderIncidentRows(incidentRows(data));
+      if (!server) renderIncidentSources(data);
       await syncIncidentDetail(sequence);
     }
   } catch (error) {
@@ -2536,7 +2757,7 @@ async function loadView(name, retryImage = false) {
     if (name === "audit") put($("#audit-body"), empty(6, "No se pudo cargar la auditoría. " + error.message, true));
     if (name === "sessions") put($("#sessions-list"), '<p class="notice error">' + esc(error.message) + "</p>");
     if (name === "sessions" || name === "audit") renderPager(name, true);
-    if (name === "bans") renderBans(null, error);
+    if (name === "bans") { $("#bans-status").className = "notice error"; renderBans(null, error); }
     if (name === "map") updateMap(null, error, false);
     if (name === "incidents") {
       inbox.rows = [];
@@ -2569,32 +2790,45 @@ async function refresh(retryImage = false) {
       refreshAgain = false;
       const retryMissingImage = retryBackground;
       retryBackground = false;
+      let requestedId;
       try {
         const me = await request("/api/me");
-        if (!state.me) configureAccount(me);
-        else if (accountAccess(me) !== accountAccess(state.me)) {
+        if (state.me && accountAccess(me) !== accountAccess(state.me)) {
           // Descarta también las fichas y los diálogos abiertos con los permisos anteriores.
           reloadAccount(me);
           return;
-        } else {
+        }
+        if (!state.me || server) await loadServers();
+        if (!state.me) configureAccount(me);
+        else {
           state.me = me;
           renderAccountIdentity(me);
         }
-        const snapshot = await request("/api/state");
-        const fullState = !Object.hasOwn(snapshot, "me");
-        if (fullState !== has("players.view")) { reloadAccount(); return; }
-        state.data = fullState ? snapshot : null;
-        state.health = snapshot.health;
+        requestedId = server?.id;
+        if (server?.status === "unknown") {
+          state.data = state.health = null;
+        } else {
+          const snapshot = await request(serverPath("state"));
+          if (requestedId !== server?.id) continue;
+          const fullState = !Object.hasOwn(snapshot, "me");
+          if (fullState !== has("players.view")) { reloadAccount(); return; }
+          state.data = fullState ? snapshot : null;
+          state.health = snapshot.health;
+        }
         state.error = "";
-      } catch (error) { state.data = null; state.health = null; state.error = error.message; }
+      } catch (error) {
+        if (requestedId && requestedId !== server?.id) continue;
+        state.data = null; state.health = null; state.error = error.message;
+      }
       notice($("#state-error"), state.error);
       if (!state.me) { $("#startup-status").hidden = true; return; }
       renderHealth();
       if (has("players.view")) { renderPlayers(); renderGroups(); }
       renderIncidentCounts(); renderDetail();
-      await refreshInventoryOrders();
-      await loadView(state.tab, retryMissingImage);
-      await loadCard(state.selected);
+      if (!server) await refreshInventoryOrders();
+      const loading = loadView(state.tab, retryMissingImage);
+      if (!server || state.tab !== "bans") await loading;
+      if (!server) await loadCard(state.selected);
       if ($("#my-sessions-dialog").open) await loadMySessions();
       if (altView && !$("#alt-controls").disabled) await loadAltList(altView);
     } while (refreshAgain);
@@ -2611,6 +2845,7 @@ function switchTab(name, load = true) {
     $("#detail").append($("#detail-body"));
   }
   state.tab = name;
+  renderServerNote();
   if (has("players.view")) renderHealth();
   for (const button of $$(".tab")) {
     const active = button.dataset.tab === name;
@@ -2644,6 +2879,18 @@ function bindTabs(tabs, activate) {
   });
 }
 function setup() {
+  $("#server-select").addEventListener("change", (event) => selectServer(event.target.value));
+  const toggle = $("#server-toggle");
+  toggle.addEventListener("click", () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true")));
+  $("#server-list").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-server]");
+    if (!button) return;
+    selectServer(button.dataset.server);
+    if (toggle.getClientRects().length) {
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.focus();
+    }
+  });
   document.addEventListener("error", (event) => {
     if (event.target instanceof HTMLImageElement && event.target.matches(".steam-avatar img")) event.target.remove();
   }, true);
@@ -2663,7 +2910,6 @@ function setup() {
   $("#audit-filters").addEventListener("input", (event) => {
     if (event.target.name === "since") event.currentTarget.elements.until.min = event.target.value;
   });
-  $("#audit-action-list").innerHTML = Object.entries(auditActions).map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join("");
   for (const key of Object.keys(pageState)) {
     $("#pager-" + key).addEventListener("click", (event) => {
       const direction = event.target.closest("[data-page]")?.dataset.page, page = pageState[key];
@@ -2720,7 +2966,7 @@ function setup() {
     const group = event.target.closest("[data-incident-group]");
     if (group) { openDetail("group", group.dataset.incidentGroup, group); return; }
     const row = event.target.closest("tr[data-incident]");
-    if (row) openIncident(inbox.rows.find((item) => item.id === Number(row.dataset.incident)), row.querySelector("button"));
+    if (row) openIncident(inbox.rows.find((item) => String(item.id) === row.dataset.incident && (item.source || "") === row.dataset.source), row.querySelector("button"));
   });
   $("#incident-seen").addEventListener("click", markIncidentSeen);
   $("#incident-close").addEventListener("click", (event) => closeIncident(event.currentTarget));
