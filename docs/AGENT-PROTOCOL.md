@@ -41,12 +41,13 @@ Sent every `publish_seconds` (default 5) per server. Body (`tests/fixtures/agent
 | `seq` | int | Increments by 1 per snapshot since the agent process started (restart → 1) |
 | `state` | object | `Panel.build_state()` minus `players[].steam_name` / `players[].avatar_url` (central fills them) and minus `incidents` (see `incidents`) |
 | `map` | object | `sources.mapdata.build_map(...)` result, without the image |
-| `events` | object | `{"after": <cursor sent last time or null>, "items": [...], "cursor": <new cursor>}`: ServerLog entries newer than `after`, at most 500 per snapshot |
+| `events` | object | `{"after": <cursor sent last time or null>, "items": [...], "cursor": <new cursor>}`: ServerLog entries newer than `after`, at most 500 per snapshot, oldest first. **Each item carries its own `cursor`** (stable, monotonic per agent process); the batch `cursor` equals the last item's |
 | `incidents` | list | Open incidents from the agent's local engine (rules read_only, save_failed, build_blocked, drop_blocked, flag_expiring), each `{id, kind, severity, title, opened_at, details}` |
 
 Response 200: `{"ok": true, "events_cursor": "<last cursor the central stored>"}`. The agent sends the next
-`events.after` from this value, so lost responses never drop events. The central de-duplicates by
-`(server_id, cursor)`.
+`events.after` from this value, so lost responses never drop events. The central de-duplicates **per item**
+by `(server_id, item.cursor)`, so a resent batch that overlaps stored events never stores them twice. A
+cursor the central does not recognise (agent restarted) is accepted as a new sequence.
 
 ### `GET /agent/v1/commands?server_id=<id>&wait=<s>`
 
@@ -78,7 +79,8 @@ Allowed `kind` values and their `args`, closed list:
 {"server_id": "nexo-1", "results": [{"id": "c_01J…", "ok": true, "detail": "kicked", "data": {}}]}
 ```
 
-- For `bans_list`, `data` is `{"bans": [...]}`, with the same shape as today's `GET /api/bans`.
+- For `bans_list`, `data` is `{"guid_bans": [...], "ip_bans": [...]}`, exactly what `actions.list_bans`
+  returns (`sgpanel/actions.py:226`), the same body as today's `GET /api/bans`.
 - The `detail` values the agent uses for refusals: `expired`, `unknown_kind`, `bad_args`, `rcon_error: …`.
 - Response 200 `{"ok": true}`. The central ignores results for unknown or already-finished ids (idempotent).
 
