@@ -18,12 +18,14 @@ import sqlite3
 import time
 from typing import Any, Callable
 
-from .. import audit, incidents, sessions, tls, users
+from .. import audit, incidents, names, sessions, tls, users
 from ..auth import AuthService
 from ..config import Config
 from . import store as store_mod
+from .chat import BOT_ID, BOT_NAME, ChatStore
 from .commands import CommandQueue
 from .config import CentralSpec
+from .nexobot import NexoBot
 from .store import Store
 
 #: Misma clave que `app.PURGE_STATE_KEY`: la purga de auditoría es diaria.
@@ -63,6 +65,8 @@ class Central:
         self.auth = AuthService(cfg.db_path, cfg.auth)
         self.store = Store(cfg.db_path, spec, clock=self.clock)
         self.commands = CommandQueue(spec, clock=self.clock)
+        self.chat = ChatStore(cfg.db_path, clock=self.clock)
+        self.nexobot = NexoBot(cfg, spec, self)
         self.fingerprint = _fingerprint(cfg)
 
     # -- lateral ----------------------------------------------------------
@@ -160,6 +164,50 @@ class Central:
             }
             for record in records
         }
+
+    # -- participantes del chat (BRIEF v2.1 §2) ---------------------------
+    def _chat_participant(
+        self, steam64: str, dayz: dict[str, str], profiles: dict[str, dict[str, str]]
+    ) -> dict[str, Any]:
+        profile = profiles.get(steam64) or {}
+        resolved = names.resolve(dayz.get(steam64), profile.get("name", ""))
+        return {"id": steam64, "name": resolved["name"] or steam64, "bot": False}
+
+    def chat_participants(self) -> list[dict[str, Any]]:
+        """Cuentas con `chat.use`, más los dueños, más NexoBot si está activado.
+
+        El nombre sigue la regla única `names.resolve` (DayZ y, si no, Steam);
+        sin ninguno de los dos, el Steam64.
+        """
+        owners = {
+            str(item).strip() for item in self.cfg.auth.owner_steam64 if str(item).strip()
+        }
+        dayz = self.dayz_names()
+        profiles = self.steam_profiles()
+        entries: dict[str, dict[str, Any]] = {}
+        try:
+            records = users.list_users(self.cfg.db_path)
+        except sqlite3.OperationalError:
+            records = []
+        for record in records:
+            steam64 = str(record.get("steam64") or "")
+            if not steam64 or record.get("disabled"):
+                continue
+            try:
+                grants = users.grants_of(self.cfg.db_path, steam64)
+            except sqlite3.OperationalError:
+                grants = frozenset()
+            if "chat.use" not in grants and steam64 not in owners:
+                continue
+            entries[steam64] = self._chat_participant(steam64, dayz, profiles)
+        for owner in owners:
+            entries.setdefault(owner, self._chat_participant(owner, dayz, profiles))
+        if self.nexobot.enabled:
+            entries[BOT_ID] = {"id": BOT_ID, "name": BOT_NAME, "bot": True}
+        return sorted(
+            entries.values(),
+            key=lambda item: (bool(item["bot"]), str(item["name"]).lower(), str(item["id"])),
+        )
 
     # -- regla de conflicto (§10) ----------------------------------------
     def _perms_of(self, steam64: str) -> frozenset[str]:

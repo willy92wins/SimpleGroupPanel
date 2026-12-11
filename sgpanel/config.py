@@ -119,6 +119,8 @@ class StorageConfig:
 class DayzConfig:
     profile_dir: Path | None = None
     players_db: Path | None = None
+    # BRIEF v2.1 §1: carpeta del servidor DayZ, raíz de las órdenes `fs_*` del agente.
+    server_dir: Path | None = None
     adm_glob: str = "*.ADM"
     # V2b §8.3: `types.xml` de la misión (ruta o glob) para el buscador de clases.
     types_xml: Path | None = None
@@ -270,6 +272,13 @@ class Config:
             problems.append("falta dayz.profile_dir (carpeta -profiles= del servidor)")
         elif not Path(self.dayz.profile_dir).is_dir():
             problems.append(f"dayz.profile_dir no es un directorio: {self.dayz.profile_dir}")
+
+        # BRIEF v2.1 §1: si está puesta, la raíz de las órdenes `fs_*` tiene que existir.
+        if self.dayz.server_dir is not None and str(self.dayz.server_dir).strip() != "":
+            if not Path(self.dayz.server_dir).is_dir():
+                problems.append(
+                    f"dayz.server_dir no es un directorio: {self.dayz.server_dir}"
+                )
 
         # BRIEF h4-admtime: la hora del ADM se lee en esta zona.
         adm_timezone = (self.dayz.adm_timezone or "").strip() or "local"
@@ -641,6 +650,7 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     cfg.dayz = DayzConfig(
         profile_dir=_resolve(dayz.get("profile_dir"), "dayz.profile_dir", base),
         players_db=_resolve(dayz.get("players_db"), "dayz.players_db", base),
+        server_dir=_resolve(dayz.get("server_dir"), "dayz.server_dir", base),
         adm_glob=_as_str(dayz.get("adm_glob"), "dayz.adm_glob", "*.ADM") or "*.ADM",
         types_xml=_resolve(dayz.get("types_xml"), "dayz.types_xml", base),
         adm_timezone=_as_str(dayz.get("adm_timezone"), "dayz.adm_timezone", "local").strip()

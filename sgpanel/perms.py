@@ -37,6 +37,8 @@ PERMISSIONS: tuple[str, ...] = (
     "incidents.manage",
     "audit.view",
     "users.view",
+    # BRIEF v2.1 §2: chat de administración (solo en el central).
+    "chat.use",
     PERM_GRANT,
 )
 
@@ -65,6 +67,8 @@ ROLE_TEMPLATES: dict[str, tuple[str, ...]] = {
         "incidents.manage",
         "audit.view",
         "users.view",
+        # BRIEF v2.1 §2: chat de administración (solo en el central).
+        "chat.use",
     ),
 }
 

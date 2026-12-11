@@ -986,6 +986,7 @@ def create_app(
     max_body_bytes = netguard.MAX_BODY_BYTES
     if central is not None:
         from .central import api_agent
+        from .central import chat_routes
         from .central import routes as central_routes
 
         application_routers = (
@@ -996,6 +997,7 @@ def create_app(
             routes.sessions.router,
             routes.audit.router,
             central_routes.router,
+            chat_routes.router,
             api_agent.router,
         )
         # Solo con `role == "central"`: las rutas del agente no usan cookie ni

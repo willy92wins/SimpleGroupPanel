@@ -27,6 +27,7 @@ emergency_link = false         # true: permite `python -m sgpanel emergency-link
 [dayz]
 profile_dir = ""               # carpeta -profiles= del servidor (contiene SimpleGroup/ y los .ADM)
 players_db = ""                # .../mpmissions/<mision>/storage_1/players.db
+server_dir = ""                # carpeta del servidor DayZ: raiz de la lectura de ficheros de NexoBot
 adm_glob = "*.ADM"
 types_xml = ""                 # types.xml de la mision (ruta o glob); vacio = sin buscador de clases
 adm_timezone = "local"         # zona de la hora del .ADM: "local" (la del servidor) | IANA ("Europe/Madrid")

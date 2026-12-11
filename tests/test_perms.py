@@ -37,6 +37,8 @@ def test_catalog_is_the_spec_table_in_order():
         "incidents.manage",
         "audit.view",
         "users.view",
+        # BRIEF v2.1 §2: permiso nuevo del chat del central.
+        "chat.use",
         "perms.grant",
     )
 

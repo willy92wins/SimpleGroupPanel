@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 from ..config import Config, ConfigError
 from ..sources.mapdata import IMAGE_TYPES
@@ -36,6 +37,16 @@ DEFAULT_EVENTS_RETENTION_DAYS = 14.0
 
 #: `wait` de un long-poll no puede pasar de aquí (contrato, commands).
 COMMAND_WAIT_MAX = 25.0
+
+#: NexoBot (BRIEF v2.1 §4).
+DEFAULT_NEXOBOT_TOKEN_ENV = "SGPANEL_NEXOBOT_TOKEN"
+DEFAULT_NEXOBOT_AGENT_FILE = "nexobot.md"
+DEFAULT_NEXOBOT_MAX_TOOL_ROUNDS = 8
+DEFAULT_NEXOBOT_TIMEOUT_SECONDS = 120.0
+DEFAULT_NEXOBOT_CONTEXT_MESSAGES = 30
+MAX_NEXOBOT_TOOL_ROUNDS = 50
+MAX_NEXOBOT_TIMEOUT_SECONDS = 600.0
+MAX_NEXOBOT_CONTEXT_MESSAGES = 200
 
 
 @dataclass(frozen=True)
@@ -63,6 +74,20 @@ class AgentSpec:
 
 
 @dataclass(frozen=True)
+class NexoBotConfig:
+    """`[central.nexobot]` validado (BRIEF v2.1 §4). El token no está aquí."""
+
+    enabled: bool = False
+    url: str = ""
+    model: str = ""
+    token_env: str = DEFAULT_NEXOBOT_TOKEN_ENV
+    agent_file: Path | None = None
+    max_tool_rounds: int = DEFAULT_NEXOBOT_MAX_TOOL_ROUNDS
+    timeout_seconds: float = DEFAULT_NEXOBOT_TIMEOUT_SECONDS
+    context_messages: int = DEFAULT_NEXOBOT_CONTEXT_MESSAGES
+
+
+@dataclass(frozen=True)
 class CentralSpec:
     """Configuración validada del modo central."""
 
@@ -73,6 +98,7 @@ class CentralSpec:
     servers: tuple[ServerSpec, ...] = ()
     agents: tuple[AgentSpec, ...] = ()
     maps: Mapping[str, Path] = field(default_factory=dict)
+    nexobot: NexoBotConfig = field(default_factory=NexoBotConfig)
 
     def server(self, server_id: str) -> ServerSpec | None:
         """El servidor con ese id, o None."""
@@ -243,6 +269,139 @@ def _check_ownership(servers: tuple[ServerSpec, ...], agents: tuple[AgentSpec, .
         raise ConfigError("\n".join(problems))
 
 
+def _int(value: Any, where: str, default: int, *, minimum: int, maximum: int) -> int:
+    """Entero de una tabla, con rango cerrado (fail-closed)."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{where} debe ser un entero")
+    if value < minimum or value > maximum:
+        raise ConfigError(f"{where} fuera de rango [{minimum}, {maximum}]: {value}")
+    return value
+
+
+def _parse_nexobot(raw: Any, cfg: Config) -> NexoBotConfig:
+    """`[central.nexobot]` (BRIEF v2.1 §4).
+
+    El token **no** se lee aquí: solo el nombre de la variable de entorno que lo
+    tendrá, así que ningún `ConfigError` puede contenerlo. Con `enabled = false`
+    el resto de la tabla es opcional.
+    """
+    table = _table(raw, "[central.nexobot]")
+    unknown = sorted(
+        str(key)
+        for key in table
+        if key
+        not in {
+            "enabled",
+            "url",
+            "model",
+            "token_env",
+            "agent_file",
+            "max_tool_rounds",
+            "timeout_seconds",
+            "context_messages",
+        }
+    )
+    if unknown:
+        # Solo los nombres: el valor de una clave pegada por error puede ser el token.
+        raise ConfigError(
+            "[central.nexobot] tiene claves desconocidas: "
+            f"{', '.join(unknown)} (el token va en la variable de entorno `token_env`, "
+            "nunca en panel.toml)"
+        )
+    enabled_raw = table.get("enabled", False)
+    if enabled_raw is None:
+        enabled_raw = False
+    if not isinstance(enabled_raw, bool):
+        raise ConfigError("central.nexobot.enabled debe ser true o false")
+
+    url = _text(table.get("url"), "central.nexobot.url")
+    model = _text(table.get("model"), "central.nexobot.model")
+    token_env = (
+        _text(table.get("token_env"), "central.nexobot.token_env", DEFAULT_NEXOBOT_TOKEN_ENV)
+        or DEFAULT_NEXOBOT_TOKEN_ENV
+    )
+
+    problems: list[str] = []
+    if enabled_raw:
+        if not url:
+            problems.append(
+                "central.nexobot.url es obligatorio si está activado "
+                "(endpoint OpenAI-compatible …/v1/chat/completions)"
+            )
+        else:
+            parts = urlsplit(url)
+            scheme = parts.scheme.lower()
+            if scheme not in ("https", "http"):
+                problems.append(
+                    "central.nexobot.url debe ser http(s) "
+                    f"(es {parts.scheme or 'sin esquema'!r})"
+                )
+            elif not parts.netloc or not parts.hostname:
+                problems.append("central.nexobot.url no tiene host")
+        if not model:
+            problems.append("central.nexobot.model es obligatorio si está activado")
+
+    agent_text = _text(
+        table.get("agent_file"), "central.nexobot.agent_file", DEFAULT_NEXOBOT_AGENT_FILE
+    ) or DEFAULT_NEXOBOT_AGENT_FILE
+    agent_file = Path(agent_text).expanduser()
+    if not agent_file.is_absolute():
+        agent_file = Path(cfg.data_dir) / agent_file
+    agent_file = Path(agent_file).resolve()
+
+    try:
+        max_rounds = _int(
+            table.get("max_tool_rounds"),
+            "central.nexobot.max_tool_rounds",
+            DEFAULT_NEXOBOT_MAX_TOOL_ROUNDS,
+            minimum=1,
+            maximum=MAX_NEXOBOT_TOOL_ROUNDS,
+        )
+    except ConfigError as exc:
+        problems.extend(str(exc).splitlines())
+        max_rounds = DEFAULT_NEXOBOT_MAX_TOOL_ROUNDS
+    try:
+        context_messages = _int(
+            table.get("context_messages"),
+            "central.nexobot.context_messages",
+            DEFAULT_NEXOBOT_CONTEXT_MESSAGES,
+            minimum=1,
+            maximum=MAX_NEXOBOT_CONTEXT_MESSAGES,
+        )
+    except ConfigError as exc:
+        problems.extend(str(exc).splitlines())
+        context_messages = DEFAULT_NEXOBOT_CONTEXT_MESSAGES
+
+    timeout = DEFAULT_NEXOBOT_TIMEOUT_SECONDS
+    if table.get("timeout_seconds") is not None:
+        raw_timeout = table.get("timeout_seconds")
+        if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+            problems.append("central.nexobot.timeout_seconds debe ser un número")
+        else:
+            timeout = float(raw_timeout)
+            if not math.isfinite(timeout) or not 0 < timeout <= MAX_NEXOBOT_TIMEOUT_SECONDS:
+                problems.append(
+                    f"central.nexobot.timeout_seconds debe estar en (0, "
+                    f"{MAX_NEXOBOT_TIMEOUT_SECONDS:g}]: {timeout:g}"
+                )
+
+    if problems:
+        raise ConfigError("\n".join(problems))
+
+    return NexoBotConfig(
+        enabled=enabled_raw,
+        url=url,
+        model=model,
+        token_env=token_env,
+        agent_file=agent_file,
+        max_tool_rounds=max_rounds,
+        timeout_seconds=timeout,
+        context_messages=context_messages,
+    )
+
+
 def _parse_maps(raw: Any, base: Path) -> dict[str, Path]:
     table = _table(raw, "[central.maps]")
     maps: dict[str, Path] = {}
@@ -313,6 +472,12 @@ def load(cfg: Config) -> CentralSpec:
     except ConfigError as exc:
         problems.extend(str(exc).splitlines())
 
+    nexobot = NexoBotConfig()
+    try:
+        nexobot = _parse_nexobot(central.get("nexobot"), cfg)
+    except ConfigError as exc:
+        problems.extend(str(exc).splitlines())
+
     if problems:
         raise ConfigError("\n".join(problems))
 
@@ -324,4 +489,5 @@ def load(cfg: Config) -> CentralSpec:
         servers=servers,
         agents=agents,
         maps=maps,
+        nexobot=nexobot,
     )
