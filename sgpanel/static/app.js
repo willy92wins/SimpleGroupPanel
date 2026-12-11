@@ -2,6 +2,7 @@
 
 const POLL_MS = 15000;
 const CHAT_POLL_MS = 3000;
+const SERVER_POLL_MS = 5000;
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const state = { me: null, data: null, health: null, error: "", tab: "", filter: "", selected: null, bans: null, bansRcon: null, map: null };
@@ -9,26 +10,23 @@ let servers = [], server = null, receivedAt = 0;
 const serverStatuses = {
   online: "En línea", agent_down: "Agente sin conexión", server_down: "Servidor caído", unknown: "Sin datos",
 };
-// Solo se mide el servidor consultado. Un hueco de dos ciclos corta la serie.
+// Cada serie se corta al perder dos ciclos de su fuente.
 const fpsHistory = new Map();
-function sampleFps() {
-  const heartbeat = state.health?.server;
-  const id = server?.id ?? null;
-  if (!has("players.view") || (server && server.status !== "online") ||
-      heartbeat?.status !== "online" || !Number.isFinite(heartbeat.fps_avg)) {
+function sampleFps(id, avg, period) {
+  if (!Number.isFinite(avg) || avg < 0) {
     fpsHistory.delete(id);
     return;
   }
   const now = performance.now();
   const last = fpsHistory.get(id);
-  const samples = last && now - last.at < 2 * POLL_MS ? last.samples : [];
-  samples.push(heartbeat.fps_avg);
+  const samples = last && now < last.expires ? last.samples : [];
+  samples.push(avg);
   if (samples.length > 24) samples.shift();
-  fpsHistory.set(id, { at: now, samples });
+  fpsHistory.set(id, { expires: now + 2 * period, samples });
 }
 function fpsTrend(id) {
   const entry = fpsHistory.get(id);
-  if (!entry || performance.now() - entry.at >= 2 * POLL_MS) return "";
+  if (!entry || performance.now() >= entry.expires) return "";
   const values = entry.samples;
   const low = Math.min(...values), high = Math.max(...values);
   const points = values.map((value, i) => {
@@ -50,7 +48,7 @@ function portableWorld() { return !server || !server.map || /^chernarus/i.test(s
 function serverPath(resource, id = server?.id) {
   return (id ? "/api/servers/" + encodeURIComponent(id) : "/api") + "/" + resource;
 }
-async function loadServers() {
+async function loadServers(me = state.me) {
   let data;
   try { data = await request("/api/servers"); }
   catch (error) {
@@ -71,7 +69,21 @@ async function loadServers() {
     throw new Error("El servidor seleccionado ya no está disponible.");
   }
   server = selected || servers[0];
+  for (const s of servers) {
+    if (s.status !== "online" || !me.perms.includes("players.view")) fpsHistory.delete(s.id);
+    else if (Object.hasOwn(s, "fps")) sampleFps(s.id, s.fps?.avg, SERVER_POLL_MS);
+  }
   renderServers();
+}
+let pollingServers = false;
+async function pollServers() {
+  if (pollingServers) return;
+  pollingServers = true;
+  try { await loadServers(); }
+  catch (error) {
+    renderServers();
+    notice($("#server-note"), "No se pudo actualizar la lista de servidores. " + error.message);
+  } finally { pollingServers = false; }
 }
 function renderServerAge() {
   const elapsed = (performance.now() - receivedAt) / 1000;
@@ -88,9 +100,6 @@ function renderServers() {
   const status = (s) => `<span class="server-status ${esc(s.status)}">${esc(serverStatuses[s.status])}</span>`;
   const online = (n) => n == null ? "Sin recuento" : reading(n) + (n === 1 ? " jugador" : " jugadores");
   put($("#server-current"), status(server));
-  for (const s of servers) {
-    if (s.status !== "online") fpsHistory.delete(s.id);
-  }
   put($("#server-list"), servers.map((s) => `
     <button class="server-row-button" data-server="${esc(s.id)}" data-focus="server:${esc(s.id)}" aria-current="${s.id === server.id}">
       <span class="server-name">${esc(s.name || s.id)}${s.id === server.id ? icon("check") : ""}</span>
@@ -140,6 +149,7 @@ function selectServer(id) {
   camera.size = 0;
   $("#map-coords").textContent = "X — · Z —";
   clearServerEvents();
+  indexPlayers();
   eventsError = "";
   renderEventStatus();
   updateMap(null, null, false);
@@ -190,6 +200,7 @@ function configureAccount(me) {
     $("#storage-column").hidden = $("#incident-sources").hidden = true;
     $("#player-tab-inventory").hidden = true;
     setInterval(renderServerAge, 1000);
+    setInterval(pollServers, SERVER_POLL_MS);
   }
   const localActions = ["reset", "dissolve_group", "remove_member", "order_reconciled", "incident_seen", "incident_close"];
   put($("#audit-action-list"), Object.entries(auditActions)
@@ -414,7 +425,7 @@ function age(seconds) {
 function position(coords) { return coords?.length ? coords.map(Math.round).join(", ") : "—"; }
 function whenJoined(ms) { return ms == null ? "—" : age(ms / 1000) + " desde el arranque"; }
 function badge(label, tone = "") { return `<span class="badge ${tone}">${esc(label)}</span>`; }
-const unidentifiedHint = "Está en players.db, pero aún no se ha visto en línea, en un grupo ni en el ADM, así que el panel no sabe de qué cuenta de Steam es.";
+const unidentifiedHint = "No se puede abrir la ficha sin un Steam64 válido.";
 function connection(online) { return online == null ? badge("Sin confirmar", "warn") : online ? badge("En línea", "good") : badge("Desconectado"); }
 function onlineOf(player) { return state.data?.health.rcon.ok && player.steam64 ? player.online : null; }
 function empty(columns, message, error = false) { return `<tr><td class="empty${error ? " error-text" : ""}" colspan="${columns}">${icon(error ? "alert" : "inbox")}${esc(message)}</td></tr>`; }
@@ -500,7 +511,7 @@ function renderHealth() {
   const pill = $("#server-heartbeat");
   pill.hidden = !health || server?.status === "agent_down";
   $("#open-health").hidden = server?.status === "unknown" || (!!server && !has("players.view"));
-  if (server) {
+  if (server && !Object.hasOwn(server, "fps")) {
     const trend = $("#server-list [aria-current=true] .server-fps");
     if (trend) put(trend, health ? fpsTrend(server.id) : "");
   }
@@ -541,15 +552,23 @@ function renderHealth() {
 }
 
 function playerKey(player) { return player.uid || player.steam64; }
-const snapshotPlayers = new Map();
+const snapshotPlayers = new Map(), steamByUid = new Map();
+function indexPlayers() {
+  snapshotPlayers.clear();
+  steamByUid.clear();
+  for (const player of state.data?.players || []) {
+    if (!validSteam(player.steam64)) continue;
+    snapshotPlayers.set(player.steam64, player);
+    if (player.uid) steamByUid.set(player.uid, player.steam64);
+  }
+  // El sondeo incremental no vuelve a enviar todos los eventos cuando se identifica un UID.
+  for (const row of eventRows.values()) {
+    const entry = row.eventEntry;
+    if (!entry.steam64 && entry.uid && row.eventSteam !== steamByUid.get(entry.uid)) renderEventRow(row, entry);
+  }
+}
 function renderPlayers() {
   const data = state.data;
-  if (server) {
-    snapshotPlayers.clear();
-    for (const player of data?.players || []) {
-      if (player.steam64) snapshotPlayers.set(player.steam64, player);
-    }
-  }
   setCount("#metric-online", data?.health.rcon.ok ? data.counts.online : null);
   setCount("#metric-players", data?.counts.players);
   setCount("#metric-groups", data?.counts.groups);
@@ -557,12 +576,11 @@ function renderPlayers() {
   const players = data?.players.filter((p) => !needle || [p.name, p.uid, p.steam64, p.group_name].join(" ").toLocaleLowerCase("es").includes(needle));
   setCount("#players-count", players?.length);
   const rows = players?.map((p) => {
-    const key = esc(playerKey(p)), event = p.last_event;
-    return `<tr data-player="${key}">
-      <td class="identity">${p.steam64 || p.name ? playerLink(p.steam64, p.name || "Sin nombre", "player:" + playerKey(p)) :
-        '<span title="' + esc(unidentifiedHint) + '">Personaje sin identificar</span>'}</td>
-      <td class="mono steam-id">${p.steam64 ? steamProfileLink(p.steam64, "player-steam:" + playerKey(p)) :
-        '<span title="' + esc(unidentifiedHint) + '">Pendiente</span>'}</td>
+    const key = playerKey(p), event = p.last_event, identified = validSteam(p.steam64);
+    return `<tr data-player="${esc(key)}"${identified ? "" : ' title="' + esc(unidentifiedHint) + '"'}>
+      <td class="identity">${identified ? playerLink(p.steam64, p.name || "Sin nombre", "player:" + key) :
+        esc(p.name || "Personaje sin identificar") + '<span class="sr-only"> · ' + esc(unidentifiedHint) + '</span>'}</td>
+      <td class="mono steam-id">${identified ? steamProfileLink(p.steam64, "player-steam:" + key) : "Pendiente"}</td>
       <td>${connection(onlineOf(p))}</td>
       <td data-label="Grupo">${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
       <td data-label="Personaje">${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
@@ -858,12 +876,17 @@ function groupDetail(g) {
       ${has("groups.manage") && gate ? '<p class="secondary">' + esc(gate) + "</p>" : ""}`;
 }
 const unavailable = "No disponible";
-const validSteam = (steam) => /^7656119\d{10}$/.test(steam || "");
-const canOpenCard = (steam) => validSteam(steam) && (server ? has("players.view") && snapshotPlayers.has(steam)
-  : steam === state.me?.steam64 || has("players.view"));
-function playerLink(steam, label, focus) {
+const validSteam = (steam) => typeof steam === "string" && /^7656119\d{10}$/.test(steam);
+function canOpenCard(steam, entry) {
+  if (!validSteam(steam)) return false;
+  if (!server) return steam === state.me?.steam64 || has("players.view");
+  return has("players.view") && (snapshotPlayers.has(steam) || entry?.steam64 === steam);
+}
+function playerLink(steam, label, focus, entry) {
   const name = esc(label || "Sin nombre");
-  const card = canOpenCard(steam) ? `<button type="button" class="row-link" data-card="${esc(steam)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${name}</button>` : name;
+  const allowed = canOpenCard(steam, entry);
+  if (entry && !allowed) return `<span class="event-player" title="${validSteam(steam) ? permissionMessage() : unidentifiedHint}">${name}</span>`;
+  const card = allowed ? `<button type="button" class="row-link" data-card="${esc(steam)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${name}</button>` : name;
   return !label && steam ? card + " · " + steamProfileLink(steam, focus + ":steam") : card;
 }
 function cardDate(value) {
@@ -1008,6 +1031,16 @@ function renderDetail() {
   $("#player-sections").hidden = !card;
   if (!card) {
     $("#detail").classList.remove("inventory-open");
+    const entry = selected.entry;
+    if (server && entry?.steam64 === id && canOpenCard(id, entry)) {
+      // Los eventos pueden sobrevivir a la foto del jugador. Sin foto no hay acciones.
+      put($("#player-summary"), "");
+      put($("#detail-overview"), `<h2 id="detail-title">${esc(entry.name || "Sin nombre")}</h2>` +
+        '<p class="muted">No hay una ficha actual para este Steam64. Se muestran los datos del evento.</p>' +
+        facts([["Steam64", id, true, steamProfileLink], ["UID de DayZ", entry.uid || unavailable, true],
+          ["Evento", entry.text], ["Fecha", cardDate(entry.t)], ["Posición", position(entry.pos), true]]));
+      return;
+    }
     const g = kind === "group" && state.data?.groups.find((item) => item.id === id);
     const flag = kind === "group" && state.map?.flags.find((item) => item.group_id === id);
     const fallback = kind === "group" ? "Grupo no disponible" : server ? "Jugador no disponible en la última foto." : selected.error || "Cargando personaje…";
@@ -1067,13 +1100,13 @@ function selectOwnCard() {
   renderDetail();
 }
 function openDetail(kind, id, opener) {
-  if (kind === "player") {
-    const steam = validSteam(id) ? id : state.data?.players.find((p) => playerKey(p) === id)?.steam64 || state.map?.players.find((p) => p.uid === id)?.steam64;
-    if (!canOpenCard(steam)) { toast(!steam ? "Steam64 no disponible para esta ficha." : permissionMessage()); return; }
-    id = steam;
+  const entry = opener?.closest("#event-list li")?.eventEntry;
+  if (kind === "player" && !canOpenCard(id, entry)) {
+    toast(!validSteam(id) ? unidentifiedHint : permissionMessage());
+    return;
   }
   $("#detail").append($("#detail-body"));
-  state.selected = { kind, id };
+  state.selected = { kind, id, entry };
   renderDetail();
   showDialog($("#detail"), opener);
   $("#detail").scrollTop = 0;
@@ -2143,13 +2176,15 @@ function renderEventRow(row, entry) {
   const [, label, tone] = eventCategories[entry.category];
   const date = new Date(entry.t * 1000);
   const time = `<time datetime="${date.toISOString()}" title="${esc(date.toLocaleDateString("es-ES"))}">${eventClock.format(date)}</time>`;
-  const who = entry.name || entry.steam64 ? playerLink(entry.steam64, entry.name, row.id + "-player") + " " : "";
-  const pos = entry.pos;
-  row.eventPos = Array.isArray(pos) && pos.length === 2 && pos.every(Number.isFinite) ? pos : null;
-  const locate = row.eventPos ? `<button type="button" class="event-locate" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}" data-focus="${row.id}-locate"${state.map ? "" : " disabled"}>${icon("map")}</button>` : "";
+  const pos = Array.isArray(entry.pos) && entry.pos.length === 2 && entry.pos.every(Number.isFinite) ? entry.pos : null;
+  row.eventEntry = { ...entry, pos };
+  row.eventSteam = entry.steam64 || steamByUid.get(entry.uid);
+  const name = entry.name || row.eventSteam;
+  const who = name ? playerLink(row.eventSteam, name, row.id + "-player", entry) + " " : "";
+  const locate = pos ? `<button type="button" class="event-locate" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}" aria-describedby="${row.id}-summary" data-focus="${row.id}-locate"${state.map ? "" : " disabled"}>${icon("map")}</button>` : "";
   row.dataset.category = entry.category;
   row.hidden = hiddenEventCategories.has(entry.category);
-  put(row, `<div class="event-meta">${time}${badge(label, tone)}${locate}</div><div class="event-summary">${who}${esc(entry.text)}</div>`);
+  put(row, `<div class="event-meta">${time}${badge(label, tone)}${locate}</div><div class="event-summary" id="${row.id}-summary">${who}${esc(entry.text)}</div>`);
 }
 function mergeServerEvents({ events, categories }) {
   const list = $("#event-list");
@@ -2228,8 +2263,9 @@ function setupServerEvents() {
     renderEventStatus();
   });
   list.addEventListener("click", (event) => {
-    if (!state.map || event.target.closest("[data-card], a[href]")) return;
-    const pos = event.target.closest("li")?.eventPos;
+    const locate = event.target.closest("button.event-locate:enabled");
+    if (!state.map || !locate) return;
+    const pos = locate.closest("li").eventEntry.pos;
     if (!pos) return;
     [camera.x, camera.z] = pos;
     eventPin = pos;
@@ -2237,8 +2273,7 @@ function setupServerEvents() {
     eventPinTimer = setTimeout(() => { eventPin = null; scheduleMap(); }, 4000);
     scheduleMap();
     const stage = $("#map-stage"), bounds = stage.getBoundingClientRect();
-    const center = bounds.top + bounds.height / 2;
-    if (center < 0 || center > window.innerHeight) stage.scrollIntoView({ block: "center" });
+    if (bounds.top < 0 || bounds.bottom > window.innerHeight) stage.scrollIntoView({ block: "center" });
   });
 }
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
@@ -3221,9 +3256,10 @@ async function refresh(retryImage = false) {
           reloadAccount(me);
           return;
         }
-        if (!state.me || server) await loadServers();
-        if (!state.me) configureAccount(me);
-        else {
+        if (!state.me) {
+          await loadServers(me);
+          configureAccount(me);
+        } else {
           state.me = me;
           renderAccountIdentity(me);
         }
@@ -3245,9 +3281,14 @@ async function refresh(retryImage = false) {
       }
       notice($("#state-error"), state.error);
       if (!state.me) { $("#startup-status").hidden = true; return; }
-      sampleFps();
+      // Panel local y centrales anteriores: el latido solo mide el servidor seleccionado.
+      if (!server || !Object.hasOwn(server, "fps")) {
+        const heartbeat = state.health?.server;
+        const live = has("players.view") && (!server || server.status === "online") && heartbeat?.status === "online";
+        sampleFps(server?.id ?? null, live ? heartbeat.fps_avg : null, POLL_MS);
+      }
       renderHealth();
-      if (has("players.view")) { renderPlayers(); renderGroups(); }
+      if (has("players.view")) { indexPlayers(); renderPlayers(); renderGroups(); }
       renderIncidentCounts(); renderDetail();
       if (!server) await refreshInventoryOrders();
       const loading = loadView(state.tab, retryMissingImage);
@@ -3517,7 +3558,8 @@ function setup() {
     $(body).addEventListener("click", (event) => {
       if (event.target.closest("[data-card], a[href]")) return;
       const row = event.target.closest("tr[data-" + key + "]");
-      if (row?.querySelector("button")) openDetail(key, row.dataset[key], row.querySelector("button"));
+      const button = row?.querySelector("button");
+      if (button) openDetail(key, button.dataset.card || row.dataset[key], button);
     });
   }
   $("#guid-body").addEventListener("click", (event) => {
