@@ -38,7 +38,22 @@ COMMAND_ARGS: dict[str, frozenset[str]] = {
     "ban": frozenset({"steam64", "minutes", "reason"}),
     "unban": frozenset({"guid"}),
     "bans_list": frozenset(),
+    # BRIEF v2.1 §1: lectura de ficheros del agente. Solo las encola NexoBot.
+    "fs_list": frozenset({"path"}),
+    "fs_search": frozenset({"path", "text", "glob"}),
+    "fs_read": frozenset({"path", "offset", "limit"}),
 }
+
+#: Args opcionales de las órdenes de lectura: valor por defecto si no llegan.
+COMMAND_OPTIONAL_ARGS: dict[str, dict[str, Any]] = {
+    "fs_search": {"glob": "*"},
+    "fs_read": {"offset": 0, "limit": 65536},
+}
+
+#: Tope de `fs_read` en el central (el mismo que impone el agente).
+MAX_FS_READ_BYTES = 65536
+#: Órdenes que **nunca** se piden desde la API de usuarios (BRIEF §1).
+BOT_ONLY_KINDS: frozenset[str] = frozenset({"fs_list", "fs_search", "fs_read"})
 
 #: Permiso del panel que hace falta para consultar/emitir cada tipo de orden.
 COMMAND_PERMS: dict[str, str] = {
@@ -46,6 +61,10 @@ COMMAND_PERMS: dict[str, str] = {
     "ban": "players.ban",
     "unban": "players.ban",
     "bans_list": "players.ban",
+    # El estado de una orden `fs_*` solo interesa a quien usa el chat.
+    "fs_list": "chat.use",
+    "fs_search": "chat.use",
+    "fs_read": "chat.use",
 }
 
 MAX_BAN_MINUTES = 5_256_000
@@ -114,13 +133,15 @@ def validate_args(kind: str, args: dict[str, Any] | None) -> dict[str, Any]:
         raise InvalidCommand(f"kind desconocido: {kind!r}")
     expected = COMMAND_ARGS[kind]
     provided = set((args or {}).keys())
-    missing = sorted(expected - provided)
+    missing = sorted(expected - provided - set(COMMAND_OPTIONAL_ARGS.get(kind, {})))
     extra = sorted(provided - expected)
     if missing or extra:
         raise InvalidCommand(
             f"args de {kind!r} inválidos (faltan {missing or '-'}, sobran {extra or '-'})"
         )
     clean = dict(args or {})
+    for name, default in COMMAND_OPTIONAL_ARGS.get(kind, {}).items():
+        clean.setdefault(name, default)
     if "steam64" in expected:
         text = str(clean["steam64"] if clean.get("steam64") is not None else "").strip()
         if not STEAM64_RE.match(text):
@@ -145,7 +166,40 @@ def validate_args(kind: str, args: dict[str, Any] | None) -> dict[str, Any]:
     if "reason" in expected:
         value = clean.get("reason")
         clean["reason"] = "" if value is None else str(value)
+    if kind in BOT_ONLY_KINDS:
+        _check_fs_args(kind, clean)
     return clean
+
+
+def _check_fs_args(kind: str, args: dict[str, Any]) -> None:
+    """Validación de los args de lectura (§1) en el central, antes de encolar.
+
+    El agente los vuelve a revisar; aquí solo se rechaza lo que no tiene forma
+    para no meter basura en la cola (y para que un fallo de NexoBot no llegue
+    al agente como una orden rara).
+    """
+    path = args.get("path")
+    if not isinstance(path, str) or len(path) > 4096 or "\x00" in path:
+        raise InvalidCommand(f"path inválido en {kind!r}")
+    if kind == "fs_search":
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > 500:
+            raise InvalidCommand("text de fs_search inválido (1–500 caracteres)")
+        glob = args.get("glob")
+        if not isinstance(glob, str) or not glob.strip() or len(glob) > 200:
+            raise InvalidCommand("glob de fs_search inválido")
+    if kind == "fs_read":
+        offset = args.get("offset")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise InvalidCommand("offset de fs_read inválido (entero >= 0)")
+        limit = args.get("limit")
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or limit < 1
+            or limit > MAX_FS_READ_BYTES
+        ):
+            raise InvalidCommand(f"limit de fs_read inválido (1–{MAX_FS_READ_BYTES})")
 
 
 class CommandQueue:

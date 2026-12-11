@@ -32,7 +32,7 @@ from ..deps import (
 from ..routes.orders import actor_text
 from ..routes.state import me_payload, strip_positions
 from ..sources.serverlog import CATEGORIES
-from .commands import InvalidCommand, command_perm
+from .commands import BOT_ONLY_KINDS, InvalidCommand, command_perm
 
 router = APIRouter()
 
@@ -472,6 +472,10 @@ async def _run_command(
     Si vence, la respuesta es **202** con `{"command_id": …}`: la orden sigue en
     la cola y el cliente puede consultar `GET …/commands/{cid}`.
     """
+    # BRIEF v2.1 §1: las órdenes `fs_*` solo las encola NexoBot, por código.
+    # La API de usuarios no puede pedirlas, aunque el `kind` llegase por error.
+    if kind in BOT_ONLY_KINDS:
+        raise HTTPException(400, "las órdenes fs_* solo las emite NexoBot")
     central = _central(request)
     try:
         command = central.commands.submit(server_id, kind, args, issued_by=_issued_by(principal))

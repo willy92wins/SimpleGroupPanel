@@ -202,6 +202,7 @@ data_dir = $(ConvertTo-TomlString $DataDir)
 [dayz]
 profile_dir = $(ConvertTo-TomlString $ProfileDir)
 players_db = $(ConvertTo-TomlString $PlayersDb)
+server_dir = $(ConvertTo-TomlString $DayZDir)
 adm_glob = "*.ADM"
 
 [rcon]

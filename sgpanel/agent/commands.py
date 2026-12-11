@@ -31,11 +31,25 @@ from typing import Any, Callable
 from .. import actions, audit
 from ..config import STEAM64_RE
 from ..sources import groups as groups_source
+from . import fsops
 
 logger = logging.getLogger("sgpanel.agent")
 
 #: Tipos admitidos (orden del contrato).
-ALLOWED_KINDS: tuple[str, ...] = ("kick", "ban", "unban", "bans_list")
+ALLOWED_KINDS: tuple[str, ...] = (
+    "kick",
+    "ban",
+    "unban",
+    "bans_list",
+    # BRIEF v2.1 §1: lectura de ficheros del servidor (solo lectura).
+    "fs_list",
+    "fs_search",
+    "fs_read",
+)
+
+#: Órdenes sin efectos: se recuerdan en memoria (dedup) pero **no** se persisten
+#: en `agent_command_results` (un resultado de 64 KiB no engorda `panel.db`).
+NO_PERSIST_KINDS: frozenset[str] = frozenset({"fs_list", "fs_search", "fs_read"})
 
 #: Últimos ids recordados: el central puede reentregar mientras no reciba el resultado.
 REMEMBERED_IDS = 1000
@@ -114,13 +128,80 @@ def _arg_guid(value: object) -> str:
     return value.strip().lower()
 
 
+#: BRIEF v2.1 §1: límites de las órdenes de lectura.
+MAX_REL_PATH_CHARS = 4096
+MAX_QUERY_CHARS = 500
+MAX_GLOB_CHARS = 200
+MAX_OFFSET = 1 << 62
+
+
+def _arg_path(value: object) -> str:
+    """Ruta relativa a `server_dir` (la resuelve y confina `fsops`)."""
+    if not isinstance(value, str) or len(value) > MAX_REL_PATH_CHARS:
+        raise _bad()
+    if "\x00" in value:
+        raise _bad()
+    return value
+
+
+def _arg_query(value: object) -> str:
+    if not isinstance(value, str):
+        raise _bad()
+    text = value.strip()
+    if not text or len(text) > MAX_QUERY_CHARS:
+        raise _bad()
+    return text
+
+
+def _arg_glob(value: object) -> str:
+    if not isinstance(value, str):
+        raise _bad()
+    pattern = value.strip() or "*"
+    if len(pattern) > MAX_GLOB_CHARS:
+        raise _bad()
+    return pattern
+
+
+def _arg_offset(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _bad()
+    if value < 0 or value > MAX_OFFSET:
+        raise _bad()
+    return int(value)
+
+
+def _arg_read_limit(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _bad()
+    if value < 1 or value > fsops.MAX_READ_BYTES:
+        raise _bad()
+    return int(value)
+
+
 #: Cada `kind` con sus args exactos: ni sobra ni falta ninguno.
 ARG_SPECS: dict[str, dict[str, Callable[[object], Any]]] = {
     "kick": {"steam64": _arg_steam64, "reason": _arg_text},
     "ban": {"steam64": _arg_steam64, "minutes": _arg_minutes, "reason": _arg_text},
     "unban": {"guid": _arg_guid},
     "bans_list": {},
+    "fs_list": {"path": _arg_path},
+    "fs_search": {"path": _arg_path, "text": _arg_query, "glob": _arg_glob},
+    "fs_read": {"path": _arg_path, "offset": _arg_offset, "limit": _arg_read_limit},
 }
+
+#: Args opcionales (contrato de §1): si no llegan, se usan estos valores.
+ARG_OPTIONAL: dict[str, dict[str, Any]] = {
+    "fs_search": {"glob": "*"},
+    "fs_read": {"offset": 0, "limit": fsops.MAX_READ_BYTES},
+}
+
+
+def _normalise_args(kind: str, args: dict[str, Any]) -> dict[str, Any]:
+    """`args` completos: lo que llegó más los opcionales con su valor por defecto."""
+    clean = {name: checker(args[name]) for name, checker in ARG_SPECS[kind].items() if name in args}
+    for name, default in ARG_OPTIONAL.get(kind, {}).items():
+        clean.setdefault(name, default)
+    return clean
 
 
 def command_id(command: object) -> str:
@@ -128,6 +209,14 @@ def command_id(command: object) -> str:
     if not isinstance(command, dict):
         return ""
     value = command.get("id")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _kind_of(command: object) -> str:
+    """`kind` normalizado de una orden ("" si no lo trae)."""
+    if not isinstance(command, dict):
+        return ""
+    value = command.get("kind")
     return value.strip() if isinstance(value, str) else ""
 
 
@@ -163,9 +252,15 @@ def validate_command(command: object, *, now: float) -> str | None:
     if not isinstance(args, dict):
         return DETAIL_BAD_ARGS
     spec = ARG_SPECS[kind]
-    if set(args) != set(spec):
+    optional = ARG_OPTIONAL.get(kind, {})
+    provided = set(args)
+    if not provided <= set(spec):
+        return DETAIL_BAD_ARGS
+    if set(spec) - provided - set(optional):
         return DETAIL_BAD_ARGS
     for name, checker in spec.items():
+        if name not in provided:
+            continue
         try:
             checker(args[name])
         except (ValueError, TypeError):
@@ -244,13 +339,14 @@ class CommandExecutor:
                 stored[cid] = value
         return stored
 
-    def _remember(self, cid: str, result: dict[str, Any]) -> None:
+    def _remember(self, cid: str, result: dict[str, Any], *, persist: bool = True) -> None:
         """Recuerda el resultado (RAM y disco): la ventana de `REMEMBERED_IDS`."""
         self._results[cid] = copy.deepcopy(result)
         self._results.move_to_end(cid)
         while len(self._results) > REMEMBERED_IDS:
             self._results.popitem(last=False)
-        self._persist(cid, result)
+        if persist:
+            self._persist(cid, result)
 
     def _persist(self, cid: str, result: dict[str, Any]) -> None:
         """Guarda `(command_id, result_json, recorded_at)` en la `panel.db` local."""
@@ -306,7 +402,9 @@ class CommandExecutor:
         cid = command_id(command)
         result = self._execute(command, cid)
         if cid:
-            self._remember(cid, result)
+            # BRIEF v2.1 §1: las órdenes `fs_*` no dejan rastro en la BD del agente.
+            kind = _kind_of(command)
+            self._remember(cid, result, persist=kind not in NO_PERSIST_KINDS)
         return result
 
     # -- ejecución --------------------------------------------------------
@@ -316,8 +414,10 @@ class CommandExecutor:
             return _result(cid, ok=False, detail=problem)
         assert isinstance(command, dict)  # validate_command lo garantiza
         kind = str(command["kind"]).strip()
-        args = command["args"]
+        args = _normalise_args(kind, command["args"])
         actor = str(command["issued_by"]).strip()
+        if kind in NO_PERSIST_KINDS:
+            return self._execute_fs(kind, args, cid)
         try:
             if kind == "kick":
                 data = actions.kick_player(
@@ -351,6 +451,25 @@ class CommandExecutor:
             # Única familia de `detail` de error que define el contrato.
             return _result(cid, ok=False, detail=f"{DETAIL_RCON_ERROR}: {exc.detail}")
         return _result(cid, ok=True, detail=detail, data=data)
+
+    def _execute_fs(self, kind: str, args: dict[str, Any], cid: str) -> dict[str, Any]:
+        """Órdenes de lectura de §1: sin efectos, así que sin RCon ni acciones.
+
+        La raíz sale de `[dayz] server_dir`; `fsops` confina la ruta, rechaza
+        enlaces y bloquea los secretos. Cualquier rechazo vuelve como
+        `ok:false` con su `detail`, sin rutas absolutas.
+        """
+        reader = fsops.FsReader(getattr(self.cfg.dayz, "server_dir", None))
+        try:
+            if kind == "fs_list":
+                data = reader.list_dir(args["path"])
+            elif kind == "fs_search":
+                data = reader.search(args["path"], args["text"], args["glob"])
+            else:  # fs_read
+                data = reader.read(args["path"], args["offset"], args["limit"])
+        except fsops.FsError as exc:
+            return _result(cid, ok=False, detail=str(exc))
+        return _result(cid, ok=True, detail="", data=data)
 
 
 def _result(cid: str, *, ok: bool, detail: str, data: Any = None) -> dict[str, Any]:
