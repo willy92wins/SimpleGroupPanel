@@ -591,13 +591,16 @@ fieldset:not(.theme-switch) { padding: 0; border: 0; min-width: 0; }
   overflow-y: auto; overflow-anchor: none; scrollbar-gutter: stable; scrollbar-color: var(--edge) var(--inset);
 }
 #event-list:focus-visible { outline-offset: -3px; }
-#event-list li { padding: 10px var(--s4); border-bottom: 1px solid var(--soft-line); overflow-wrap: anywhere; }
-#event-list li:has(.event-locate:enabled) { cursor: pointer; }
-#event-list li:has(.event-locate:enabled):hover, #event-list li:focus-within { background: var(--raised); }
+#event-list li { position: relative; padding: 10px var(--s4); border-bottom: 1px solid var(--soft-line); overflow-wrap: anywhere; }
+#event-list li:has(.event-locate:enabled:hover), #event-list li:focus-within { background: var(--raised); }
 .event-meta { display: flex; align-items: center; gap: var(--s2); margin-bottom: 3px; }
 .event-meta time { font: 12px var(--mono); color: var(--muted); }
 .event-locate { color: var(--accent-ink); margin-left: auto; display: grid; place-items: center; width: 26px; height: 26px; }
 .event-locate .icon { width: 16px; height: 16px; }
+/* El botón del mapa cubre la fila salvo el nombre, que tiene su propia acción. */
+.event-locate:enabled::after { content: ""; position: absolute; inset: 0; }
+.event-summary .row-link, .event-player { position: relative; z-index: 1; }
+.event-summary .row-link:not(:hover), #players-body .row-link:not(:hover) { text-decoration: underline dotted var(--edge); text-underline-offset: 3px; }
 .event-summary { font-size: 13px; }
 .layers { grid-column: 1 / -1; }
 .layers fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s5); padding: var(--s2) var(--s4); }
