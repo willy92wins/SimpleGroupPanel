@@ -240,6 +240,7 @@ class Config:
         """
         problems: list[str] = []
         mode = self.auth_mode
+        is_agent = self.role == "agent"
         if self.role not in ROLES:
             problems.append(f"role.mode debe ser uno de {', '.join(ROLES)} (es {self.role!r})")
 
@@ -249,8 +250,10 @@ class Config:
             )
 
         password_hash = (self.auth.password_hash or "").strip()
-        if mode == "password":
-            # Rama V2, sin cambios: el panel no arranca sin contraseña.
+        if mode == "password" and not is_agent:
+            # Rama V2, sin cambios: el panel no arranca sin contraseña. El
+            # agente 2.0 no tiene interfaz ni usuarios: no hay contraseña que
+            # exigir (`docs/AGENT-PROTOCOL.md` §Agent behaviour).
             if not password_hash:
                 problems.append(
                     "auth.password_hash está vacío: genera uno con "
@@ -298,6 +301,11 @@ class Config:
             problems.append(
                 f'server.tls = "proxy" exige server.bind en loopback (efectivo {bind!r}): '
                 "Caddy termina TLS y el panel no debe ser alcanzable directamente"
+            )
+        if is_agent and bind and not _is_loopback(bind):
+            problems.append(
+                f'role.mode = "agent" exige server.bind en loopback (efectivo {bind!r}): '
+                "el agente no escucha en la red, solo sirve /healthz en loopback"
             )
 
         public_url = (self.server.public_url or "").strip()
@@ -592,14 +600,20 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
 
     # §2: el modo se lee antes que `[server]` porque cambia sus valores por
     # defecto. `password` reproduce V2 tal cual (0.0.0.0, TLS propio); `steam`
-    # asume Caddy delante (loopback, TLS en el proxy).
+    # asume Caddy delante (loopback, TLS en el proxy). El agente 2.0 no escucha
+    # en la red: su bind por defecto también es loopback (SPEC-F1).
     mode = (_as_str(auth.get("mode"), "auth.mode", "password") or "password").strip().lower()
-    default_bind = "127.0.0.1" if mode == "steam" else "0.0.0.0"
+    role = (
+        (_as_str(_section(doc, "role").get("mode"), "role.mode", "standalone") or "standalone")
+        .strip()
+        .lower()
+    )
+    default_bind = "127.0.0.1" if mode == "steam" or role == "agent" else "0.0.0.0"
     default_tls = "proxy" if mode == "steam" else "self"
 
     cfg = Config(path=cfg_path)
     cfg.raw = doc
-    cfg.role = (_as_str(_section(doc, "role").get("mode"), "role.mode", "standalone") or "standalone").strip().lower()
+    cfg.role = role
     cfg.server = ServerConfig(
         bind=_as_str(server.get("bind"), "server.bind", default_bind).strip(),
         port=_as_int(server.get("port"), "server.port", 8443),

@@ -800,6 +800,14 @@ def create_app(
     clock: Callable[[], float] | None = None,
     sweep_interval: float | None = 30.0,
 ) -> FastAPI:
+    # Panel 2.0 (SPEC-F1): el agente no tiene interfaz ni login; su app mínima
+    # (`GET /healthz` en loopback, bucles de publicación y órdenes) vive en
+    # `sgpanel/agent/app.py`. El modo standalone no cambia.
+    if cfg.role == "agent":
+        from .agent.app import create_agent_app
+
+        return create_agent_app(cfg)
+
     panel = Panel(cfg)
     clock = clock if clock is not None else time.time
 

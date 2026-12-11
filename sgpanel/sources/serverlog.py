@@ -37,6 +37,7 @@ from __future__ import annotations
 import datetime as dt
 import math
 import re
+import secrets
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -110,7 +111,12 @@ DEATH_WINDOW = 1.0
 
 @dataclass
 class ServerEvent:
-    """Un evento del registro. `cause` es interno (no sale en `as_dict`)."""
+    """Un evento del registro. `cause` es interno (no sale en `as_dict`).
+
+    `seq` es el número de entrada dentro de este proceso (1, 2, 3…) y forma,
+    con el sello de arranque del `ServerLog`, el cursor del agente 2.0
+    (`ServerLog.since`). No sale en `as_dict` para no cambiar `/api/server-events`.
+    """
 
     t: float
     kind: str
@@ -122,6 +128,7 @@ class ServerEvent:
     text: str = ""
     raw: str = ""
     cause: str = ""
+    seq: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -467,6 +474,15 @@ class ServerLog:
     Steam64 de las líneas vanilla con el mismo mapa UID -> Steam64 que usa el
     panel (`app.Panel._steam_for_uid`, vía `resolve`). Es idempotente por
     `(t, raw)`: la rotación/relectura del `.ADM` no duplica filas.
+
+    Cursor (Panel 2.0, `docs/AGENT-PROTOCOL.md`): cada entrada recibe un `seq`
+    que crece de uno en uno mientras vive el proceso. El cursor que publica el
+    agente es `"<sello>:<seq>"`, con un sello aleatorio por `ServerLog`: dentro
+    del proceso es monotónico y, tras un reinicio, un cursor viejo no puede
+    coincidir con una entrada nueva del anillo. `since()` devuelve las entradas
+    posteriores a un cursor; un cursor de otro arranque (o ilegible) se trata
+    como «desde el principio del anillo», que es lo único que el agente puede
+    reenviar.
     """
 
     def __init__(self, capacity: int = DEFAULT_CAPACITY, zone: dt.tzinfo | None = None) -> None:
@@ -479,6 +495,9 @@ class ServerLog:
         self._events: deque[ServerEvent] = deque()
         self._keys: set[tuple[float, str]] = set()
         self._steam_by_uid: dict[str, str] = {}
+        # Sello de este arranque y contador de entradas (cursor).
+        self._boot = secrets.token_hex(4)
+        self._next_seq = 1
         # Golpes mortales sin su `died` todavía: uid -> (t, causa). El `died`
         # puede llegar antes (entonces la muerte ya está en el anillo y el
         # golpe la corrige) o después (aquí se guarda la causa hasta que llega).
@@ -582,11 +601,58 @@ class ServerLog:
                     self._keys.discard((oldest.t, oldest.raw))
                 self._events.append(event)
                 self._keys.add(key)
+                event.seq = self._next_seq
+                self._next_seq += 1
                 added += 1
             self._prune_deaths()
         return added
 
     # -- consulta ---------------------------------------------------------
+
+    def cursor(self) -> str:
+        """Cursor de la última entrada del anillo (`"<sello>:<seq>"`)."""
+        with self._lock:
+            return f"{self._boot}:{self._next_seq - 1}"
+
+    def _cursor_start(self, cursor: object) -> int:
+        """`seq` desde el que continuar: 0 si el cursor falta o es de otro arranque."""
+        if cursor is None:
+            return 0
+        text = str(cursor).strip()
+        if not text:
+            return 0
+        boot, sep, seq = text.partition(":")
+        if not sep or boot != self._boot:
+            return 0
+        try:
+            return max(0, int(seq))
+        except ValueError:
+            return 0
+
+    def since(self, cursor: object = None, *, limit: int = 500) -> tuple[list[dict[str, object]], str]:
+        """Entradas posteriores a `cursor`, de la más vieja a la más nueva.
+
+        Devuelve `(items, cursor_nuevo)`: como mucho `limit` eventos (>= 1) y el
+        cursor del último que entra. Si no hay nada nuevo, el cursor no
+        retrocede (un cursor viejo del mismo arranque se queda donde estaba).
+        """
+        start = self._cursor_start(cursor)
+        size = max(1, int(limit))
+        with self._lock:
+            rows: list[dict[str, object]] = []
+            last = start
+            for event in self._events:
+                if event.seq <= start:
+                    continue
+                if len(rows) >= size:
+                    break
+                rows.append(event.as_dict())
+                last = event.seq
+            if not rows and self._events:
+                # Nada nuevo: el cursor sigue siendo al menos el de la última
+                # entrada que ya se publicó (monotónico aunque el anillo poda).
+                last = max(start, self._events[-1].seq)
+            return rows, f"{self._boot}:{last}"
 
     def counts(self) -> dict[str, int]:
         """Recuento por categoría sobre todo el anillo (no sobre lo filtrado)."""
