@@ -372,18 +372,59 @@ def validate_snapshot(data: Any) -> int:
 
 
 def check_channel(cfg: Config, action: str = SNAPSHOT_ACTION) -> dict[str, Any]:
-    """Canal vivo y mod que anuncia `action`; si no, `ChannelDown`/`ModUnsupported`."""
-    channel = adminqueue.channel_status(cfg.dayz.profile_dir)
-    if not channel["alive"]:
-        raise ChannelDown(f"Canal de admin inactivo: {channel['reason']}")
-    if not adminqueue.supports(channel, action):
-        version = channel.get("version")
-        label = "inventario" if action == SNAPSHOT_ACTION else action
-        raise ModUnsupported(
-            f"el mod no soporta {label} (actualízalo): canal v{version} sin "
-            f"{action} en m_Actions"
+    """Canal vivo que anuncia `action`; si no, `ChannelDown`/`ModUnsupported`.
+
+    El canal se elige **por acción**: StorageLogger si su `status.json` está
+    vivo y la anuncia, y si no SimpleGroup (BRIEF v2.1 §2). El estado devuelto
+    lleva `mod` (para recordarlo en la orden) y `base` (la carpeta `admin/` del
+    mod, para encolar y leer en el canal correcto).
+
+    Sin ningún canal vivo es el error de siempre con el canal apagado (503);
+    con el mod vivo pero sin anunciar la acción, el 409 de «actualízalo».
+    """
+    from .sources import inventorysource
+
+    profile = cfg.dayz.profile_dir
+    channel = inventorysource.channel_for(profile, action)
+    if channel is not None:
+        mod, base, status = channel
+        return {**status, "mod": mod, "base": base}
+    alive = [
+        (mod, adminqueue.channel_status(profile, base=base))
+        for mod, base in inventorysource.admin_sources(profile)
+    ]
+    alive = [(mod, status) for mod, status in alive if status.get("alive")]
+    if not alive:
+        raise ChannelDown(
+            f"Canal de admin inactivo: {inventorysource.channel_reason(profile, action)}"
         )
-    return channel
+    label = "inventario" if action == SNAPSHOT_ACTION else action
+    detail = "; ".join(
+        f"{mod}: canal v{status.get('version')} sin {action} en m_Actions"
+        for mod, status in alive
+    )
+    raise ModUnsupported(f"el mod no soporta {label} (actualízalo): {detail}")
+
+
+def _channel_of_mod(cfg: Config, mod: str, action: str) -> dict[str, Any]:
+    """Canal concreto `mod`, vivo y anunciando `action`, o el error de siempre.
+
+    Se usa al cancelar una orden pendiente: la cancelación tiene que ir al mismo
+    canal donde espera la pendiente, no al que toque por prioridad.
+    """
+    profile = cfg.dayz.profile_dir
+    base = adminqueue.channel_base(profile, mod)
+    if base is None:
+        raise ChannelDown("Canal de admin inactivo: dayz.profile_dir no configurado")
+    status = adminqueue.channel_status(profile, base=base)
+    if not status["alive"]:
+        raise ChannelDown(f"Canal de admin inactivo: {mod}: {status['reason']}")
+    if not adminqueue.supports(status, action):
+        raise ModUnsupported(
+            f"el mod no soporta {action} (actualízalo): canal v{status.get('version')} "
+            f"sin {action} en m_Actions"
+        )
+    return {**status, "mod": mod, "base": base}
 
 
 # Nombre interno que usaban `start_snapshot` y `start_edit`.
@@ -398,15 +439,29 @@ def _enqueue(
     channel: dict[str, Any],
     args: dict[str, Any],
 ) -> str:
-    """Encola la orden y registra `admin_orders`. Devuelve el id."""
+    """Encola la orden en el canal elegido y registra `admin_orders`. Devuelve el id."""
+    base = channel.get("base")
     try:
-        order_id = adminqueue.enqueue(cfg.dayz.profile_dir, action, "", steam64, actor, args=args)
+        order_id = adminqueue.enqueue(
+            cfg.dayz.profile_dir, action, "", steam64, actor, args=args, base=base
+        )
     except adminqueue.AdminQueueError as exc:
         # Validación = 400; fallo al escribir el inbox = 503 (canal roto).
         code = 503 if str(exc).startswith("no se pudo encolar") else 400
         raise InventoryError(f"no se puede encolar la orden de inventario: {exc}", code) from exc
     created = time.time()
-    audit.create_order(cfg.db_path, order_id, action, "", steam64, actor, created)
+    # La orden recuerda su canal: `resolve_order`/`cancel`/`read_result` miran
+    # el `inbox`/`outbox` de ese mod, no siempre el de SimpleGroup.
+    audit.create_order(
+        cfg.db_path,
+        order_id,
+        action,
+        "",
+        steam64,
+        actor,
+        created,
+        channel=str(channel.get("mod") or adminqueue.MOD_SIMPLEGROUP),
+    )
     orders.remember_poll_seconds(cfg, channel["poll_seconds"])
     return order_id
 
@@ -462,10 +517,13 @@ async def await_result(
     """Espera el `outbox` con los plazos de `orders.py`. Devuelve (fila, resultado).
 
     El documento se captura antes de `resolve_order`, porque cerrar la orden
-    consume `outbox/<id>.json` (salvo con `queued`, que no se consume).
+    consume `outbox/<id>.json` (salvo con `queued`, que no se consume). El
+    `outbox` se lee en el canal que guarda la orden (`channel`).
     """
     profile = cfg.dayz.profile_dir
-    channel = adminqueue.channel_status(profile)
+    row = audit.get_order(cfg.db_path, order_id)
+    base = orders.order_base(profile, row)
+    channel = adminqueue.channel_status(profile, base=base)
     deadline = (
         time.time()
         + adminqueue.result_wait_seconds(orders.poll_seconds(cfg, channel))
@@ -473,7 +531,7 @@ async def await_result(
         + 2.0
     )
     while True:
-        doc = adminqueue.read_result(profile, order_id) if profile else None
+        doc = adminqueue.read_result(profile, order_id, base=base) if profile else None
         captured: dict[str, Any] = {}
         row = orders.resolve_order(cfg, order_id, capture=captured)
         if doc is None:
@@ -816,13 +874,25 @@ def _snapshot_steam(data: Any) -> str:
 def start_cancel(cfg: Config, steam64: str, pending_id: str, actor: str) -> str:
     """Encola `inventory_cancel {"id": pending_id}` (§1.5). Devuelve el id del cancel.
 
+    La cancelación va **al canal de la orden pendiente** (el que guarda su fila),
+    porque es ese mod el que tiene la cola `pending/<steam64>/` y el que
+    reescribirá su `outbox`.
+
     Es una orden sin vuelta atrás propia: el resultado final (`cancelled`) lo
     escribe el mod en el `outbox` de la orden pendiente, y el sondeo la cierra.
     """
-    check_channel(cfg, CANCEL_ACTION)
+    pending = audit.get_order(cfg.db_path, pending_id)
+    mod = str((pending or {}).get("channel") or adminqueue.MOD_SIMPLEGROUP)
+    channel = _channel_of_mod(cfg, mod, CANCEL_ACTION)
     try:
         cancel_id = adminqueue.enqueue(
-            cfg.dayz.profile_dir, CANCEL_ACTION, "", steam64, actor, args={"id": pending_id}
+            cfg.dayz.profile_dir,
+            CANCEL_ACTION,
+            "",
+            steam64,
+            actor,
+            args={"id": pending_id},
+            base=channel.get("base"),
         )
     except adminqueue.AdminQueueError as exc:
         code = 503 if str(exc).startswith("no se pudo encolar") else 400

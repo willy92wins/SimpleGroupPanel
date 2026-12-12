@@ -50,7 +50,7 @@ from .sources import heartbeat
 from .sources import serverlog as serverlog_source
 from .sources import slplayers
 from .sources import storagecounts
-from .sources import adminqueue, mapdata, modconfig, playersdb, vehicles
+from .sources import inventorysource, mapdata, modconfig, playersdb, vehicles
 
 
 # Única lista blanca: login (sin sesión posible) y su CSS. Todo lo demás exige sesión.
@@ -883,7 +883,13 @@ class Panel:
             "groups": groups_json,
             "config": modcfg,
             "storage_meta": storagecounts.meta_json(sstate),
-            "admin_channel": adminqueue.channel_status(cfg.dayz.profile_dir),
+            # V2.1: el panel local usa dos canales de admin (inventario en
+            # StorageLogger si está vivo, grupos siempre en SimpleGroup).
+            # `admin_channel` es la vista de conjunto que ya consume la interfaz
+            # (unión de acciones de los canales vivos) y `admin_channels` el
+            # estado de cada mod por separado, que es lo que enseña la salud.
+            "admin_channel": inventorysource.channel_summary(cfg.dayz.profile_dir),
+            "admin_channels": inventorysource.channel_statuses(cfg.dayz.profile_dir),
             "incidents": audit.incident_counts(cfg.db_path),
             "counts": {
                 "players": len(players_json),

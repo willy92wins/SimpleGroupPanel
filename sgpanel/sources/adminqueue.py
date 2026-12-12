@@ -30,6 +30,18 @@ STATUS_VERSION_V2 = 2
 
 ACTIONS = ("remove_member", "dissolve_group")
 
+#: Canal del inventario en la V2.1: el mod StorageLogger escribe su foto y su
+#: canal de admin en `$profile:StorageLogger/admin/`, con el mismo formato y las
+#: mismas acciones que SimpleGroup. El panel local enruta el inventario al canal
+#: que anuncia la acción (StorageLogger primero) y los grupos siempre al de
+#: SimpleGroup.
+MOD_STORAGELOGGER = "storagelogger"
+MOD_SIMPLEGROUP = "simplegroup"
+#: Carpeta del mod StorageLogger dentro del perfil (`$profile:StorageLogger`).
+STORAGELOGGER_FOLDER = "StorageLogger"
+#: Canales de admin con carpeta propia, en orden de prioridad del inventario.
+CHANNEL_MODS = (MOD_STORAGELOGGER, MOD_SIMPLEGROUP)
+
 # Contrato v2 (docs/SPEC-V2.md §1): el mod v2 acepta órdenes v1 y v2 y anuncia
 # en `status.json` lo que sabe hacer. V2a: `inventory_snapshot`; V2b: edición
 # (`inventory_remove`, `inventory_add`) y cancelación de una pendiente.
@@ -105,6 +117,35 @@ def base_dir(profile_dir: str | Path | None, base: str | Path | None = None) -> 
     if base is not None:
         return Path(base)
     return admin_dir(profile_dir)
+
+
+def channel_base(profile_dir: str | Path | None, mod: str | None = None) -> Path | None:
+    """Carpeta `admin/` del canal `mod`, exista o no; None sin `profile_dir`.
+
+    `storagelogger` es `$profile:StorageLogger/admin`; cualquier otro valor
+    —incluidas las órdenes antiguas, que no guardaban canal— es SimpleGroup
+    (`admin_dir`). No comprueba que la carpeta exista: las lecturas del canal ya
+    son fail-closed (`channel_status`, `read_result`).
+    """
+    name = str("" if mod is None else mod)
+    if name == MOD_STORAGELOGGER:
+        if profile_dir is None or str(profile_dir).strip() == "":
+            return None
+        return Path(profile_dir) / STORAGELOGGER_FOLDER / "admin"
+    try:
+        return admin_dir(profile_dir)
+    except AdminQueueError:
+        return None
+
+
+def channel_bases(profile_dir: str | Path | None) -> list[tuple[str, Path]]:
+    """`(mod, carpeta admin)` de los canales del perfil que existen en disco."""
+    found: list[tuple[str, Path]] = []
+    for mod in CHANNEL_MODS:
+        base = channel_base(profile_dir, mod)
+        if base is not None and base.is_dir():
+            found.append((mod, base))
+    return found
 
 
 def inbox_dir(profile_dir: str | Path | None, base: str | Path | None = None) -> Path:
@@ -501,14 +542,22 @@ def read_result(
     return doc
 
 
-def cancel(profile_dir: str | Path | None, order_id: str) -> bool:
-    """Borra `inbox/<id>.json`. True si lo borró (la orden no se aplicó)."""
+def cancel(profile_dir: str | Path | None, order_id: str, *, base: str | Path | None = None) -> bool:
+    """Borra `inbox/<id>.json`. True si lo borró (la orden no se aplicó).
+
+    `base` elige la carpeta `admin/` del canal de la orden. Se confina desde
+    `admin/` como el resto de lecturas: un junction en `inbox/` no se sigue.
+    """
     try:
-        path = inbox_dir(profile_dir) / f"{_check_id(order_id)}.json"
+        admin = base_dir(profile_dir, base)
+        name = f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return False
+    target = confined_path(admin, "inbox", name)
+    if target is None:
+        return False
     try:
-        path.unlink()
+        target.unlink()
     except OSError:
         return False
     return True
@@ -539,14 +588,20 @@ def consume_result(
 def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: float | None = None) -> int:
     """Borra los `outbox/*.json` con más de `max_age_days` días (mtime). Devuelve cuántos.
 
-    No borra los que digan `m_Result = "queued"`: esa orden sigue esperando al
-    jugador (§1.5) y su outbox es el único sitio donde llegará el resultado final.
+    Limpia el `outbox` de **los dos canales** del perfil (StorageLogger y
+    SimpleGroup). No borra los que digan `m_Result = "queued"`: esa orden sigue
+    esperando al jugador (§1.5) y su outbox es el único sitio donde llegará el
+    resultado final.
     """
     stamp = time.time() if now is None else float(now)
-    try:
-        admin = admin_dir(profile_dir)
-    except AdminQueueError:
-        return 0
+    removed = 0
+    for _mod, admin in channel_bases(profile_dir):
+        removed += _prune_outbox_base(admin, max_age_days, stamp)
+    return removed
+
+
+def _prune_outbox_base(admin: Path, max_age_days: float, stamp: float) -> int:
+    """Borra los `outbox/*.json` viejos de un canal (`admin/` ya resuelto)."""
     # Ni `admin/` ni `outbox/` pueden ser un enlace que salga del mod: si lo
     # son, no se borra nada (revisión de Neon, ronda 2, P1 #1).
     directory = confined_path(admin, "outbox")

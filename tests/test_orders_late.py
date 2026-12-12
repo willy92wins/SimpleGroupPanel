@@ -254,12 +254,12 @@ def test_outbox_landing_at_the_cancel_wins_in_the_same_call(
 
     real_cancel = adminqueue.cancel
 
-    def racing_cancel(profile: Any, oid: str) -> bool:
-        inbox = adminqueue.inbox_dir(profile) / f"{oid}.json"
+    def racing_cancel(profile: Any, oid: str, *, base: Any = None) -> bool:
+        inbox = adminqueue.inbox_dir(profile, base) / f"{oid}.json"
         if inbox.exists():
             code, detail, data = mod._execute(inbox, oid)  # el mod ya la leyó
             mod._write_outbox(oid, code, detail, data)
-        return real_cancel(profile, oid)
+        return real_cancel(profile, oid, base=base)
 
     monkeypatch.setattr(adminqueue, "cancel", racing_cancel)
 

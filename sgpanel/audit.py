@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS pending_resets (
 );
 
 -- Órdenes del canal panel -> mod (V1.5, docs/ADMIN-QUEUE.md).
+-- `channel` (V2.1): canal en el que se encoló la orden (`storagelogger` o
+-- `simplegroup`). Las órdenes antiguas, sin canal guardado, son de SimpleGroup.
 CREATE TABLE IF NOT EXISTS admin_orders (
     id         TEXT PRIMARY KEY,
     action     TEXT NOT NULL,
@@ -66,7 +68,8 @@ CREATE TABLE IF NOT EXISTS admin_orders (
     status     TEXT NOT NULL DEFAULT 'pending',
     result     TEXT NOT NULL DEFAULT '',
     detail     TEXT NOT NULL DEFAULT '',
-    updated    REAL NOT NULL
+    updated    REAL NOT NULL,
+    channel    TEXT NOT NULL DEFAULT 'simplegroup'
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_orders_status ON admin_orders(status, created);
@@ -185,6 +188,13 @@ INCIDENT_MIGRATIONS: dict[str, str] = {
     "server_id": "TEXT",
 }
 
+# Columnas que la V2.1 añade a `admin_orders`: el canal en el que se encoló la
+# orden (`storagelogger` o `simplegroup`). En las filas antiguas queda el valor
+# por defecto, que es exactamente cómo se tratan: órdenes de SimpleGroup.
+ADMIN_ORDER_MIGRATIONS: dict[str, str] = {
+    "channel": "TEXT NOT NULL DEFAULT 'simplegroup'",
+}
+
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=5.0)
@@ -253,6 +263,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_columns(conn, "inventory_ops", INVENTORY_OP_MIGRATIONS)
         _add_columns(conn, "incidents", INCIDENT_MIGRATIONS)
         _add_columns(conn, "audit", AUDIT_MIGRATIONS)
+        _add_columns(conn, "admin_orders", ADMIN_ORDER_MIGRATIONS)
         # Índices de la consulta de la V3 (`query`) y de la purga por retención.
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_steam64_at ON audit(steam64, at)")
@@ -771,17 +782,23 @@ def create_order(
     player_uid: str = "",
     actor: str = "",
     created: float | None = None,
+    *,
+    channel: str = "simplegroup",
 ) -> None:
-    """Registra una orden recién encolada en estado `pending`."""
+    """Registra una orden recién encolada en estado `pending`.
+
+    `channel` es el canal en el que se encoló (`storagelogger` o `simplegroup`);
+    las de grupo van siempre a SimpleGroup, que es el valor por defecto.
+    """
     stamp = time.time() if created is None else float(created)
     init_db(db_path)
     conn = connect(db_path)
     try:
         conn.execute(
             "INSERT INTO admin_orders "
-            "(id, action, group_id, player_uid, actor, created, status, result, detail, updated) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'pending', '', '', ?)",
-            (order_id, action, group_id, player_uid, actor, stamp, stamp),
+            "(id, action, group_id, player_uid, actor, created, status, result, detail, updated, channel) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)",
+            (order_id, action, group_id, player_uid, actor, stamp, stamp, str(channel or "simplegroup")),
         )
         conn.commit()
     finally:
@@ -792,7 +809,7 @@ def get_order(db_path: str | Path, order_id: str) -> dict[str, Any] | None:
     conn = _read_conn(db_path)
     try:
         row = conn.execute(
-            "SELECT id, action, group_id, player_uid, actor, created, status, result, detail, updated "
+            "SELECT id, action, group_id, player_uid, actor, created, status, result, detail, updated, channel "
             "FROM admin_orders WHERE id = ?",
             (order_id,),
         ).fetchone()

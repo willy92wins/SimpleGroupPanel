@@ -2,8 +2,9 @@
 
 Un solo contrato para `GET /api/me/card` y `GET /api/players/{steam64}/card`.
 El servidor **omite** los bloques que la sesión no puede ver y no encola nada al
-mod: el equipo sale siempre de la foto guardada (`sources/snapshots.read_saved`
-o la última de `inventory_photos`), nunca de una orden `inventory_snapshot`.
+mod: el equipo sale siempre de la foto guardada (`sources/inventorysource.read_photo`
+—StorageLogger primero, SimpleGroup después— o la última de `inventory_photos`),
+nunca de una orden `inventory_snapshot`.
 
 Decisiones de este módulo (las que la spec deja abiertas):
 
@@ -64,7 +65,7 @@ from .config import STEAM64_RE, Config
 from .deps import Principal
 from .sources import admstore
 from .sources import groups as groups_source
-from .sources import playersdb, snapshots
+from .sources import inventorysource, playersdb
 
 #: §8: la foto deja de ser fiable a los 7 días.
 STALE_AFTER_SECONDS = 7 * 86400.0
@@ -205,29 +206,32 @@ def _online(db: Path, uid: str | None, given: bool | None) -> bool | None:
 
 
 def _photo(cfg: Config, db: Path, steam64: str) -> dict[str, Any] | None:
-    """Foto guardada del jugador: `{doc, count, taken_at, source, truncated}`.
+    """Foto guardada del jugador: `{doc, count, taken_at, source, source_mod, truncated}`.
 
-    Primero la que deja el mod en el perfil (`read_saved`); si no hay, la última
-    de `inventory_photos` (V2b). Nunca pide nada al mod.
+    Primero la que deja el mod en el perfil, con la prioridad del BRIEF v2.1 §1:
+    StorageLogger y después SimpleGroup (`inventorysource.read_photo`), así el
+    panel local también tiene inventario con el SimpleGroup nuevo. Si no hay
+    ninguna, la última de `inventory_photos` (V2b). Nunca pide nada al mod.
     """
-    photo = None
     profile = cfg.dayz.profile_dir
     if profile is not None:
         try:
-            photo = snapshots.read_saved(profile, steam64)
+            doc, source_mod = inventorysource.read_photo(profile, steam64)
+            if doc is not None:
+                # `read_photo` ya validó: se recuenta sin fiarse del documento.
+                count = inventory.validate_snapshot(doc)
+                return {
+                    "doc": doc,
+                    "count": count,
+                    "taken_at": _epoch(doc.get("taken_at")),
+                    "source": _source_of(doc),
+                    "source_mod": source_mod,
+                    "truncated": doc.get("truncated") is True,
+                }
+        except inventory.SnapshotDataError:
+            pass
         except Exception:  # noqa: BLE001 - la ficha no se cae por la foto
-            photo = None
-
-    if photo is not None:
-        count = photo.get(snapshots.COUNT_KEY)
-        doc = {key: value for key, value in photo.items() if key != snapshots.COUNT_KEY}
-        return {
-            "doc": doc,
-            "count": int(count) if isinstance(count, int) else None,
-            "taken_at": _epoch(doc.get("taken_at")),
-            "source": _source_of(doc),
-            "truncated": doc.get("truncated") is True,
-        }
+            pass
 
     try:
         row = audit.latest_inventory_photo(db, steam64)
@@ -250,6 +254,8 @@ def _photo(cfg: Config, db: Path, steam64: str) -> dict[str, Any] | None:
         "count": count,
         "taken_at": taken,
         "source": "live" if row.get("source") == "live" else "disconnect",
+        # La foto de la BD no recuerda el canal del que vino.
+        "source_mod": None,
         "truncated": data.get("truncated") is True,
     }
 
@@ -329,6 +335,9 @@ def _equipment(
     return {
         "taken_at": _iso(taken_at),
         "source": photo["source"],
+        # De qué mod viene la foto guardada (`storagelogger`, `simplegroup`) o
+        # None si salió de `inventory_photos`, que no recuerda el canal.
+        "source_mod": photo.get("source_mod"),
         "stale": bool(stale),
         "truncated": bool(photo["truncated"]),
         "items": items,

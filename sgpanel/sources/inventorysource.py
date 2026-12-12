@@ -27,11 +27,11 @@ from .. import inventory
 from . import adminqueue, snapshots
 
 #: Nombres que viajan en `source_mod` (los dos canales de inventario).
-MOD_STORAGELOGGER = "storagelogger"
-MOD_SIMPLEGROUP = "simplegroup"
+MOD_STORAGELOGGER = adminqueue.MOD_STORAGELOGGER
+MOD_SIMPLEGROUP = adminqueue.MOD_SIMPLEGROUP
 
 #: Carpeta del mod StorageLogger dentro del perfil (`$profile:StorageLogger`).
-STORAGELOGGER_FOLDER = "StorageLogger"
+STORAGELOGGER_FOLDER = adminqueue.STORAGELOGGER_FOLDER
 
 #: Tope de la foto: el mismo que `snapshots.read_saved` (262144 bytes).
 MAX_PHOTO_BYTES = 262144
@@ -106,6 +106,26 @@ def read_photo(
     return None, None
 
 
+def channel_for(
+    profile_dir: str | Path | None,
+    action: str,
+    now: float | None = None,
+) -> tuple[str, Path, dict[str, Any]] | None:
+    """Canal que puede atender `action`: `(mod, base, status)` o None.
+
+    Se recorren los canales presentes en orden de prioridad (StorageLogger y
+    después SimpleGroup) y gana el primero que está vivo y **anuncia esa acción
+    concreta** en su `status.json`. Si ninguno la anuncia, no hay canal: quien
+    llama decide el error (hoy, 503 si no hay latido y 409 si el mod no la
+    soporta).
+    """
+    for mod, base in admin_sources(profile_dir):
+        status = adminqueue.channel_status(profile_dir, now=now, base=base)
+        if adminqueue.supports(status, action):
+            return mod, base, status
+    return None
+
+
 def snapshot_channel(
     profile_dir: str | Path | None,
     now: float | None = None,
@@ -116,15 +136,15 @@ def snapshot_channel(
     `status.json` (el canal viene apagado por defecto); después, SimpleGroup
     con la misma condición de siempre.
     """
-    for mod, base in admin_sources(profile_dir):
-        status = adminqueue.channel_status(profile_dir, now=now, base=base)
-        if adminqueue.supports(status, adminqueue.SNAPSHOT_ACTION):
-            return mod, base, status
-    return None
+    return channel_for(profile_dir, adminqueue.SNAPSHOT_ACTION, now=now)
 
 
-def channel_reason(profile_dir: str | Path | None, now: float | None = None) -> str:
-    """Por qué no hay canal, en castellano (detalle del 409 del central)."""
+def channel_reason(
+    profile_dir: str | Path | None,
+    action: str = adminqueue.SNAPSHOT_ACTION,
+    now: float | None = None,
+) -> str:
+    """Por qué no hay canal para `action`, en castellano (detalle del 409)."""
     sources = admin_sources(profile_dir)
     if not sources:
         return (
@@ -136,10 +156,71 @@ def channel_reason(profile_dir: str | Path | None, now: float | None = None) -> 
     for mod, base in sources:
         status = adminqueue.channel_status(profile_dir, now=now, base=base)
         if status.get("alive"):
-            reasons.append(f"{mod}: el mod no anuncia {adminqueue.SNAPSHOT_ACTION}")
+            reasons.append(f"{mod}: el mod no anuncia {action}")
         else:
             reasons.append(f"{mod}: {status.get('reason') or 'canal inactivo'}")
     return "no hay canal de inventario (" + "; ".join(reasons) + ")"
+
+
+def channel_statuses(
+    profile_dir: str | Path | None,
+    now: float | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Estado de cada canal de admin, con los dos mods siempre presentes.
+
+    Es lo que enseña la salud del panel local: aunque la carpeta de un mod no
+    exista, su entrada va con `alive: False` y su motivo, para que la interfaz
+    no tenga que adivinar qué mod falta.
+    """
+    statuses: dict[str, dict[str, Any]] = {}
+    for mod in (MOD_STORAGELOGGER, MOD_SIMPLEGROUP):
+        base = adminqueue.channel_base(profile_dir, mod)
+        if base is None:
+            statuses[mod] = {
+                "alive": False,
+                "reason": "dayz.profile_dir no configurado",
+                "poll_seconds": None,
+                "age_seconds": None,
+                "version": None,
+                "actions": [],
+                "mod": mod,
+            }
+            continue
+        statuses[mod] = {
+            **adminqueue.channel_status(profile_dir, now=now, base=base),
+            "mod": mod,
+        }
+    return statuses
+
+
+def channel_summary(
+    profile_dir: str | Path | None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Canal efectivo del inventario, con el estado de los dos detrás.
+
+    El panel local elige canal **por acción**, así que la vista de conjunto
+    anuncia la unión de las acciones de los canales vivos y marca cuál manda
+    (`mod`: el de más prioridad) y cuáles hay (`channels`). Sin ningún canal
+    vivo, `reason` junta los motivos de los dos.
+    """
+    statuses = channel_statuses(profile_dir, now=now)
+    live = [mod for mod in (MOD_STORAGELOGGER, MOD_SIMPLEGROUP) if statuses[mod]["alive"]]
+    actions: list[str] = []
+    for mod in live:
+        actions.extend(statuses[mod]["actions"])
+    head = statuses[live[0]] if live else statuses[MOD_SIMPLEGROUP]
+    summary = dict(head)
+    summary["alive"] = bool(live)
+    summary["mod"] = live[0] if live else None
+    summary["actions"] = list(dict.fromkeys(actions))
+    summary["channels"] = statuses
+    if not live:
+        summary["reason"] = "; ".join(
+            f"{mod}: {statuses[mod].get('reason') or 'canal inactivo'}"
+            for mod in (MOD_STORAGELOGGER, MOD_SIMPLEGROUP)
+        )
+    return summary
 
 
 def photo_taken_at(photo: dict[str, Any] | None) -> str | float | None:

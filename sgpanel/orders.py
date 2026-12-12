@@ -91,6 +91,18 @@ def poll_seconds(cfg: Config, channel: dict[str, Any]) -> int:
 _poll_seconds = poll_seconds
 
 
+def order_base(
+    profile_dir: str | Path | None,
+    row: dict[str, Any] | None,
+) -> Path | None:
+    """Carpeta `admin/` del canal en el que se encoló la orden (`row["channel"]`).
+
+    Las órdenes antiguas no guardaban canal: se tratan como de SimpleGroup
+    (`adminqueue.channel_base` ya hace ese reparto).
+    """
+    return adminqueue.channel_base(profile_dir, str((row or {}).get("channel") or ""))
+
+
 def resolve_order(
     cfg: Config,
     order_id: str,
@@ -101,6 +113,9 @@ def resolve_order(
 
     Si se pasa `capture`, guarda en `capture["doc"]` el outbox leído antes de
     consumirlo (la foto de inventario viaja en él).
+
+    Cada orden recuerda su canal (`row["channel"]`): su `inbox`/`outbox` se
+    miran en la carpeta de ese mod, no siempre en la de SimpleGroup.
 
     Idempotente: un estado terminal no vuelve a auditarse ni a tocar el canal.
     Una orden `queued` solo se cierra cuando el mod deja un resultado final en
@@ -114,35 +129,36 @@ def resolve_order(
         return row
 
     profile = cfg.dayz.profile_dir
+    base = order_base(profile, row)
     if profile:
         adminqueue.prune_outbox(profile, now=stamp)  # contrato: el panel limpia > 7 días
 
     # ¿El mod ya dejó resultado?
-    result_doc = adminqueue.read_result(profile, order_id) if profile else None
+    result_doc = adminqueue.read_result(profile, order_id, base=base) if profile else None
     if result_doc is not None:
         if capture is not None:
             capture["doc"] = result_doc
-        return _close_from_doc(cfg, row, result_doc, stamp, profile)
+        return _close_from_doc(cfg, row, result_doc, stamp, profile, base)
 
     if row["status"] == QUEUED:
         # Sin outbox y en cola: no es un plazo vencido, es una orden esperando.
         return row
 
-    channel = adminqueue.channel_status(profile, now=stamp)
+    channel = adminqueue.channel_status(profile, now=stamp, base=base)
     deadline = row["created"] + adminqueue.result_wait_seconds(_poll_seconds(cfg, channel))
     if stamp < deadline:
         return row
 
     # Plazo vencido: retirar la orden del inbox si sigue ahí.
-    if profile and adminqueue.cancel(profile, order_id):
+    if profile and adminqueue.cancel(profile, order_id, base=base):
         # V2q: el mod escribe el outbox ANTES de borrar el inbox, así que pudo
         # ejecutar la orden justo antes de que la retiráramos. Una última
         # mirada; si ya está, vale ese resultado y no el `cancelled`.
-        late_doc = adminqueue.read_result(profile, order_id)
+        late_doc = adminqueue.read_result(profile, order_id, base=base)
         if late_doc is not None:
             if capture is not None:
                 capture["doc"] = late_doc
-            return _close_from_doc(cfg, row, late_doc, stamp, profile)
+            return _close_from_doc(cfg, row, late_doc, stamp, profile, base)
         return _close(
             cfg,
             row,
@@ -299,11 +315,13 @@ def _close_from_doc(
     doc: dict[str, Any],
     stamp: float,
     profile: str | Path | None,
+    base: str | Path | None = None,
 ) -> dict[str, Any] | None:
     """Cierra la orden con el documento del `outbox` y lo consume si es final.
 
     El estado, la foto, el cierre de `inventory_ops` y la auditoría se confirman
-    en una transacción (`_commit_result`); el fichero solo se borra después.
+    en una transacción (`_commit_result`); el fichero solo se borra después, del
+    `outbox` del canal en el que se encoló la orden (`base`).
     """
     code = str(doc.get("m_Result") or "failed")
     detail = str(doc.get("m_Detail") or "")
@@ -325,7 +343,7 @@ def _close_from_doc(
     if closed is None:  # otro hilo/petición cerró antes
         return audit.get_order(cfg.db_path, row["id"])
     if profile:  # solo después de confirmar estado + foto + cierre + auditoría
-        adminqueue.consume_result(profile, row["id"])
+        adminqueue.consume_result(profile, row["id"], base=base)
     return closed
 
 
@@ -343,22 +361,23 @@ def _cancelled_by_deadline(row: dict[str, Any]) -> bool:
 
 
 def _outbox_ids(profile_dir: str | Path | None) -> list[str]:
-    """Ids bien formados que tienen `outbox/<id>.json` (sin leerlos)."""
-    try:
-        entries = list(adminqueue.outbox_dir(profile_dir).iterdir())
-    except (OSError, adminqueue.AdminQueueError):
-        return []
+    """Ids bien formados que tienen `outbox/<id>.json` en cualquiera de los canales."""
     ids: list[str] = []
-    for entry in entries:
-        if not entry.name.endswith(".json"):
-            continue
+    for _mod, base in adminqueue.channel_bases(profile_dir):
         try:
-            if not entry.is_file():
-                continue
+            entries = list(adminqueue.outbox_dir(profile_dir, base).iterdir())
         except OSError:
             continue
-        if adminqueue.valid_id(entry.stem):
-            ids.append(entry.stem)
+        for entry in entries:
+            if not entry.name.endswith(".json"):
+                continue
+            try:
+                if not entry.is_file():
+                    continue
+            except OSError:
+                continue
+            if adminqueue.valid_id(entry.stem) and entry.stem not in ids:
+                ids.append(entry.stem)
     return ids
 
 
@@ -376,6 +395,10 @@ def reconcile_late(cfg: Config, now: float | None = None) -> list[dict[str, Any]
     Idempotente: tras conciliar, la orden ya no está `cancelled` y su `outbox`
     se consume, así que una segunda pasada no hace nada.
 
+    Se miran los `outbox/` de **los dos canales** y cada orden se lee y se
+    consume en el canal que guarda su fila (`channel`); las antiguas, en
+    SimpleGroup.
+
     Devuelve `[{"order_id", "row", "doc"}]` de las conciliadas en esta pasada.
     """
     stamp = time.time() if now is None else float(now)
@@ -387,7 +410,8 @@ def reconcile_late(cfg: Config, now: float | None = None) -> list[dict[str, Any]
         row = audit.get_order(cfg.db_path, order_id)
         if row is None or not _cancelled_by_deadline(row):
             continue
-        doc = adminqueue.read_result(profile, order_id)
+        base = order_base(profile, row)
+        doc = adminqueue.read_result(profile, order_id, base=base)
         if doc is None:  # corrupto o de otro id: no se toca nada
             continue
         code = str(doc.get("m_Result") or "failed")
@@ -414,6 +438,6 @@ def reconcile_late(cfg: Config, now: float | None = None) -> list[dict[str, Any]
         if committed is None:  # otro hilo/petición la movió: no duplicar
             continue
         if code != QUEUED:  # una cola sigue esperando al jugador (§1.5)
-            adminqueue.consume_result(profile, order_id)
+            adminqueue.consume_result(profile, order_id, base=base)
         reconciled.append({"order_id": order_id, "row": committed, "doc": doc})
     return reconciled

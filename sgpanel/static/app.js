@@ -942,8 +942,11 @@ function savedEquipment(photo) {
   const items = (doc?.hands ? [itemRow(doc.hands, "Manos")] : []).concat((doc?.attachments || []).map((item) => itemRow(item, inventorySlot(item))));
   const stamp = cardDate(photo.taken_at);
   const source = { live: "Capturada en vivo", disconnect: "Al desconectar" }[photo.source] || unavailable;
+  // BRIEF v2.1: la foto guardada puede venir de StorageLogger o de SimpleGroup.
+  const modNames = { storagelogger: "StorageLogger", simplegroup: "SimpleGroup" };
+  const mod = photo.source_mod ? " · " + esc(modNames[photo.source_mod] || photo.source_mod) : "";
   const note = photo.stale ? badge("Última foto, del " + stamp, "warn") : esc(stamp);
-  return `<p class="equipment-stamp">${note}<span class="meta">${esc(source)} · ${esc(photo.count ?? unavailable)} objetos</span></p>` +
+  return `<p class="equipment-stamp">${note}<span class="meta">${esc(source)}${mod} · ${esc(photo.count ?? unavailable)} objetos</span></p>` +
     (photo.truncated ? '<p class="notice warn">El mod ha recortado esta foto.</p>' : "") +
     (items.length ? '<ul class="gear-list">' + items.join("") + "</ul>" : '<p class="muted">Sin objetos en la foto.</p>');
 }
