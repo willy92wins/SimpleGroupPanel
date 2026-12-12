@@ -325,7 +325,9 @@ async def form_or_json(request: Request) -> dict[str, Any]:
     if "application/json" in content_type:
         try:
             doc = json.loads(raw.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError):
+            # `ValueError` cubre `JSONDecodeError` y el límite de dígitos de
+            # `int()` (`9`*4301 en un número): es un 400 del cliente, no un 500.
             raise HTTPException(400, "JSON inválido")
         return doc if isinstance(doc, dict) else {}
     parsed = parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)

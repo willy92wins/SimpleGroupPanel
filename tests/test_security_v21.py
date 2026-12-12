@@ -28,6 +28,7 @@ from sgpanel.central.nexobot import NexoBot, NexoBotError, UrllibNexoBotTranspor
 from sgpanel.central.state import Central
 
 from .central_helpers import (
+    CSRF,
     OWNER,
     PLAYER,
     T0,
@@ -356,6 +357,87 @@ def test_more_blocked_patterns(name: str) -> None:
     assert fsops.is_blocked_name(name) is True, name
 
 
+# -- P1-R2-2: carpeta protegida por 8.3 o punto final ----------------------
+
+def _eight_three_name(path: Path) -> str:
+    """Nombre 8.3 de `path` en Windows (`""` si el sistema no lo genera)."""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer))
+    except (AttributeError, OSError):
+        return ""
+    return Path(buffer.value).name if length else ""
+
+
+def _blocked_folder_probe(root: Path, folder: str, relative: str) -> None:
+    """`list_dir` y `search` sobre `relative` no pueden ver el contenido interno."""
+    target = root / folder
+    (target / "sub").mkdir(parents=True)
+    (target / "sub" / "secret.txt").write_text("SECRET_INSIDE\n", encoding="utf-8")
+    reader = fsops.FsReader(root)
+
+    for call in (
+        lambda: reader.list_dir(relative),
+        lambda: reader.search(relative, "SECRET"),
+    ):
+        with pytest.raises(fsops.FsError) as caught:
+            call()
+        assert str(caught.value) in (fsops.DETAIL_PROTECTED, fsops.DETAIL_NOT_FOUND)
+
+
+def test_p1_r2_2_trailing_dot_does_not_bypass_a_blocked_folder(tmp_path: Path) -> None:
+    root = _server_root(tmp_path)
+
+    _blocked_folder_probe(root, "agent.token", "agent.token./sub")
+
+
+def test_p1_r2_2_eight_three_name_does_not_bypass_a_blocked_folder(tmp_path: Path) -> None:
+    root = _server_root(tmp_path)
+    short = _eight_three_name(root / "panel.toml")
+    if not short or short.lower() == "panel.toml":
+        pytest.skip("el sistema no genera nombres 8.3")
+
+    _blocked_folder_probe(root, "panel.toml", f"{short}/sub")
+
+
+def test_p1_r2_2_resolved_short_name_is_checked_in_every_component(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """8.3 sin depender del volumen: el sistema resuelve el nombre corto al largo."""
+    root = _server_root(tmp_path)
+    target = root / "panel.toml" / "sub"
+    target.mkdir(parents=True)
+    (target / "secret.txt").write_text("SECRET_INSIDE\n", encoding="utf-8")
+    short_path = root / "PANEL~1.TOM" / "sub"
+    real_resolve = Path.resolve
+
+    def fake_resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
+        if Path(self) == short_path:
+            return target
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    with pytest.raises(fsops.FsError) as caught:
+        fsops.FsReader(root).list_dir("PANEL~1.TOM/sub")
+    assert str(caught.value) == fsops.DETAIL_PROTECTED
+
+
+def test_p1_r2_2_search_keeps_paths_relative_to_the_requested_folder(tmp_path: Path) -> None:
+    """Guard del contrato: la respuesta sigue siendo relativa a `path`."""
+    root = _server_root(tmp_path)
+    (root / "sub").mkdir()
+    (root / "sub" / "nota.txt").write_text("needle\n", encoding="utf-8")
+
+    result = fsops.FsReader(root).search("sub", "needle")
+
+    assert result["path"] == "sub"
+    assert [item["path"] for item in result["matches"]] == ["nota.txt"]
+
+
 # -- item 8: dispositivos de Windows y S_ISREG -----------------------------
 
 
@@ -381,6 +463,49 @@ def test_open_checked_requires_a_regular_file(tmp_path: Path) -> None:
     with pytest.raises(fsops.FsError) as caught:
         fsops._open_checked(fifo, root.resolve(strict=True))
     assert str(caught.value) == fsops.DETAIL_NOT_FILE
+
+
+# -- sospechas de la ronda 2: prefijo extendido y O_NONBLOCK --------------
+
+@pytest.mark.skipif(os.name != "nt", reason="prefijo extendido de Windows")
+def test_round2_server_dir_with_extended_prefix_is_usable(tmp_path: Path) -> None:
+    root = _server_root(tmp_path)
+    reader = fsops.FsReader("\\\\?\\" + str(root.resolve()))
+
+    assert "hola mundo" in reader.read("nota.txt")["text"]
+    assert reader.list_dir("")["path"] == ""
+    assert reader.search("", "hola")["count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("\\\\?\\UNC\\filesrv\\dayz\\server", "\\\\filesrv\\dayz\\server"),
+        ("\\\\?\\unc\\filesrv\\dayz\\server", "\\\\filesrv\\dayz\\server"),
+        ("\\\\?\\Unc\\filesrv\\dayz\\server", "\\\\filesrv\\dayz\\server"),
+        ("\\\\?\\C:\\DayZ\\server", "C:\\DayZ\\server"),
+    ],
+)
+def test_round2_strip_windows_prefix_accepts_unc_in_any_case(text: str, expected: str) -> None:
+    assert fsops._strip_windows_prefix(text) == expected
+
+
+def test_round2_open_flags_include_o_nonblock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """En POSIX la apertura no puede bloquearse en una FIFO antes del `fstat`."""
+    root = _server_root(tmp_path)
+    monkeypatch.setattr(fsops.os, "O_NONBLOCK", 0o4000, raising=False)
+    captured: list[int] = []
+
+    def fake_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> Any:
+        captured.append(flags)
+        raise OSError("parada de prueba")
+
+    monkeypatch.setattr(fsops.os, "open", fake_open)
+    with pytest.raises(fsops.FsError):
+        fsops._open_checked(root / "nota.txt", root.resolve(strict=True))
+
+    assert captured, "no se intentó abrir el fichero"
+    assert captured[0] & 0o4000, "faltó O_NONBLOCK en los flags de os.open"
 
 
 # -- P1-4: NexoBot sin tope de llamadas ------------------------------------
@@ -479,6 +604,36 @@ def test_p1_4_tool_results_have_a_byte_cap(tmp_path: Path) -> None:
     transport = ScriptedTransport([_tool_calls(1) for _ in range(10)])
     bot, _central = _bot(tmp_path, transport, max_tool_rounds=8)
     bot.run_tool = lambda name, args: {"blob": "x" * 200_000}  # type: ignore[method-assign]
+
+    with pytest.raises(NexoBotError) as caught:
+        bot.answer({"author": {"name": "Admin"}, "text": "@NexoBot hola"})
+    assert "resultado de herramientas" in str(caught.value)
+
+
+def test_round2_tool_message_growth_is_capped_with_tool_calls(tmp_path: Path) -> None:
+    """El tope cuenta todo lo que crece `messages`, no solo el resultado."""
+    huge = "H" * (200 * 1024)
+    round_reply = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": huge,
+                    "tool_calls": [
+                        {
+                            "id": "I" * 1024,
+                            "type": "function",
+                            "function": {"name": "list_servers", "arguments": "{}"},
+                        }
+                    ],
+                }
+            }
+        ]
+    }
+    transport = ScriptedTransport(
+        [round_reply for _ in range(8)] + [{"choices": [{"message": {"content": "fin"}}]}]
+    )
+    bot, _central = _bot(tmp_path, transport, max_tool_rounds=8)
 
     with pytest.raises(NexoBotError) as caught:
         bot.answer({"author": {"name": "Admin"}, "text": "@NexoBot hola"})
@@ -625,6 +780,45 @@ def test_chat_messages_rejects_bad_ids_with_400(tmp_path: Path, field: str, valu
     with central_client(cfg, principal(owner=True)) as client:
         response = client.get("/api/chat/messages", params={field: value})
         assert response.status_code == 400
+
+
+def test_p1_r2_3_chat_messages_rejects_more_than_4300_digits(tmp_path: Path) -> None:
+    cfg = make_central_config(tmp_path)
+    huge = "9" * 4301
+    with central_client(cfg, principal(owner=True)) as client:
+        for field in ("after_id", "before_id"):
+            response = client.get("/api/chat/messages", params={field: huge})
+            assert response.status_code == 400, (field, response.status_code)
+            assert "64 bits" in response.json()["detail"]
+        # Los ceros a la izquierda no cuentan para el tope de 64 bits.
+        padded = client.get("/api/chat/messages", params={"after_id": "0" * 4301 + "7"})
+        assert padded.status_code == 200
+
+
+def test_p1_r2_3_chat_read_rejects_more_than_4300_digits(tmp_path: Path) -> None:
+    cfg = make_central_config(tmp_path)
+    huge = "9" * 4301
+    with central_client(cfg, principal(owner=True)) as client:
+        as_json = post(client, "/api/chat/read", {"last_id": huge})
+        assert as_json.status_code == 400
+        assert "64 bits" in as_json.json()["detail"]
+        as_form = client.post(
+            "/api/chat/read",
+            content=f"last_id={huge}",
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "X-CSRF-Token": CSRF,
+            },
+        )
+        assert as_form.status_code == 400
+        assert "64 bits" in as_form.json()["detail"]
+        # Como número JSON también revienta antes de `_chat_id`: es 400.
+        as_number = client.post(
+            "/api/chat/read",
+            content='{"last_id": ' + huge + "}",
+            headers={"Content-Type": "application/json", "X-CSRF-Token": CSRF},
+        )
+        assert as_number.status_code == 400
 
 
 def test_a_human_named_nexobot_cannot_hijack_the_mention(tmp_path: Path) -> None:

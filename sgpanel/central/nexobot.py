@@ -57,6 +57,18 @@ MAX_HTTP_BYTES = 4 * 1024 * 1024
 TOOL_LIMIT_ERROR = "límite de llamadas de herramientas"
 
 
+def _message_bytes(message: Mapping[str, Any]) -> int:
+    """Bytes que un mensaje añadido a `messages` ocupa serializado (P1-4/R2).
+
+    Cuenta **todo** el mensaje —`content`, `tool_calls` y `tool_call_id`—, no
+    solo el texto del resultado de la herramienta.
+    """
+    try:
+        return len(json.dumps(message, ensure_ascii=False, default=str).encode("utf-8"))
+    except (TypeError, ValueError):  # pragma: no cover - dict ya serializable
+        return len(str(message).encode("utf-8"))
+
+
 #: Texto base del fichero de agente, en castellano (BRIEF §4).
 DEFAULT_AGENT_TEXT = """Eres NexoBot, el agente de los servidores Nexo de DayZ.
 
@@ -371,7 +383,7 @@ class NexoBot:
         messages = self._context(trigger)
         rounds = 0
         executed = 0
-        result_bytes = 0
+        added_bytes = 0
         budget = max(1, int(self.config.max_tool_rounds)) * TOOL_CALLS_PER_ROUND_BUDGET
         while True:
             body = self._request(messages)
@@ -384,13 +396,18 @@ class NexoBot:
                 return content
             if rounds >= int(self.config.max_tool_rounds):
                 raise NexoBotError("se agotaron las rondas de herramientas")
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": content,
-                    "tool_calls": tool_calls,
-                }
-            )
+            assistant_message = {
+                "role": "assistant",
+                "content": content,
+                "tool_calls": tool_calls,
+            }
+            # P1-4/R2: el tope cuenta todo lo que crece `messages` (el propio
+            # `assistant` con sus `tool_calls` y cada resultado con su
+            # `tool_call_id`), no solo el texto de las herramientas.
+            added_bytes += _message_bytes(assistant_message)
+            if added_bytes > MAX_TOOL_RESULTS_BYTES:
+                raise NexoBotError("demasiado resultado de herramientas en la respuesta")
+            messages.append(assistant_message)
             # P1-4: como mucho `MAX_TOOL_CALLS_PER_ROUND` por ronda y un
             # presupuesto total por respuesta. Las sobrantes no se ejecutan: se
             # contestan al modelo con un error para que sepa que no hubo efecto.
@@ -401,8 +418,8 @@ class NexoBot:
                     tool_message = self._tool_message(call)
                 else:
                     tool_message = self._limit_message(call)
-                result_bytes += len(tool_message["content"].encode("utf-8"))
-                if result_bytes > MAX_TOOL_RESULTS_BYTES:
+                added_bytes += _message_bytes(tool_message)
+                if added_bytes > MAX_TOOL_RESULTS_BYTES:
                     raise NexoBotError("demasiado resultado de herramientas en la respuesta")
                 messages.append(tool_message)
             rounds += 1

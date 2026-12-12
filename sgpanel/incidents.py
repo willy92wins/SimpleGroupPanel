@@ -582,9 +582,33 @@ class Engine:
                 continue
         return None
 
+    def _mod_events_pending(self, gstate: groups_source.GroupsState) -> bool:
+        """¿Quedan eventos del mod sin recuperar en `panel.db`? (P1-R2-1)
+
+        Un `read_only` se recupera cuando `groups.json` es más nuevo que el
+        evento; un `save_failed` solo lo cierra un admin (o todavía no se ha
+        ingerido). Mientras existan, el mod está instalado: `absent` no puede
+        apagar ni cerrar esas alertas.
+        """
+        if not self.cfg.db_path.exists():
+            return False
+        history = audit.events_of_type(self.cfg.db_path, EVENT_READ_ONLY, limit=1000)
+        if history:
+            latest = max(history, key=lambda row: (float(row["at"]), int(row["id"])))
+            mtime = self._groups_mtime(gstate)
+            if mtime is None or mtime <= float(latest["at"]):
+                return True
+        if audit.active_incidents(self.cfg.db_path, RULE_SAVE_FAILED):
+            return True
+        try:
+            bookmark = int(audit.get_state(self.cfg.db_path, SAVE_FAILED_BOOKMARK, "0") or 0)
+        except ValueError:
+            bookmark = 0
+        return bool(audit.events_of_type(self.cfg.db_path, EVENT_SAVE_FAILED, after_id=bookmark))
+
     def _rule_read_only(self, gstate: groups_source.GroupsState, now: float) -> tuple[int, int]:
         """Estado: se cierra sola. Devuelve (abiertas, cerradas)."""
-        if gstate.absent:
+        if gstate.absent and not self._mod_events_pending(gstate):
             # SimpleGroup no está instalado: no es un fallo, así que no se abre
             # nada y se cierra lo que hubiera quedado abierto (BRIEF §B).
             return (0, self._close_active(RULE_MOD_READ_ONLY, now, note=ABSENT_NOTE))
@@ -635,7 +659,7 @@ class Engine:
         self, gstate: groups_source.GroupsState, now: float
     ) -> tuple[int, int]:
         """Evento: agrega en la incidencia abierta; solo la cierra un admin."""
-        if gstate.absent:
+        if gstate.absent and not self._mod_events_pending(gstate):
             # Los eventos `save_failed` los escribe el mod: sin SimpleGroup no
             # hay nada que vigilar y no se abre nada (BRIEF §B).
             return (0, 0)
@@ -800,7 +824,7 @@ class Engine:
         self, gstate: groups_source.GroupsState, now: float
     ) -> tuple[int, int]:
         """Estado: se cierra sola; no se evalúa si RCon falla."""
-        if gstate.absent:
+        if gstate.absent and not self._mod_events_pending(gstate):
             # Sin SimpleGroup no hay banderas que vigilar (BRIEF §B).
             self._set_rule(RULE_FLAG_EXPIRING, available=False, reason=FLAG_ABSENT_REASON)
             return (0, self._close_active(RULE_FLAG_EXPIRING, now, note=ABSENT_NOTE))
