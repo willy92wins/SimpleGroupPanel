@@ -63,7 +63,7 @@ BLOCKED_PATTERNS: tuple[str, ...] = (
     "serverdz*.cfg",
     "agent.token",
     "*.token",
-    "panel.toml",
+    "*.toml",  # panel.toml y cualquier copia o central de prueba; DayZ no usa TOML
     "*.db",
     "*.db-wal",
     "*.db-shm",

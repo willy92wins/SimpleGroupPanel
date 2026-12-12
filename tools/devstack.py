@@ -61,6 +61,7 @@ owner_steam64 = ["{OWNER}"]
 profile_dir = "{profile.as_posix()}"
 players_db = "{(profile / 'players.db').as_posix()}"
 adm_glob = "*.ADM"
+server_dir = "{profile.as_posix()}"
 
 [rcon]
 host = "127.0.0.1"
@@ -81,6 +82,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("work")
     parser.add_argument("--port", type=int, default=18600)
+    parser.add_argument("--nexobot-url", default="", help="endpoint OpenAI-compatible (…/v1/chat/completions)")
+    parser.add_argument("--nexobot-model", default="")
     args = parser.parse_args()
     work = Path(args.work).resolve()
     shutil.rmtree(work, ignore_errors=True)
@@ -93,6 +96,10 @@ def main() -> int:
 
     central = work / "central"
     central.mkdir()
+    nexobot = ""
+    if args.nexobot_url:
+        nexobot = (f'\n[central.nexobot]\nenabled = true\nurl = "{args.nexobot_url}"\n'
+                   f'model = "{args.nexobot_model}"\n')
     servers = "".join(f'\n[[servers]]\nid = "{s}"\nname = "{n}"\nmap = "chernarusplus"\n' for s, n, _ in SERVERS)
     agent_rows = "".join(f'\n[[agents]]\nid = "{a}"\ntoken_sha256 = "{d}"\nservers = ["{s}"]\n' for _, a, s, d in agents)
     (central / "panel.toml").write_text(f"""[role]
@@ -115,7 +122,7 @@ password_hash = ""
 [central]
 agent_stale_seconds = 30
 command_wait_seconds = 15
-{servers}{agent_rows}""", encoding="utf-8")
+{nexobot}{servers}{agent_rows}""", encoding="utf-8")
 
     py = sys.executable
     procs = [subprocess.Popen([py, "-m", "sgpanel", "--config", str(central / "panel.toml")], cwd=REPO)]

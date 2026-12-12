@@ -46,7 +46,7 @@ Lista viva: el dueño va añadiendo puntos. Las decisiones de diseño se cerraro
 - **Secretos bloqueados siempre, en el agente:**
   - config de BattlEye (`BEServer_x64*.cfg`);
   - `agent.token`;
-  - `panel.toml`;
+  - cualquier `*.toml` (`panel.toml` y sus copias);
   - bases del panel (`panel.db` y similares).
 - **Datos de jugadores:** sin censura. IPs, GUIDs y Steam64 se ven tal cual, porque `chat.use` implica
   confianza.

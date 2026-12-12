@@ -245,6 +245,12 @@ def test_blocked_patterns_are_case_insensitive() -> None:
         assert fsops.is_blocked_name(name) is False, name
 
 
+def test_any_toml_config_is_blocked_not_only_panel_toml() -> None:
+    # Un central de prueba o una copia (panel.test.toml, agente-2.toml) lleva la
+    # contraseña de RCon igual que panel.toml; DayZ no usa TOML.
+    for name in ("panel.test.toml", "panel-agent2.toml", "agente.TOML", "panel.toml.bak.toml"):
+        assert fsops.is_blocked_name(name) is True, name
+
 # -- límites ---------------------------------------------------------------
 
 
