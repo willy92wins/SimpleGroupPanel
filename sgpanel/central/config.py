@@ -40,6 +40,9 @@ COMMAND_WAIT_MAX = 25.0
 
 #: NexoBot (BRIEF v2.1 §4).
 DEFAULT_NEXOBOT_TOKEN_ENV = "SGPANEL_NEXOBOT_TOKEN"
+#: CFTools (BRIEF v2.1 §2): solo los **nombres** de las dos variables.
+DEFAULT_CFTOOLS_APPLICATION_ID_ENV = "SGPANEL_CFTOOLS_APPLICATIONID"
+DEFAULT_CFTOOLS_SECRET_ENV = "SGPANEL_CFTOOLS_SECRET"
 DEFAULT_NEXOBOT_AGENT_FILE = "nexobot.md"
 DEFAULT_NEXOBOT_MAX_TOOL_ROUNDS = 8
 DEFAULT_NEXOBOT_TIMEOUT_SECONDS = 120.0
@@ -88,6 +91,19 @@ class NexoBotConfig:
 
 
 @dataclass(frozen=True)
+class CftoolsConfig:
+    """`[central.cftools]` validado (BRIEF v2.1 §2).
+
+    La `application_id` y el `secret` **no** están aquí: solo el nombre de las
+    variables de entorno que los tienen.
+    """
+
+    enabled: bool = False
+    application_id_env: str = DEFAULT_CFTOOLS_APPLICATION_ID_ENV
+    secret_env: str = DEFAULT_CFTOOLS_SECRET_ENV
+
+
+@dataclass(frozen=True)
 class CentralSpec:
     """Configuración validada del modo central."""
 
@@ -99,6 +115,7 @@ class CentralSpec:
     agents: tuple[AgentSpec, ...] = ()
     maps: Mapping[str, Path] = field(default_factory=dict)
     nexobot: NexoBotConfig = field(default_factory=NexoBotConfig)
+    cftools: CftoolsConfig = field(default_factory=CftoolsConfig)
 
     def server(self, server_id: str) -> ServerSpec | None:
         """El servidor con ese id, o None."""
@@ -402,6 +419,53 @@ def _parse_nexobot(raw: Any, cfg: Config) -> NexoBotConfig:
     )
 
 
+def _parse_cftools(raw: Any) -> CftoolsConfig:
+    """`[central.cftools]` (BRIEF v2.1 §2): claves cerradas y sin eco de valores.
+
+    Las credenciales salen **solo** de las variables de entorno que nombran
+    `application_id_env` y `secret_env`; el TOML nunca las contiene y ningún
+    `ConfigError` puede filtrarlas (solo se nombran claves).
+    """
+    table = _table(raw, "[central.cftools]")
+    unknown = sorted(
+        str(key)
+        for key in table
+        if key not in {"enabled", "application_id_env", "secret_env"}
+    )
+    if unknown:
+        raise ConfigError(
+            "[central.cftools] tiene claves desconocidas: "
+            f"{', '.join(unknown)} (la `application_id` y el `secret` van en las variables de "
+            "entorno que nombran `application_id_env` y `secret_env`, nunca en panel.toml)"
+        )
+    enabled_raw = table.get("enabled", False)
+    if enabled_raw is None:
+        enabled_raw = False
+    if not isinstance(enabled_raw, bool):
+        raise ConfigError("central.cftools.enabled debe ser true o false")
+    application_id_env = (
+        _text(
+            table.get("application_id_env"),
+            "central.cftools.application_id_env",
+            DEFAULT_CFTOOLS_APPLICATION_ID_ENV,
+        )
+        or DEFAULT_CFTOOLS_APPLICATION_ID_ENV
+    )
+    secret_env = (
+        _text(
+            table.get("secret_env"),
+            "central.cftools.secret_env",
+            DEFAULT_CFTOOLS_SECRET_ENV,
+        )
+        or DEFAULT_CFTOOLS_SECRET_ENV
+    )
+    return CftoolsConfig(
+        enabled=enabled_raw,
+        application_id_env=application_id_env,
+        secret_env=secret_env,
+    )
+
+
 def _parse_maps(raw: Any, base: Path) -> dict[str, Path]:
     table = _table(raw, "[central.maps]")
     maps: dict[str, Path] = {}
@@ -478,6 +542,12 @@ def load(cfg: Config) -> CentralSpec:
     except ConfigError as exc:
         problems.extend(str(exc).splitlines())
 
+    cftools = CftoolsConfig()
+    try:
+        cftools = _parse_cftools(central.get("cftools"))
+    except ConfigError as exc:
+        problems.extend(str(exc).splitlines())
+
     if problems:
         raise ConfigError("\n".join(problems))
 
@@ -490,4 +560,5 @@ def load(cfg: Config) -> CentralSpec:
         agents=agents,
         maps=maps,
         nexobot=nexobot,
+        cftools=cftools,
     )

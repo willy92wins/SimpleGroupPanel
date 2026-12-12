@@ -221,6 +221,53 @@ def test_hash_helper_matches_contract_hash():
     assert len(_hash("tok")) == 64 and _hash("tok") == _hash("tok").lower()
 
 
+def test_cftools_defaults_are_off(tmp_path: Path):
+    """`[central.cftools]` es opcional y por defecto está apagado (BRIEF v2.1 §2)."""
+    spec = central_config.load(_cfg(tmp_path))
+    assert spec.cftools.enabled is False
+    assert spec.cftools.application_id_env == "SGPANEL_CFTOOLS_APPLICATIONID"
+    assert spec.cftools.secret_env == "SGPANEL_CFTOOLS_SECRET"
+
+
+def test_cftools_reads_the_three_keys(tmp_path: Path):
+    spec = central_config.load(
+        _cfg(
+            tmp_path,
+            central={
+                "cftools": {
+                    "enabled": True,
+                    "application_id_env": "MI_APP_ID",
+                    "secret_env": "MI_SECRET",
+                }
+            },
+        )
+    )
+    assert spec.cftools.enabled is True
+    assert spec.cftools.application_id_env == "MI_APP_ID"
+    assert spec.cftools.secret_env == "MI_SECRET"
+
+
+def test_cftools_has_closed_keys_and_does_not_echo_values(tmp_path: Path):
+    """Un secreto pegado por error en el TOML no aparece en el mensaje."""
+    message = _error(_cfg(tmp_path, central={"cftools": {"secret": "no-debe-salir"}}))
+    assert "claves desconocidas" in message
+    assert "secret" in message
+    assert "no-debe-salir" not in message
+
+
+def test_cftools_enabled_must_be_a_bool(tmp_path: Path):
+    message = _error(_cfg(tmp_path, central={"cftools": {"enabled": "sí"}}))
+    assert "central.cftools.enabled debe ser true o false" in message
+
+
+def test_cftools_empty_env_names_fall_back_to_the_defaults(tmp_path: Path):
+    spec = central_config.load(
+        _cfg(tmp_path, central={"cftools": {"application_id_env": "", "secret_env": "  "}})
+    )
+    assert spec.cftools.application_id_env == "SGPANEL_CFTOOLS_APPLICATIONID"
+    assert spec.cftools.secret_env == "SGPANEL_CFTOOLS_SECRET"
+
+
 def test_check_config_validates_the_central_section(tmp_path):
     """`check-config` avisa de lo mismo que impediría arrancar al central."""
     from sgpanel.__main__ import main

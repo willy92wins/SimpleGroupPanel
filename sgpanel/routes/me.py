@@ -10,10 +10,15 @@ foto del BRIEF H3 y las alternativas del BRIEF H5:
      "perms": [..], "alts": ["7656119…", …],
      "session": {"session_id", "created_at", "idle_minutes", "absolute_hours"}}
 
-`name` es el de DayZ y, si no hay, el de Steam; `dayz_name`, `steam_name` y
+`name` es el de DayZ y, si no, el de Steam; `dayz_name`, `steam_name` y
 `avatar_url` van siempre (``""`` si no hay). Es la única diferencia con §7,
 pedida por el dueño. `alts` son las cuentas de juego que esa cuenta del panel
 declaró como suyas (las inversas se ven en la lista de la otra cuenta).
+
+En modo central la respuesta lleva además ``"cftools": true|false``: si el
+atajo al perfil de CFTools está activado en ``[central.cftools]`` **y** tiene
+sus dos variables de entorno (BRIEF v2.1 §2), para que la interfaz sepa si
+enseña el botón. En 1.x la clave no viaja: el contrato de §7 no cambia.
 
 En modo `password` el principal es el de la V2 (deps.current_principal): `steam64`
 vacío, `owner` true y el catálogo entero de permisos. La sesión también es la de
@@ -130,20 +135,35 @@ async def _session_block(request: Request, principal: Principal) -> dict[str, An
     }
 
 
+def _cftools_enabled(request: Request) -> bool | None:
+    """`true`/`false` en modo central; `None` en 1.x (la clave no viaja).
+
+    El central enseña el atajo al perfil de CFTools solo si está activado en
+    `[central.cftools]` **y** tiene las dos variables de entorno (BRIEF v2.1 §2).
+    En 1.x la respuesta del §7 no cambia.
+    """
+    central = getattr(request.app.state, "central", None)
+    if central is None:
+        return None
+    return bool(getattr(getattr(central, "cftools", None), "configured", False))
+
+
 @router.get("/api/me")
 async def api_me(request: Request, principal: Principal = Depends(current_principal)):
     cfg = get_config(request)
     steam_name, avatar_url = _stored_identity(cfg.db_path, principal)
-    return JSONResponse(
-        {
-            "steam64": principal.steam64,
-            **identity_names(request, principal.steam64, steam_name, avatar_url),
-            "owner": principal.owner,
-            "perms": sorted(perms.effective(principal.perms, principal.owner)),
-            "alts": list(users.alts_of(cfg.db_path, principal.steam64)),
-            "session": await _session_block(request, principal),
-        }
-    )
+    body: dict[str, Any] = {
+        "steam64": principal.steam64,
+        **identity_names(request, principal.steam64, steam_name, avatar_url),
+        "owner": principal.owner,
+        "perms": sorted(perms.effective(principal.perms, principal.owner)),
+        "alts": list(users.alts_of(cfg.db_path, principal.steam64)),
+        "session": await _session_block(request, principal),
+    }
+    cftools = _cftools_enabled(request)
+    if cftools is not None:
+        body["cftools"] = cftools
+    return JSONResponse(body)
 
 
 @router.get("/api/me/sessions")

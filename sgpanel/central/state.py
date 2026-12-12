@@ -23,6 +23,7 @@ from ..auth import AuthService
 from ..config import Config
 from . import store as store_mod
 from .chat import BOT_ID, BOT_NAME, ChatStore
+from .cftools import CftoolsClient
 from .commands import CommandQueue
 from .config import CentralSpec
 from .nexobot import NexoBot
@@ -67,6 +68,7 @@ class Central:
         self.commands = CommandQueue(spec, clock=self.clock)
         self.chat = ChatStore(cfg.db_path, clock=self.clock)
         self.nexobot = NexoBot(cfg, spec, self)
+        self.cftools = CftoolsClient(spec.cftools)
         self.fingerprint = _fingerprint(cfg)
 
     # -- lateral ----------------------------------------------------------

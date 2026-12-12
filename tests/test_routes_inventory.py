@@ -3,6 +3,9 @@
 Congela el contrato de V2 (`feat/v2c-panel`): la app registra exactamente las 28
 rutas (método, ruta) que tenía `sgpanel/app.py` antes de partirla en routers,
 y los cinco routers de V3 (rutas de §7) están registrados.
+
+Desde el Panel 2.0 congela también la lista del **modo central** (69 pares): es
+otra app, con las rutas globales, las propias del central y las del agente.
 """
 
 from __future__ import annotations
@@ -84,6 +87,84 @@ V3_ROUTES: tuple[tuple[str, str], ...] = (
 V3_ROUTER_MODULES: tuple[str, ...] = ("steam_auth", "me", "access", "sessions", "card")
 
 
+# Rutas del modo central (Panel 2.0): las globales que se montan (auth, `/api/me`,
+# usuarios, sesiones, auditoría, chat), las propias del central
+# (`sgpanel/central/routes.py`, incluida la ficha propia `…/me/card` y el atajo a
+# CFTools del BRIEF v2.1) y las del agente. También va congelada la lista: una
+# ruta de más o de menos en el central falla aquí.
+CENTRAL_ROUTES: tuple[tuple[str, str], ...] = (
+    ("DELETE", "/api/me/alts/{alt}"),
+    ("DELETE", "/api/users/{steam64}/alts/{alt}"),
+    ("DELETE", "/api/users/{steam64}/grants/{perm}"),
+    ("GET", "/"),
+    ("GET", "/agent/v1/commands"),
+    ("GET", "/api/audit"),
+    ("GET", "/api/bans"),
+    ("GET", "/api/cftools/{steam64}"),
+    ("GET", "/api/chat/messages"),
+    ("GET", "/api/chat/participants"),
+    ("GET", "/api/chat/unread"),
+    ("GET", "/api/incidents"),
+    ("GET", "/api/inventory/classes"),
+    ("GET", "/api/map"),
+    ("GET", "/api/map/image"),
+    ("GET", "/api/me"),
+    ("GET", "/api/me/alts"),
+    ("GET", "/api/me/card"),
+    ("GET", "/api/me/sessions"),
+    ("GET", "/api/orders/{order_id}"),
+    ("GET", "/api/players/{steam64}/card"),
+    ("GET", "/api/players/{steam64}/inventory/pending"),
+    ("GET", "/api/server-events"),
+    ("GET", "/api/servers"),
+    ("GET", "/api/servers/{server_id}/bans"),
+    ("GET", "/api/servers/{server_id}/commands/{command_id}"),
+    ("GET", "/api/servers/{server_id}/incidents"),
+    ("GET", "/api/servers/{server_id}/map"),
+    ("GET", "/api/servers/{server_id}/map/image"),
+    ("GET", "/api/servers/{server_id}/me/card"),
+    ("GET", "/api/servers/{server_id}/server-events"),
+    ("GET", "/api/servers/{server_id}/state"),
+    ("GET", "/api/sessions"),
+    ("GET", "/api/state"),
+    ("GET", "/api/users"),
+    ("GET", "/api/users/{steam64}/alts"),
+    ("GET", "/auth/emergency"),
+    ("GET", "/auth/steam"),
+    ("GET", "/auth/steam/return"),
+    ("GET", "/login"),
+    ("GET", "/static/app.css"),
+    ("GET", "/static/app.js"),
+    ("GET", "/static/favicon.svg"),
+    ("GET", "/static/login.css"),
+    ("POST", "/agent/v1/results"),
+    ("POST", "/agent/v1/snapshot"),
+    ("POST", "/api/bans/guid/{guid}/remove"),
+    ("POST", "/api/chat/messages"),
+    ("POST", "/api/chat/read"),
+    ("POST", "/api/groups/{group_id}/dissolve"),
+    ("POST", "/api/groups/{group_id}/members/{steam64}/remove"),
+    ("POST", "/api/me/alts"),
+    ("POST", "/api/players/{steam64}/ban"),
+    ("POST", "/api/players/{steam64}/inventory/add"),
+    ("POST", "/api/players/{steam64}/inventory/pending/{order_id}/cancel"),
+    ("POST", "/api/players/{steam64}/inventory/remove"),
+    ("POST", "/api/players/{steam64}/inventory/snapshot"),
+    ("POST", "/api/players/{steam64}/kick"),
+    ("POST", "/api/players/{steam64}/reset"),
+    ("POST", "/api/servers/{server_id}/bans/guid/{guid}/remove"),
+    ("POST", "/api/servers/{server_id}/players/{steam64}/ban"),
+    ("POST", "/api/servers/{server_id}/players/{steam64}/kick"),
+    ("POST", "/api/session/touch"),
+    ("POST", "/api/sessions/{session_id}/close"),
+    ("POST", "/api/users/{steam64}/alts"),
+    ("POST", "/api/users/{steam64}/disable"),
+    ("POST", "/api/users/{steam64}/grants"),
+    ("POST", "/login"),
+    ("POST", "/logout"),
+)
+
+
 def _route_pairs(app: Starlette) -> list[tuple[str, str]]:
     """(método, ruta) de cada `APIRoute` registrado, sin deduplicar."""
     pairs: list[tuple[str, str]] = []
@@ -103,6 +184,20 @@ def test_app_registers_exactly_the_v2_and_v3_routes(tmp_path: Path):
     # Listas ordenadas, no conjuntos: una ruta repetida o una de más/de menos falla aquí.
     assert sorted(actual) == sorted(EXPECTED_ROUTES + V3_ROUTES)
     assert len(actual) == len(EXPECTED_ROUTES) + len(V3_ROUTES) == 29 + 21
+
+
+def test_the_central_app_registers_exactly_its_routes(tmp_path: Path):
+    """El central monta otras rutas (ninguna de 1.x que dependa de un servidor)."""
+    from .central_helpers import make_central_config
+
+    app = create_app(
+        make_central_config(tmp_path), queued_poll_interval=None, incidents_interval=0
+    )
+
+    actual = _route_pairs(app)
+
+    assert sorted(actual) == sorted(CENTRAL_ROUTES)
+    assert len(actual) == len(CENTRAL_ROUTES) == 69
 
 
 def test_v3_routers_are_registered(tmp_path: Path, monkeypatch):
