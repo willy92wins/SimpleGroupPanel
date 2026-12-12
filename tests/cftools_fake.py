@@ -290,11 +290,25 @@ class FakeCftools:
 
     # -- despacho ----------------------------------------------------------
     def dispatch(
-        self, method: str, path: str, query: dict[str, str], body: dict[str, Any], token: str
+        self,
+        method: str,
+        path: str,
+        query: dict[str, str],
+        body: dict[str, Any],
+        token: str,
+        user_agent: str = "",
     ) -> tuple[int, Any, dict[str, str]]:
         with self._lock:
             self.calls.append(
-                {"method": method, "path": path, "query": dict(query), "body": dict(body), "token": token}
+                {
+                    "method": method,
+                    "path": path,
+                    "query": dict(query),
+                    "body": dict(body),
+                    "token": token,
+                    # La API real exige `User-Agent: <application_id>`.
+                    "user_agent": user_agent,
+                }
             )
         if path == "/v1/auth/register" and method == "POST":
             failure = self._fail("register")
@@ -449,7 +463,10 @@ class _Handler(BaseHTTPRequestHandler):
                 body = {}
         header = str(self.headers.get("Authorization") or "")
         token = header[7:].strip() if header.lower().startswith("bearer ") else ""
-        status, payload, headers = owner.dispatch(method, parsed.path, query, body, token)
+        user_agent = str(self.headers.get("User-Agent") or "")
+        status, payload, headers = owner.dispatch(
+            method, parsed.path, query, body, token, user_agent
+        )
 
         self.send_response(status)
         for name, value in headers.items():

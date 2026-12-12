@@ -232,6 +232,9 @@ def _uuid(value: Any, where: str) -> str:
 def _parse_servers(raw: Any) -> tuple[ServerSpec, ...]:
     servers: list[ServerSpec] = []
     seen: set[str] = set()
+    #: `cftools_server_api_id -> servers[i]`: dos servidores con el mismo UUID
+    #: compartirían caché y escrituras en silencio (revisión de Neon, P2).
+    seen_cftools: dict[str, str] = {}
     for index, item in enumerate(_entries(raw, "servers"), start=1):
         where = f"servers[{index}]"
         server_id = _text(item.get("id"), f"{where}.id")
@@ -247,6 +250,13 @@ def _parse_servers(raw: Any) -> tuple[ServerSpec, ...]:
         cftools_id = _uuid(
             item.get("cftools_server_api_id"), f"{where}.cftools_server_api_id"
         )
+        if cftools_id:
+            twin = seen_cftools.get(cftools_id)
+            if twin is not None:
+                raise ConfigError(
+                    f"{where}.cftools_server_api_id repite el de {twin}"
+                )
+            seen_cftools[cftools_id] = where
         servers.append(
             ServerSpec(
                 id=server_id,

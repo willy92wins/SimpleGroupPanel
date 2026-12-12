@@ -65,8 +65,11 @@ Con ellos, el central sirve estadísticas y estado de un jugador (`GET …/playe
 (`…/whitelist` y `…/priority`, permisos `whitelist.manage` y `priority.manage`, solo en la plantilla «Admin») y
 los baneos de la banlist (`GET|DELETE /api/cftools/bans…`, `players.ban`). El Steam64 se traduce a `cftools_id`
 con el lookup cacheado que ya existía. Un 429 de CFTools no se reintenta: esa ruta responde 503 («CFTools pide
-esperar») durante `Retry-After` o 60 s. El GET de bans de CFTools devuelve hoy 500 en su API: cuando eso pasa,
-la respuesta dice `unknown: true` y nunca «no baneado».
+esperar») durante `Retry-After` (con tope de 600 s) o 60 s. El GET de bans de CFTools devuelve hoy 500 en su
+API: cuando eso pasa, la respuesta dice `unknown: true` y nunca «no baneado». Sin `banlist_id`, el estado del
+ban de cada ficha es `"unconfigured"` (no es un fallo: `"unknown"` queda para cuando CFTools no dejó saberlo).
+Un `404` del lookup no deja el ban solo en local: se repite una vez sin caché y, si sigue sin conocer la
+cuenta, se banea por el agente y la respuesta lo dice en `fallback_reason`.
 
 ## V1.5 — órdenes de admin sobre grupos
 

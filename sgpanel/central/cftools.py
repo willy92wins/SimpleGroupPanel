@@ -33,10 +33,13 @@ el texto de ningún error. Lo único que se registra es el código HTTP.
 
 **Cliente HTTP.** ``urllib`` con TLS verificado, sin proxies del sistema y sin
 seguir redirecciones (el mismo opener que NexoBot: un 3xx no reenvía el Bearer),
-``timeout`` de 10 s. El cuerpo máximo es de 64 KiB, salvo en las listas, que
-admiten hasta 2 MiB y 5000 entradas: por encima se corta y se marca
-``truncated``. Un 429 no se reintenta: se apunta el ``Retry-After`` (o 60 s)
-para esa ruta y se responde 503 mientras dure la espera.
+``timeout`` de 10 s. Toda petición lleva ``User-Agent: <application_id>``, que
+es lo que exige la API real. El cuerpo máximo es de 64 KiB, salvo en las listas,
+que admiten hasta 2 MiB y 5000 entradas: por encima se corta y se marca
+``truncated``. Un 429 no se reintenta: se apunta el ``Retry-After`` (o 60 s,
+con tope de 600 s) para esa ruta y se responde 503 mientras dure la espera. El
+registro de la aplicación va por su propia espera (``register``), con bloqueo:
+una petición con varias consultas no puede disparar una ráfaga de registros.
 
 **Formato de la URL del perfil.** ``CFTOOLS_PROFILE_URL`` es una **hipótesis**
 (la API de datos no publica la de la web): vive en una sola constante para
@@ -48,6 +51,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -103,6 +107,18 @@ LEADERBOARD_TTL_SECONDS = 300.0
 #: Espera por defecto tras un 429 si CFTools no manda `Retry-After`.
 RATE_LIMIT_SECONDS = 60.0
 
+#: Tope de un `Retry-After` aceptado: una cabecera anómala no puede bloquear
+#: una ruta durante horas (revisión de Neon, P2).
+RETRY_AFTER_MAX_SECONDS = 600.0
+
+#: Etiqueta de backoff del registro de la aplicación: una ráfaga de consultas
+#: solo puede dejar una espera, no una tormenta de `POST /v1/auth/register`.
+REGISTER_TAG = "register"
+
+#: Tope de entradas de las cachés en memoria (revisión de Neon, P2): por encima
+#: se purgan las caducadas y, si aún sobra, las más antiguas.
+CACHE_MAX_ENTRIES = 5000
+
 #: Textos de `detail` (seguros: no llevan datos internos).
 DETAIL_UNKNOWN = "CFTools no conoce esta cuenta"
 DETAIL_DISABLED = "CFTools no está configurado"
@@ -152,11 +168,16 @@ class Response:
 
 
 def _json_of(raw: bytes) -> dict[str, Any]:
-    """Cuerpo JSON como tabla; ``{}`` si está vacío, roto o no es un objeto."""
+    """Cuerpo JSON como tabla; ``{}`` si está vacío, roto o no es un objeto.
+
+    ``NaN``/``Infinity`` no son JSON: se descartan en el parseo (quedan como
+    ``None``) para que no puedan llegar a una respuesta ni a la caché
+    (revisión de Neon, P1-5).
+    """
     if not raw:
         return {}
     try:
-        value = json.loads(raw.decode("utf-8"))
+        value = json.loads(raw.decode("utf-8"), parse_constant=lambda _name: None)
     except (UnicodeDecodeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -165,10 +186,23 @@ def _json_of(raw: bytes) -> dict[str, Any]:
 class UrllibCftoolsTransport:
     """HTTP JSON a CFTools con `urllib`: sin proxies, sin redirecciones, TLS verificado."""
 
-    def __init__(self) -> None:
+    def __init__(self, application_id: Callable[[], str] | None = None) -> None:
         # Mismo opener que NexoBot (`sgpanel/central/nexobot.py`): el Bearer no
         # se reenvía a otro origen y los proxies del sistema no entran.
         self._opener = _build_opener()
+        #: La API real exige `User-Agent: <application_id>`: se lee al enviar
+        #: (el cliente sabe de qué variable de entorno sale).
+        self._application_id = application_id
+
+    def _user_agent(self) -> str:
+        """`application_id` de la aplicación; si no hay, un nombre propio."""
+        value = ""
+        if self._application_id is not None:
+            try:
+                value = str(self._application_id() or "").strip()
+            except Exception:  # noqa: BLE001 - un entorno raro no rompe el envío
+                value = ""
+        return value or "sgpanel-cftools"
 
     def post(
         self,
@@ -235,7 +269,7 @@ class UrllibCftoolsTransport:
         request = urllib.request.Request(
             url,
             data=data,
-            headers={"User-Agent": "sgpanel-cftools", **headers},
+            headers={"User-Agent": self._user_agent(), **headers},
             method=method,
         )
         try:
@@ -268,7 +302,12 @@ def _auth_headers(token: str) -> dict[str, str]:
 
 
 def _retry_after(headers: Any) -> float | None:
-    """`Retry-After` en segundos (solo el formato numérico); `None` si no vale."""
+    """`Retry-After` en segundos (solo el formato numérico); `None` si no vale.
+
+    Un valor `<= 0` no desactiva la espera: se devuelve `None` y el cliente usa
+    :data:`RATE_LIMIT_SECONDS` (revisión de Neon, P1-4). Por arriba se acota a
+    :data:`RETRY_AFTER_MAX_SECONDS` (P2).
+    """
     try:
         value = headers.get("Retry-After") if headers is not None else None
     except Exception:  # noqa: BLE001 - unas cabeceras raras no rompen nada
@@ -279,9 +318,9 @@ def _retry_after(headers: Any) -> float | None:
         seconds = float(str(value).strip())
     except (TypeError, ValueError):
         return None
-    if not (seconds >= 0) or seconds > 24 * 3600:
+    if not (seconds > 0) or not math.isfinite(seconds):
         return None
-    return seconds
+    return min(float(seconds), RETRY_AFTER_MAX_SECONDS)
 
 
 #: Centinela de «no está en la caché» (distinto de «cacheado: no lo conoce»).
@@ -301,11 +340,19 @@ class CftoolsClient:
         base_url: str = CFTOOLS_API_BASE,
     ) -> None:
         self.config = config
-        #: Inyectable en tests (mismo patrón que `NexoBot.transport`).
-        self.transport = transport if transport is not None else UrllibCftoolsTransport()
         self._env = env
         self._clock = clock or time.monotonic
+        #: Inyectable en tests (mismo patrón que `NexoBot.transport`). El de
+        #: producción manda `User-Agent: <application_id>` en cada petición.
+        self.transport = (
+            transport
+            if transport is not None
+            else UrllibCftoolsTransport(self._application_id)
+        )
         self._lock = threading.Lock()
+        #: Un solo registro a la vez: si otro hilo ya trae token, se reutiliza
+        #: y no se vuelve a llamar a `/v1/auth/register` (P1-4).
+        self._register_lock = threading.Lock()
         self._key_locks: dict[str, threading.Lock] = {}
         self._token = ""
         self._cache: dict[str, tuple[float, str | None]] = {}
@@ -317,9 +364,10 @@ class CftoolsClient:
         self._reverse: dict[str, str] = {}
         #: 429: ruta -> instante (del reloj) hasta el que no se vuelve a llamar.
         self._backoff: dict[str, float] = {}
-        #: Cachés de listas, ranking e información del servidor.
-        self._lists: dict[str, tuple[float, list[dict[str, Any]], bool]] = {}
-        self._boards: dict[str, tuple[float, list[dict[str, Any]], str]] = {}
+        #: Cachés de listas, ranking e información del servidor: `clave ->
+        #: (caducidad, valor)`, todas acotadas por `_remember`.
+        self._lists: dict[str, tuple[float, tuple[list[dict[str, Any]], bool]]] = {}
+        self._boards: dict[str, tuple[float, tuple[list[dict[str, Any]], str]]] = {}
         self._infos: dict[str, tuple[float, dict[str, Any]]] = {}
 
     # -- configuración -----------------------------------------------------
@@ -330,6 +378,10 @@ class CftoolsClient:
             return str(env.get(name, "") or "").strip()
         except Exception:  # noqa: BLE001 - un entorno raro no rompe la ruta
             return ""
+
+    def _application_id(self) -> str:
+        """`application_id` de la aplicación: el `User-Agent` de cada petición."""
+        return self._variable(self.config.application_id_env)
 
     @property
     def configured(self) -> bool:
@@ -347,8 +399,12 @@ class CftoolsClient:
         return self.configured and bool(str(self.config.banlist_id or "").strip())
 
     # -- consulta ----------------------------------------------------------
-    def lookup(self, steam64: str) -> str:
+    def lookup(self, steam64: str, *, refresh: bool = False) -> str:
         """`cftools_id` de ese Steam64 (caché de 24 h). Lanza `CftoolsError`.
+
+        Con `refresh=True` se pregunta a CFTools aunque la caché tenga un
+        valor (incluido un 404 recordado): lo usa el baneo antes de darse por
+        vencido con una cuenta «desconocida» de hace una hora (BRIEF §5).
 
         Errores: 400 Steam64 inválido, 404 CFTools no lo conoce, 502 CFTools
         falló o devolvió algo raro, 503 desactivado / sin credenciales / 429.
@@ -360,14 +416,14 @@ class CftoolsClient:
             raise CftoolsError(503, DETAIL_DISABLED)
 
         cached = self._cached(steam)
-        if cached is not _MISSING:
+        if cached is not _MISSING and not refresh:
             return _found(cached)
 
         key_lock = self._key_lock(steam)
         with key_lock:
             # Otra petición del mismo Steam64 pudo resolverlo mientras esperábamos.
             cached = self._cached(steam)
-            if cached is not _MISSING:
+            if cached is not _MISSING and not refresh:
                 self._forget(steam, key_lock)
                 return _found(cached)
             try:
@@ -377,7 +433,8 @@ class CftoolsClient:
                 raise
             with self._lock:
                 ttl = FOUND_TTL_SECONDS if cftools_id else MISSING_TTL_SECONDS
-                self._cache[steam] = (float(self._clock()) + ttl, cftools_id)
+                moment = float(self._clock())
+                _remember(self._cache, steam, cftools_id, moment, moment + ttl)
             self._forget(steam, key_lock)
             return _found(cftools_id)
 
@@ -417,11 +474,13 @@ class CftoolsClient:
         status, body = response.status, response.body
         if status == 200:
             value = body.get("cftools_id")
-            if not isinstance(value, str) or not CFTOOLS_ID_RE.match(value):
+            # `fullmatch`: con `match`, una regex anclada con `$` casa antes de
+            # un salto de línea final (revisión de Neon, P2).
+            if not isinstance(value, str) or not CFTOOLS_ID_RE.fullmatch(value):
                 logger.warning("CFTools devolvió un cftools_id con una forma inesperada")
                 raise CftoolsError(502, DETAIL_FAILED)
             with self._lock:
-                self._reverse[value] = steam
+                _remember(self._reverse, value, steam, float(self._clock()))
             return value
         if status == 404:
             return None
@@ -521,33 +580,70 @@ class CftoolsClient:
         with self._lock:
             if self._token:
                 return self._token
-        return self._renew_token()
+        return self._renew_token(adopt=True)
 
-    def _renew_token(self) -> str:
-        """Registra la aplicación y guarda el token. Nunca registra las credenciales."""
+    def _renew_token(self, *, adopt: bool = False) -> str:
+        """Registra la aplicación y guarda el token. Nunca registra las credenciales.
+
+        - un 429 anota la espera de `register` (su `Retry-After`, con tope) y
+          sale como 503 **sin** reintentar: una petición con cuatro consultas no
+          puede disparar cuatro `POST /v1/auth/register` (revisión de Neon, P1-4);
+        - un 4xx es un rechazo explícito: 502 `retryable=False`, para que el
+          baneo no caiga al agente ante unas credenciales revocadas (P1-3);
+        - el bloqueo hace que dos hilos no registren a la vez; con `adopt` se
+          reutiliza el token que otro hilo acaba de traer.
+        """
         application_id = self._variable(self.config.application_id_env)
         secret = self._variable(self.config.secret_env)
         if not application_id or not secret:
             raise CftoolsError(503, DETAIL_DISABLED)
-        try:
-            response = self.transport.post(
-                f"{self.base_url}/v1/auth/register",
-                {"application_id": application_id, "secret": secret},
-            )
-        except CftoolsError:
-            raise
-        except Exception:  # noqa: BLE001 - un transporte raro no filtra nada
-            logger.warning("CFTools falló al registrar la aplicación")
-            raise CftoolsError(502, DETAIL_FAILED) from None
-        status = int(getattr(response, "status", 0) or 0)
-        body = getattr(response, "body", None)
-        token = body.get("token") if isinstance(body, dict) and status == 200 else None
-        if not isinstance(token, str) or not token.strip():
-            logger.warning("CFTools no dio token al registrar la aplicación (HTTP %s)", status)
-            raise CftoolsError(502, DETAIL_FAILED)
-        with self._lock:
-            self._token = token.strip()
-            return self._token
+        with self._register_lock:
+            if adopt:
+                with self._lock:
+                    if self._token:
+                        return self._token
+            self._check_backoff(REGISTER_TAG)
+            try:
+                response = self.transport.post(
+                    f"{self.base_url}/v1/auth/register",
+                    {"application_id": application_id, "secret": secret},
+                )
+            except CftoolsError:
+                raise
+            except Exception:  # noqa: BLE001 - un transporte raro no filtra nada
+                logger.warning("CFTools falló al registrar la aplicación")
+                raise CftoolsError(502, DETAIL_FAILED) from None
+            status = int(getattr(response, "status", 0) or 0)
+            body = getattr(response, "body", None)
+            table = body if isinstance(body, dict) else {}
+            if status == 429:
+                retry_after = getattr(response, "retry_after", None)
+                wait = RATE_LIMIT_SECONDS if retry_after is None else float(retry_after)
+                with self._lock:
+                    self._backoff[REGISTER_TAG] = float(self._clock()) + min(
+                        wait, RETRY_AFTER_MAX_SECONDS
+                    )
+                logger.warning(
+                    "CFTools respondió 429 al registrar la aplicación: se espera %.0f s",
+                    min(wait, RETRY_AFTER_MAX_SECONDS),
+                )
+                # `retryable`: un 429 es «espera», no un rechazo; el baneo puede
+                # caer al agente (mejor en local que sin banear, BRIEF §5).
+                raise CftoolsError(503, DETAIL_WAIT, retryable=True)
+            token = table.get("token") if status == 200 else None
+            if not isinstance(token, str) or not token.strip():
+                logger.warning(
+                    "CFTools no dio token al registrar la aplicación (HTTP %s)", status
+                )
+                code = _error_code(table)
+                detail = f"CFTools rechazó el registro ({code})" if code else DETAIL_FAILED
+                # Solo un 5xx (o un código 0) es un fallo de disponibilidad.
+                raise CftoolsError(
+                    502, detail, retryable=status >= 500 or status == 0
+                )
+            with self._lock:
+                self._token = token.strip()
+                return self._token
 
     # -- rutas del servidor (BRIEF v2.1 §4) --------------------------------
     def player_stats(self, server_api_id: str, cftools_id: str) -> dict[str, Any] | None:
@@ -572,7 +668,8 @@ class CftoolsClient:
         with self._lock:
             hit = self._boards.get(key)
             if hit is not None and hit[0] > float(self._clock()):
-                return copy_rows(hit[1]), hit[2]
+                rows, cached_at = hit[1]
+                return copy_rows(rows), cached_at
         url = (
             f"{self.base_url}/v1/server/{_quote(server_api_id)}/leaderboard"
             f"?stat={_quote(stat)}&order={int(order)}&limit={int(limit)}"
@@ -583,10 +680,13 @@ class CftoolsClient:
         rows = leaderboard_rows(response.body, int(limit))
         cached_at = _now_iso()
         with self._lock:
-            self._boards[key] = (
-                float(self._clock()) + LEADERBOARD_TTL_SECONDS,
-                rows,
-                cached_at,
+            moment = float(self._clock())
+            _remember(
+                self._boards,
+                key,
+                (rows, cached_at),
+                moment,
+                moment + LEADERBOARD_TTL_SECONDS,
             )
         return copy_rows(rows), cached_at
 
@@ -605,7 +705,8 @@ class CftoolsClient:
             raise _rejected("la información del servidor", response)
         info = info_of(response.body)
         with self._lock:
-            self._infos[server_api_id] = (float(self._clock()) + INFO_TTL_SECONDS, info)
+            moment = float(self._clock())
+            _remember(self._infos, server_api_id, info, moment, moment + INFO_TTL_SECONDS)
         return dict(info)
 
     # -- whitelist y cola de prioridad ------------------------------------
@@ -621,7 +722,8 @@ class CftoolsClient:
         with self._lock:
             hit = self._lists.get(key)
             if hit is not None and hit[0] > float(self._clock()):
-                return copy_rows(hit[1]), hit[2]
+                entries, truncated = hit[1]
+                return copy_rows(entries), truncated
         path = "whitelist" if kind == "whitelist" else "queuepriority"
         url = f"{self.base_url}/v1/server/{_quote(server_api_id)}/{path}"
         try:
@@ -639,7 +741,14 @@ class CftoolsClient:
         raw, truncated = _items(response.body, "entries")
         entries = [entry for item in raw if (entry := entry_of(item)) is not None]
         with self._lock:
-            self._lists[key] = (float(self._clock()) + LIST_TTL_SECONDS, entries, truncated)
+            moment = float(self._clock())
+            _remember(
+                self._lists,
+                key,
+                (entries, truncated),
+                moment,
+                moment + LIST_TTL_SECONDS,
+            )
         return copy_rows(entries), truncated
 
     def add_whitelist(
@@ -687,8 +796,7 @@ class CftoolsClient:
         response = self._request(
             method, url, payload=payload, tag=f"{kind}:{server_api_id}"
         )
-        if response.status not in (200, 204):
-            raise _rejected(f"la escritura en la lista de {kind}", response)
+        _check_written(f"la escritura en la lista de {kind}", response)
         with self._lock:
             self._lists.pop(f"{kind}:{server_api_id}", None)
 
@@ -700,21 +808,34 @@ class CftoolsClient:
 
         La forma real de un ban **no está medida** (el GET da 500 hoy): el lector
         es tolerante y acepta `ban_id`/`id`/`uuid`, `expires_at`/`expiration`…
+
+        La espera de un 429 va en su propia etiqueta (`bans_get`), separada de
+        la de las escrituras: una lectura de un jugador sin permisos no puede
+        bloquear un baneo ni un desbaneo de un admin (revisión de Neon, P1-7).
+
+        Sin lista legible **no se sabe** nada: un cuerpo cortado o un 200 sin
+        `bans`/`entries` es 502, nunca «no hay baneos» (P1-1).
         """
         url = f"{self.base_url}/v1/banlist/{_quote(banlist_id)}/bans"
         if identifier:
             url = f"{url}?filter={_quote(identifier)}"
         try:
             response = self._request(
-                "GET", url, tag=f"bans:{banlist_id}", max_bytes=CFTOOLS_MAX_LIST_BYTES
+                "GET", url, tag=f"bans_get:{banlist_id}", max_bytes=CFTOOLS_MAX_LIST_BYTES
             )
         except CftoolsError as exc:
+            # > 2 MiB y no se parseó ni un ban: no hay forma de saber nada.
             if exc.too_large:
-                return [], True
+                raise CftoolsError(
+                    502, DETAIL_FAILED, retryable=False, too_large=True
+                ) from None
             raise
         if response.status != 200:
             raise _rejected("la lista de baneos", response)
-        raw, truncated = _items(response.body, "bans")
+        if response.body.get("status") is False:
+            logger.warning("CFTools devolvió `status: false` en la lista de baneos")
+            raise CftoolsError(502, DETAIL_FAILED, retryable=False)
+        raw, truncated = _bans_items(response.body)
         rows = [row for item in raw if (row := ban_row(item)) is not None]
         return rows, truncated
 
@@ -735,20 +856,18 @@ class CftoolsClient:
                 "expires_at": expires_at,
                 "reason": reason,
             },
-            tag=f"bans:{banlist_id}",
+            tag=f"bans_write:{banlist_id}",
         )
-        if response.status not in (200, 204):
-            raise _rejected("el baneo", response)
+        _check_written("el baneo", response)
 
     def remove_ban(self, banlist_id: str, ban_id: str) -> None:
         """DELETE de un ban por su `ban_id`."""
         response = self._request(
             "DELETE",
             f"{self.base_url}/v1/banlist/{_quote(banlist_id)}/bans?ban_id={_quote(ban_id)}",
-            tag=f"bans:{banlist_id}",
+            tag=f"bans_write:{banlist_id}",
         )
-        if response.status not in (200, 204):
-            raise _rejected("el desbaneo", response)
+        _check_written("el desbaneo", response)
 
     # -- lo que el panel ya sabe de un jugador ------------------------------
     def steam64_of(self, cftools_id: str) -> str:
@@ -814,6 +933,41 @@ def _rejected(action: str, response: Response) -> CftoolsError:
     return CftoolsError(502, detail, retryable=status >= 500 or status == 0)
 
 
+def _check_written(action: str, response: Response) -> None:
+    """Una escritura vale con 200/204 y un 200 sin `status: false`.
+
+    Un 200 con `{"status": false}` es un rechazo, no una escritura hecha
+    (revisión de Neon, P2).
+    """
+    if response.status not in (200, 204):
+        raise _rejected(action, response)
+    if response.status == 200 and response.body.get("status") is False:
+        raise _rejected(action, response)
+
+
+def _remember(
+    store: dict[Any, Any],
+    key: Any,
+    value: Any,
+    now: float,
+    expires: float | None = None,
+) -> None:
+    """Guarda `value` en una caché acotada a :data:`CACHE_MAX_ENTRIES`.
+
+    Con `expires` la entrada es `(caducidad, valor)`: se purgan primero las
+    caducadas y, si aún sobra, las que caducan antes. Sin `expires` (el
+    `cftools_id -> steam64`) se descartan las más antiguas.
+    """
+    store[key] = value if expires is None else (expires, value)
+    if len(store) <= CACHE_MAX_ENTRIES:
+        return
+    if expires is not None:
+        for stale in [k for k, item in store.items() if item[0] <= now]:
+            store.pop(stale, None)
+    while len(store) > CACHE_MAX_ENTRIES:
+        store.pop(next(iter(store)), None)
+
+
 def _as_int(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
@@ -824,12 +978,14 @@ def _as_int(value: Any) -> int:
 
 
 def _as_float(value: Any) -> float:
+    """Número finito; `NaN`, `Infinity` y lo que no es número valen `0.0` (P1-5)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0.0
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError, OverflowError):
         return 0.0
+    return number if math.isfinite(number) else 0.0
 
 
 def _as_text(value: Any) -> str:
@@ -861,6 +1017,22 @@ def _items(body: Mapping[str, Any], key: str) -> tuple[list[Any], bool]:
     return raw, False
 
 
+def _bans_items(body: Mapping[str, Any]) -> tuple[list[Any], bool]:
+    """Lista de baneos de una respuesta, bajo `bans` o bajo `entries`.
+
+    Un 200 sin lista (o con otra cosa) **no** significa «no hay baneos»: no se
+    sabe nada y es un 502 (revisión de Neon, P1-1).
+    """
+    for key in ("bans", "entries"):
+        raw = body.get(key)
+        if isinstance(raw, list):
+            if len(raw) > CFTOOLS_MAX_LIST_ENTRIES:
+                return raw[:CFTOOLS_MAX_LIST_ENTRIES], True
+            return raw, False
+    logger.warning("CFTools devolvió una lista de baneos sin `bans` ni `entries`")
+    raise CftoolsError(502, DETAIL_FAILED, retryable=False)
+
+
 def _epoch_of(value: Any) -> float | None:
     """Instante de un ISO 8601 (con o sin `Z`); `None` si no se puede leer."""
     text = _as_text(value)
@@ -885,16 +1057,12 @@ def _epoch_of(value: Any) -> float | None:
 def stats_of(body: Mapping[str, Any], cftools_id: str) -> dict[str, Any] | None:
     """Estadísticas del jugador con la forma del contrato (BRIEF §1).
 
-    La respuesta de `player_v2` trae el jugador bajo su `cftools_id` (o bajo la
-    única clave que no es `status`/`identities`); si no hay jugador, `None`.
+    La respuesta de `player_v2` trae el jugador **bajo su `cftools_id`**; si esa
+    clave no está, no hay jugador: otra clave (un objeto de error, las
+    estadísticas de otro `cftools_id`) no son las de este jugador (revisión de
+    Neon, P2).
     """
     node = body.get(cftools_id)
-    if not isinstance(node, dict):
-        for key, value in body.items():
-            if key in ("status", "identities") or not isinstance(value, dict):
-                continue
-            node = value
-            break
     if not isinstance(node, dict):
         return None
     omega = _table_of(node.get("omega"))
@@ -997,6 +1165,9 @@ def _gametime(value: Any) -> str | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            # `Infinity`/`NaN` no son una hora: `int()` lanzaría (P1-5).
+            return None
         total = max(0, int(value)) % 86400
         return f"{total // 3600:02d}:{(total % 3600) // 60:02d}"
     text = _as_text(value)
@@ -1049,8 +1220,11 @@ def ban_row(raw: Any) -> dict[str, Any] | None:
     """Un ban normalizado e **interno** (lleva `identifier` para poder filtrar).
 
     Forma real sin medir (el GET da 500 hoy): por eso se aceptan
-    `ban_id`/`id`/`uuid`, `expires_at`/`expiration` y `identifier`/`cftools_id`.
-    Sin identificador de ban no hay fila: sin él no se puede desbanear.
+    `ban_id`/`id`/`uuid`, `expires_at`/`expiration` y `identifier`/`cftools_id`
+    —este último también bajo `user`, que es donde lo pone CFTools en las
+    listas—. Sin identificador de ban válido (`BAN_ID_RE`) no hay fila: sin él
+    no se puede desbanear, y uno con `?`, `#` o `..` alteraría la URL del
+    cliente (revisión de Neon, P1-6).
     """
     item = _table_of(raw)
     if not item:
@@ -1060,20 +1234,40 @@ def ban_row(raw: Any) -> dict[str, Any] | None:
         or _as_text(item.get("id"))
         or _as_text(item.get("uuid"))
     )
-    if not ban_id or "/" in ban_id:
+    if not BAN_ID_RE.fullmatch(ban_id):
         return None
     expires_at = _as_iso(item.get("expires_at")) or _as_iso(item.get("expiration"))
-    active = item.get("active")
-    if not isinstance(active, bool):
-        active = _active(expires_at)
+    active = _row_active(item, expires_at)
+    user = _table_of(item.get("user"))
     return {
         "ban_id": ban_id,
-        "identifier": _as_text(item.get("identifier")) or _as_text(item.get("cftools_id")),
+        "identifier": (
+            _as_text(item.get("identifier"))
+            or _as_text(item.get("cftools_id"))
+            or _as_text(user.get("cftools_id"))
+        ),
         "reason": _as_text(item.get("reason")),
         "expires_at": expires_at,
         "created_at": _as_iso(item.get("created_at")),
         "active": active,
     }
+
+
+def _row_active(item: Mapping[str, Any], expires_at: Any) -> bool:
+    """¿Sigue vivo el ban? Un `status` revocado o caducado manda sobre las fechas.
+
+    `active` explícito de CFTools se respeta; si no viene, se mira `status`
+    (`Ban.REVOKED`/`REVOKED`/`EXPIRED`) y, por último, la caducidad (P1-6).
+    """
+    status = _as_text(item.get("status")).lower()
+    if "revok" in status or "expir" in status:
+        return False
+    active = item.get("active")
+    if isinstance(active, bool):
+        return active
+    if "active" in status or status in ("valid", "on"):
+        return True
+    return _active(expires_at)
 
 
 def _active(expires_at: Any) -> bool:

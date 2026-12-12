@@ -68,7 +68,7 @@
   "leaderboard": [],
   "status": "bool"
  },
- "leaderboard_nexo-namalsk": {
+ "leaderboard_server": {
   "leaderboard": [
    {
     "cftools_id": "str",

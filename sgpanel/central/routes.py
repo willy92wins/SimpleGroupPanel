@@ -41,7 +41,13 @@ from ..routes.orders import actor_text
 from ..routes.state import me_payload, strip_positions
 from ..sources.serverlog import CATEGORIES
 from .cftools import BAN_ID_RE, CftoolsError, profile_url
-from .commands import BOT_ONLY_KINDS, INVENTORY_KINDS, InvalidCommand, command_perm
+from .commands import (
+    BOT_ONLY_KINDS,
+    INVENTORY_KINDS,
+    MAX_BAN_MINUTES,
+    InvalidCommand,
+    command_perm,
+)
 # El mismo formato ISO 8601 UTC con `Z` que `last_snapshot_at` (una sola regla).
 from .store import _iso as snapshot_iso
 from .inventory import REFRESH_INTERVAL_SECONDS
@@ -682,13 +688,17 @@ async def api_cftools_bans(
         )
     except CftoolsError as exc:
         _raise_if_waiting(exc)
+        # Un cuerpo cortado por tamaño no se llegó a leer: se dice `truncated`.
         return JSONResponse(
-            {"configured": True, "bans": [], "unknown": True, "truncated": False}
+            {
+                "configured": True,
+                "bans": [],
+                "unknown": True,
+                "truncated": bool(exc.too_large),
+            }
         )
     bans = [
-        _public_ban(row)
-        for row in rows
-        if not row.get("identifier") or row.get("identifier") == cftools_id
+        _public_ban(row) for row in rows if row.get("identifier") == cftools_id
     ]
     return JSONResponse(
         {
@@ -768,6 +778,10 @@ async def api_cftools_profile(
 
 #: Texto de `detail` cuando ese servidor no tiene `cftools_server_api_id`.
 CFTOOLS_NOT_CONFIGURED = "CFTools no está configurado para este servidor"
+
+#: Tope de un `expires_at` de whitelist/cola: más allá de 2100 es un tecleo mal
+#: hecho, no una fecha (revisión de Neon, P3).
+MAX_EXPIRY_EPOCH = dt.datetime(2101, 1, 1, tzinfo=dt.timezone.utc).timestamp()
 
 #: Lista cerrada de `stat` del ranking (BRIEF §2).
 LEADERBOARD_STATS: tuple[str, ...] = (
@@ -869,6 +883,9 @@ def _future_expiry(value: Any, request: Request) -> str | None:
     moment = _epoch_of(value)
     if moment is None:
         raise HTTPException(400, "expires_at debe ser ISO 8601 o null")
+    if moment >= MAX_EXPIRY_EPOCH:
+        # Un año de cuatro cifras mal tecleado no es una fecha: 400 y no 500.
+        raise HTTPException(400, "expires_at debe ser anterior a 2101")
     if moment <= float(now(request)):
         raise HTTPException(400, "expires_at debe estar en el futuro")
     return snapshot_iso(moment)
@@ -899,10 +916,13 @@ def _known_names(central: Any) -> dict[str, str]:
 def _ban_for(
     rows: list[dict[str, Any]], cftools_id: str, *, show_id: bool
 ) -> dict[str, Any] | None:
-    """El ban activo de esa cuenta (o `None`) con `ban_id` solo si se puede ver."""
+    """El ban activo de esa cuenta (o `None`) con `ban_id` solo si se puede ver.
+
+    Fail-closed: una fila **sin** `identifier` no es de este jugador, así que no
+    se enseña su motivo ni sus fechas (revisión de Neon, P1-6).
+    """
     for row in rows:
-        identifier = str(row.get("identifier") or "")
-        if identifier and identifier != cftools_id:
+        if str(row.get("identifier") or "") != cftools_id:
             continue
         if row.get("active") is not True:
             continue
@@ -956,7 +976,14 @@ async def api_server_player_cftools(
     central = _central(request)
     client = central.cftools
     api_id = _cftools_api(server)
-    empty_status: dict[str, Any] = {"ban": "unknown", "whitelist": None, "priority": None}
+    ban_configured = client.knows_banlist()
+    # `unconfigured` no es un fallo: es un panel sin `banlist_id` (BRIEF §5).
+    # `unknown` queda solo para cuando CFTools no permitió saberlo.
+    empty_status: dict[str, Any] = {
+        "ban": "unknown" if ban_configured else "unconfigured",
+        "whitelist": None,
+        "priority": None,
+    }
     if not client.knows_server(api_id):
         return JSONResponse(
             {
@@ -992,10 +1019,10 @@ async def api_server_player_cftools(
         _raise_if_waiting(exc)
         failures.append(exc.detail)
 
-    ban: Any = "unknown"
-    if client.knows_banlist():
+    ban: Any = "unknown" if ban_configured else "unconfigured"
+    if ban_configured:
         try:
-            rows, _truncated = await _in_thread(
+            rows, truncated = await _in_thread(
                 client.list_bans, client.config.banlist_id, cftools_id
             )
             ban = _ban_for(
@@ -1003,6 +1030,10 @@ async def api_server_player_cftools(
                 cftools_id,
                 show_id=not is_own and principal.has("players.ban"),
             )
+            if ban is None and truncated:
+                # La lista se cortó por el tope de entradas y el ban podría
+                # estar más allá: no se dice «no baneado» (revisión P1-1).
+                ban = "unknown"
         except CftoolsError as exc:
             _raise_if_waiting(exc)
             # No se dice «no baneado» cuando no se sabe (BRIEF §1).
@@ -1188,7 +1219,12 @@ async def _list_add(
     if not STEAM64_RE.fullmatch(steam64):
         raise HTTPException(400, "Steam64 inválido")
     comment = body.get("comment")
-    comment = "" if comment is None else str(comment).strip()
+    if comment is None:
+        comment = ""
+    if not isinstance(comment, str):
+        # Una lista o un objeto no son una nota: 400, no `str(...)` (P3).
+        raise HTTPException(400, "comment debe ser texto")
+    comment = comment.strip()
     if not 1 <= len(comment) <= 256:
         raise HTTPException(400, "comment debe tener de 1 a 256 caracteres")
     expires_at = _future_expiry(body.get("expires_at"), request)
@@ -1263,12 +1299,41 @@ def _write_audit_extra(*, via: str, fallback_reason: str = "") -> str:
     return text
 
 
-def _ban_expiry(minutes: Any, request: Request) -> str | None:
-    """`minutes` del cuerpo como `expires_at` ISO; `None` = permanente."""
-    if minutes is None:
+def _ban_minutes(value: Any) -> int:
+    """`minutes` del cuerpo normalizado **una sola vez** a `0..MAX_BAN_MINUTES`.
+
+    `None` (o una cadena vacía) y `0` son ban permanente, que en todo el panel
+    es `0`; una cadena numérica de formulario (`"30"`) es su entero. Cualquier
+    otra cosa es 400 **antes** de tocar CFTools o el agente (revisión de Neon,
+    P1-2).
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return 0
+    if isinstance(value, bool):
+        raise HTTPException(400, f"minutes debe ser un entero entre 0 y {MAX_BAN_MINUTES}")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        number = int(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        # Solo dígitos ASCII y cortos: un número de 5000 cifras no llega a `int`.
+        if not (text.isascii() and text.isdigit() and len(text) <= 12):
+            raise HTTPException(
+                400, f"minutes debe ser un entero entre 0 y {MAX_BAN_MINUTES}"
+            )
+        number = int(text)
+    else:
+        raise HTTPException(400, f"minutes debe ser un entero entre 0 y {MAX_BAN_MINUTES}")
+    if not 0 <= number <= MAX_BAN_MINUTES:
+        raise HTTPException(400, f"minutes debe ser un entero entre 0 y {MAX_BAN_MINUTES}")
+    return number
+
+
+def _ban_expiry(minutes: int, request: Request) -> str | None:
+    """`minutes` ya normalizado como `expires_at` ISO; `0` = permanente."""
+    if minutes <= 0:
         return None
-    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
-        raise ValueError("minutes inválido")
     return snapshot_iso(float(now(request)) + float(minutes) * 60.0)
 
 
@@ -1658,7 +1723,7 @@ async def _ban_via_cftools(
     server: Any,
     client: Any,
     steam64: str,
-    minutes: Any,
+    minutes: int,
     reason: str,
 ) -> tuple[JSONResponse | None, str]:
     """Baneo por la banlist de CFTools (BRIEF §5).
@@ -1666,18 +1731,28 @@ async def _ban_via_cftools(
     Devuelve `(respuesta, "")` si CFTools lo hizo; `(None, motivo)` si hay que
     caer al agente (red, 5xx, plazo, o cuenta que CFTools no conoce); y lanza
     502 cuando CFTools lo rechaza con un 4xx, que **no** cae al agente.
+
+    Un 404 del `lookup` no se da por bueno a la primera: la caché recuerda un
+    «no lo conoce» una hora, así que se repite **sin caché** una vez. Solo si
+    sigue en 404 se banea en local, con el motivo en `fallback_reason`.
     """
-    try:
-        expires_at = _ban_expiry(minutes, request)
-    except ValueError:
-        # `minutes` inválido: lo rechaza el validador del agente, como hoy.
-        return None, "minutes inválido"
+    expires_at = _ban_expiry(minutes, request)
     try:
         cftools_id = await _in_thread(client.lookup, steam64)
     except CftoolsError as exc:
-        if exc.retryable or exc.status_code == 404:
-            return None, exc.detail
-        raise _cftools_http(exc) from None
+        if exc.status_code != 404:
+            if exc.retryable:
+                return None, exc.detail
+            _ban_failed_audit(request, principal, server, steam64, exc)
+            raise _cftools_http(exc) from None
+        try:
+            # Sin caché: un 404 de hace una hora no deja el ban solo en local.
+            cftools_id = await asyncio.to_thread(client.lookup, steam64, refresh=True)
+        except CftoolsError as again:
+            if again.status_code == 404 or again.retryable:
+                return None, again.detail
+            _ban_failed_audit(request, principal, server, steam64, again)
+            raise _cftools_http(again) from None
     try:
         await _in_thread(
             client.add_ban, client.config.banlist_id, cftools_id, expires_at, reason
@@ -1685,11 +1760,32 @@ async def _ban_via_cftools(
     except CftoolsError as exc:
         if exc.retryable:
             return None, exc.detail
+        # Auditoría del rechazo: `_list_add` y `_list_remove` ya la dejan (P2).
+        _ban_failed_audit(request, principal, server, steam64, exc)
         raise _cftools_http(exc) from None
     _cftools_audit(
         request, principal, "ban", server_id=server.id, target=steam64, detail="via=cftools"
     )
     return JSONResponse({"ok": True, "via": "cftools"}), ""
+
+
+def _ban_failed_audit(
+    request: Request,
+    principal: Principal,
+    server: Any,
+    steam64: str,
+    exc: CftoolsError,
+) -> None:
+    """Fila `failed` del intento de baneo que CFTools rechazó (revisión P2)."""
+    _cftools_audit(
+        request,
+        principal,
+        "ban",
+        server_id=server.id,
+        target=steam64,
+        result="failed",
+        detail=exc.detail,
+    )
 
 
 @router.post("/api/servers/{server_id}/players/{steam64}/ban")
@@ -1704,13 +1800,17 @@ async def api_server_ban(
     Con `banlist_id` y el servidor en CFTools, primero la banlist (expulsa en el
     juego); si CFTools falla por red/5xx/plazo se usa el camino del agente y se
     añade `fallback_reason`. Un 4xx de CFTools es 502 y **no** cae al agente.
-    Sin `banlist_id` todo sigue exactamente como hoy.
+    Sin `banlist_id` todo sigue como hoy, con `minutes` ya normalizado.
+
+    `minutes` se normaliza **una sola vez** (P1-2): `None`/`0` son permanente y
+    el agente recibe siempre el entero, así que un ban permanente tampoco se
+    pierde al caer al agente.
     """
     server = _server_or_404(request, server_id)
     require_csrf(request)
     body = await form_or_json(request)
     reason = "" if body.get("reason") is None else str(body.get("reason"))
-    minutes = body.get("minutes")
+    minutes = _ban_minutes(body.get("minutes"))
     args = {"steam64": steam64, "minutes": minutes, "reason": reason}
 
     client = _central(request).cftools
