@@ -116,17 +116,19 @@ powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 `
 ```
 
 El script:
-- copia el exe a `C:\SGPanel-Agent\` (aparte del panel local, que no se toca);
+- copia el exe a `C:\SGPanel-Agent-<ServerId>\` (aparte del panel local, que no se toca, y de
+  cualquier otro agente de la máquina);
 - lee el RCon de la config de BattlEye del servidor;
-- genera el token del agente en `C:\SGPanel-Agent\agent.token` (solo Administradores y SYSTEM) y **no lo
-  imprime nunca**;
-- escribe y valida el `panel.toml` del agente (puerto 8444 en loopback);
-- registra y arranca la tarea programada `SimpleGroupPanel-Agent` (con Windows, como SYSTEM, se reinicia si
-  cae) y comprueba `/healthz`;
+- genera el token del agente en `C:\SGPanel-Agent-<ServerId>\agent.token` (solo Administradores y
+  SYSTEM) y **no lo imprime nunca**;
+- escribe y valida el `panel.toml` del agente (un puerto libre a partir del 8444, en loopback) con
+  `[map] world_size` (ver `-WorldSize`);
+- registra y arranca la tarea programada `SimpleGroupPanel-Agent-<ServerId>` (con Windows, como SYSTEM,
+  se reinicia si cae) y comprueba `/healthz`;
 - al terminar **imprime los bloques `[[servers]]` y `[[agents]]`** para el central.
 
 No abre ningún puerto de entrada. Reejecutarlo actualiza el exe y la config y conserva el token
-(`-RotateToken` para cambiarlo). `-Uninstall` quita la tarea.
+(`-RotateToken` para cambiarlo). `-Uninstall` quita la tarea (pasa el mismo `-ServerId`).
 
 | Parámetro | Para qué | Por defecto |
 |---|---|---|
@@ -135,9 +137,87 @@ No abre ningún puerto de entrada. Reejecutarlo actualiza el exe y la config y c
 | `-ServerId` | Id corto y único del servidor (minúsculas, cifras, `-`, `_`) | obligatorio |
 | `-ServerName` | Nombre que se ve en el central | `-ServerId` |
 | `-Mission` | Misión, para encontrar `players.db` y el mapa | `dayzOffline.chernarusplus` |
-| `-AgentId` | Id del agente | `agent-<nombre del equipo>` |
-| `-Port` | Puerto de `/healthz` en loopback | `8444` |
+| `-Map` | Nombre del mapa (el `map =` del central) | el sufijo de `-Mission` |
+| `-WorldSize` | Tamaño del mundo en metros, para las posiciones del mapa | tabla de mapas conocidos |
+| `-AgentId` | Id del agente (`[[agents]].id` del central) | `agent-<equipo>-<ServerId>` |
+| `-Port` | Puerto de `/healthz` en loopback | el primero libre desde `8444` |
+| `-TaskName` | Nombre de la tarea programada | `SimpleGroupPanel-Agent-<ServerId>` |
+| `-InstallDir` | Carpeta del agente | `C:\SGPanel-Agent-<ServerId>` |
 | `-BattlEyeCfg` | Ruta del `BEServer_x64*.cfg` si no la encuentra | búsqueda automática |
+
+Todo lo que no pases se deriva de `-ServerId`, así que **dos agentes en la misma máquina** solo
+necesitan otro `-ServerId` (ver «Dos agentes en la misma máquina», más abajo). Si `-InstallDir`
+apunta a la carpeta de un agente de **otro** servidor, el script se niega y dice qué cambiar
+(`-InstallDir`, `-TaskName`, `-Port` y `-AgentId`): no toca nada de la instalación que ya está.
+
+Un agente instalado con los valores de la 2.0 (`C:\SGPanel-Agent`, tarea `SimpleGroupPanel-Agent`,
+puerto 8444) se reconoce por el `server_id` de su `panel.toml` y se actualiza donde está: no hay que
+migrarlo a mano.
+
+### `-WorldSize`: tamaño del mundo
+
+El central coloca las posiciones de cada servidor con el tamaño del mundo de su mapa. El agente lo
+escribe en `[map] world_size` y sin él los mapas que no son Chernarus salen descolocados. Si no pasas
+`-WorldSize`, se usa la tabla:
+
+| Mapa | `world_size` |
+|---|---|
+| `chernarusplus` | 15360 |
+| `enoch` (Livonia) | 12800 |
+| `namalsk` | 12800 |
+
+Con cualquier otro mapa el script **exige** `-WorldSize` (en metros) y no instala nada:
+
+```powershell
+-Mission "dayzOffline.deerisle" -WorldSize 16384
+```
+
+### Dos agentes en la misma máquina
+
+Una máquina Windows puede correr varios servidores DayZ, cada uno con su agente (su propio
+`-DayZDir` y `-ProfileDir`). **Basta con otro `-ServerId`**: de él salen la carpeta, la tarea, el
+puerto y el id, así que no chocan ni con el panel local (8443) ni entre ellos.
+
+| | Agente de `nexo-1` | Agente de `nexo-2` |
+|---|---|---|
+| Carpeta | `C:\SGPanel-Agent-nexo-1` | `C:\SGPanel-Agent-nexo-2` |
+| Tarea programada | `SimpleGroupPanel-Agent-nexo-1` | `SimpleGroupPanel-Agent-nexo-2` |
+| `/healthz` (loopback) | el primero libre desde 8444 (8444) | el siguiente libre (8445) |
+| `[[agents]].id` del central | `agent-<equipo>-nexo-1` | `agent-<equipo>-nexo-2` |
+
+```powershell
+# 1) el servidor de Chernarus
+powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 `
+  -DayZDir "C:\DayZServer" -ProfileDir "C:\DayZServer\profiles" `
+  -CentralUrl "https://panel.example.duckdns.org" -ServerId "nexo-1" -ServerName "Nexo Chernarus"
+
+# 2) un segundo servidor en la misma máquina: otro -ServerId y su propia carpeta de DayZ
+powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 `
+  -DayZDir "C:\DayZServer2" -ProfileDir "C:\DayZServer2\profiles" `
+  -Mission "dayzOffline.namalsk" `
+  -CentralUrl "https://panel.example.duckdns.org" -ServerId "nexo-2" -ServerName "Nexo Namalsk"
+```
+
+Cada ejecución imprime sus bloques `[[servers]]` y `[[agents]]`: los dos van al `panel.toml` del
+central, con ids distintos y su propio `token_sha256`. **El id del agente tiene que ser único**: el
+central no arranca si dos agentes repiten id (ni si un servidor tiene dos agentes), y por eso el id
+por defecto lleva el `-ServerId`.
+
+Si necesitas otros valores, se pueden forzar (`-InstallDir`, `-TaskName`, `-Port`, `-AgentId`). Si lo
+que pasas apunta a la instalación de otro servidor, el script se para sin tocar nada y te dice cuáles
+cambiar. Dos agentes con el **mismo** `-ServerId` en la misma máquina no tienen sentido: un servidor
+tiene un agente.
+
+Comprobar los dos:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8444/healthz
+Invoke-RestMethod http://127.0.0.1:8445/healthz
+Get-ScheduledTask -TaskName "SimpleGroupPanel-Agent-*" | Select-Object TaskName, State
+```
+
+La parada del agente para actualizarlo compara la ruta **exacta** del ejecutable, así que reinstalar
+`nexo-1` no tumba el agente de `nexo-2` (ni al revés).
 
 ### 2.2 Si lo hace una sesión de Claude en el servidor
 
@@ -208,6 +288,9 @@ data_dir = "./data"
 profile_dir = "C:/DayZServer/profiles"
 players_db = "C:/DayZServer/mpmissions/dayzOffline.chernarusplus/storage_1/players.db"
 adm_glob = "*.ADM"
+
+[map]                # tamaño del mundo para las posiciones del central
+world_size = 15360   # chernarusplus 15360, enoch 12800, namalsk 12800; otro mapa, el suyo
 
 [rcon]               # el mismo RCon que el panel local
 host = "127.0.0.1"
@@ -288,7 +371,8 @@ En los dos casos el agente reintenta cada 60 s.
   3. sustituye `agent.token` en la máquina del agente y reinicia su tarea.
 - **Retirarlo:**
   1. quita sus bloques del central y reinícialo;
-  2. en la máquina del agente: `Unregister-ScheduledTask -TaskName "SimpleGroupPanel-Agent"`, y borra la
-     carpeta del agente.
+  2. en la máquina del agente: `Unregister-ScheduledTask -TaskName "SimpleGroupPanel-Agent-<id>"` (o
+     `install-agent.ps1 -ServerId <id> -Uninstall`), y borra la carpeta del agente
+     (`C:\SGPanel-Agent-<id>`, o `C:\SGPanel-Agent` si es de la 2.0).
 
   El panel local no se toca.

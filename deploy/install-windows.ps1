@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Instala SimpleGroup Panel en el servidor Windows de DayZ: binario, panel.toml,
   tarea programada y regla de firewall.
@@ -54,17 +54,90 @@ function Write-Utf8NoBom([string]$path, [string]$text) {
 }
 
 # Solo Administradores (S-1-5-32-544) y SYSTEM (S-1-5-18); SIDs para no depender del idioma de Windows.
+# Las banderas de herencia (OI)(CI) solo tienen sentido en una carpeta: aplicadas a un fichero,
+# panel.toml se queda sin una ACE utilizable y `check-config` no puede leerlo.
 function Set-PrivateAcl([string]$path) {
-    & icacls $path /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+    $flags = ""
+    if (Test-Path -LiteralPath $path -PathType Container) { $flags = "(OI)(CI)" }
+    $rights = "${flags}F"
+    & icacls $path /inheritance:r /grant:r "*S-1-5-32-544:$rights" "*S-1-5-18:$rights" | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Warn "icacls falló en $path (código $LASTEXITCODE)" }
+}
+
+# Validador del certificado del panel para Invoke-WebRequest: acepta SOLO el certificado
+# cuya huella SHA-256 sea la de data\cert-fingerprint.txt. Se compila porque el callback
+# tiene que ser un delegado .NET y un scriptblock de PowerShell 5.1 falla al invocarse
+# durante el handshake TLS (la petición muere con «Error inesperado de envío»).
+function Initialize-CertificatePinning {
+    if ("SgpanelInstall.PanelTls" -as [type]) { return }
+    Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+
+namespace SgpanelInstall
+{
+    public static class PanelTls
+    {
+        public static string Expected = null;
+
+        private static bool Validate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+        {
+            if (certificate == null || String.IsNullOrEmpty(Expected)) return false;
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(certificate.GetRawCertData());
+                StringBuilder text = new StringBuilder(hash.Length * 2);
+                foreach (byte value in hash) text.Append(value.ToString("X2"));
+                return String.Equals(text.ToString(), Expected, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public static RemoteCertificateValidationCallback Handler()
+        {
+            return new RemoteCertificateValidationCallback(Validate);
+        }
+    }
+}
+'@ | Out-Null
+}
+
+# ¿Responde el panel? HTTPS en loopback aceptando solo el certificado propio (huella fijada).
+# No se usa curl.exe: en Windows valida con Schannel y contra el TLS propio del panel sale
+# con 43/000 aunque el panel responda 200.
+function Test-PanelHttps([string]$url, [string]$fingerprintFile) {
+    if (-not (Test-Path -LiteralPath $fingerprintFile)) { return $false }
+    $expected = ((Get-Content -LiteralPath $fingerprintFile -Raw) -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+    if ($expected.Length -ne 64) { return $false }
+    Initialize-CertificatePinning
+    [SgpanelInstall.PanelTls]::Expected = $expected
+    $previousProtocol = [Net.ServicePointManager]::SecurityProtocol
+    $previousCallback = [Net.ServicePointManager]::ServerCertificateValidationCallback
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    [Net.ServicePointManager]::ServerCertificateValidationCallback = [SgpanelInstall.PanelTls]::Handler()
+    try {
+        $response = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+        return ($response.StatusCode -eq 200)
+    } catch {
+        return $false
+    } finally {
+        [Net.ServicePointManager]::ServerCertificateValidationCallback = $previousCallback
+        [Net.ServicePointManager]::SecurityProtocol = $previousProtocol
+        [SgpanelInstall.PanelTls]::Expected = $null
+    }
 }
 
 # Mata un panel en marcha de esta instalación para poder reemplazar el exe (actualizar sin reiniciar).
 function Stop-PanelProcess {
+    $target = [IO.Path]::GetFullPath((Join-Path $InstallDir "sgpanel-server.exe"))
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq "sgpanel-server.exe" }
     foreach ($proc in $procs) {
         $exePath = $proc.ExecutablePath
-        if ($exePath -and $exePath.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+        if (-not $exePath) { continue }
+        # Ruta exacta: C:\SGPanel no debe casar con C:\SGPanel2\sgpanel-server.exe.
+        if ([string]::Equals([IO.Path]::GetFullPath($exePath), $target, [StringComparison]::OrdinalIgnoreCase)) {
             Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
             Write-Host "  Detenido sgpanel-server.exe (PID $($proc.ProcessId))"
         }
@@ -242,13 +315,15 @@ if (-not $NoFirewall) {
 if (-not $NoTask) {
     Write-Step "Esperando a que el panel responda"
     $fpFile = Join-Path $DataDir "cert-fingerprint.txt"
-    $code = ""
+    $loginUrl = "https://127.0.0.1:$Port/login"
+    $up = $false
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Seconds 1
-        $code = & curl.exe -sk -o NUL -w "%{http_code}" "https://127.0.0.1:$Port/login" 2>$null
-        if ($code -eq "200") { break }
+        # El panel sirve su TLS propio y no tiene /healthz en modo servidor: se pide /login
+        # por HTTPS aceptando solo su certificado (huella en data\cert-fingerprint.txt).
+        if (Test-PanelHttps $loginUrl $fpFile) { $up = $true; break }
     }
-    if ($code -ne "200") { Stop-Install "El panel no responde en https://127.0.0.1:$Port/login. Mira $(Join-Path $DataDir 'panel.log')." }
+    if (-not $up) { Stop-Install "El panel no responde en $loginUrl con el certificado de $fpFile. Mira $(Join-Path $DataDir 'panel.log')." }
     Write-Host ""
     Write-Host "Panel en marcha: https://<IP-publica-del-servidor>:$Port/login" -ForegroundColor Green
     if (Test-Path $fpFile) { Write-Host "Huella SHA-256 del certificado (pásala a los admins):"; Get-Content $fpFile }
