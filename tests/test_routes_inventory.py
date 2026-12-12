@@ -35,6 +35,7 @@ EXPECTED_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/login"),
     ("GET", "/static/app.css"),
     ("GET", "/static/app.js"),
+    ("GET", "/static/favicon.svg"),
     ("GET", "/static/login.css"),
     ("POST", "/api/bans/guid/{guid}/remove"),
     ("POST", "/api/groups/{group_id}/dissolve"),
@@ -101,7 +102,7 @@ def test_app_registers_exactly_the_v2_and_v3_routes(tmp_path: Path):
 
     # Listas ordenadas, no conjuntos: una ruta repetida o una de más/de menos falla aquí.
     assert sorted(actual) == sorted(EXPECTED_ROUTES + V3_ROUTES)
-    assert len(actual) == len(EXPECTED_ROUTES) + len(V3_ROUTES) == 28 + 21
+    assert len(actual) == len(EXPECTED_ROUTES) + len(V3_ROUTES) == 29 + 21
 
 
 def test_v3_routers_are_registered(tmp_path: Path, monkeypatch):
