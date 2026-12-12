@@ -63,6 +63,11 @@ class FakePanel:
     def rcon_snapshot(self, force: bool = False) -> tuple[list[Any], str]:
         return [], self.rcon_error
 
+    def online_guids(self) -> set[str] | None:
+        """Como `Panel.online_guids`: sin RCon y sin `players.json`, «sin confirmar»."""
+        players, error = self.rcon_snapshot()
+        return None if error else {player.guid.lower() for player in players}
+
     def evaluate_incidents(self, now: float | None = None) -> dict[str, Any]:
         return {}
 

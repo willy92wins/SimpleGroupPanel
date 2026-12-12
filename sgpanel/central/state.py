@@ -54,6 +54,27 @@ def _count(value: Any) -> int:
         return 0
 
 
+def _fps_avg(value: Any) -> float | None:
+    """`fps_avg` de la foto como float; cualquier otra cosa es `None` (BRIEF §4)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _fps_min(value: Any) -> int | None:
+    """`fps_min` de la foto como entero; cualquier otra cosa es `None` (BRIEF §4)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def _maybe_int(value: Any) -> int | None:
+    """Entero de un dato de la foto, o `None` si no lo es."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
 class Central:
     """Estado del modo central; no lee ficheros de DayZ ni habla RCon."""
 
@@ -88,11 +109,19 @@ class Central:
             "last_snapshot_at": None,
             "age_seconds": None,
             "status": "unknown",
+            # BRIEF §4: FPS del último latido y tamaño del mundo de la foto, para
+            # que el lateral no tenga que pedirlos por servidor.
+            "fps": {"avg": None, "min": None},
+            "world_size": None,
         }
         if snap is None:
             return base
 
         age = max(0.0, moment - float(snap["received_at"]))
+        raw_map = snap.get("map")
+        base["world_size"] = _maybe_int(
+            raw_map.get("world_size") if isinstance(raw_map, dict) else None
+        )
         base.update(
             {
                 "agent_id": snap.get("agent_id") or None,
@@ -117,6 +146,13 @@ class Central:
         heartbeat = str(server_health.get("status") or "unknown").strip().lower()
         base["status"] = "server_down" if heartbeat in ("stopped", "stale") else "online"
         base["heartbeat"] = heartbeat
+        # FPS solo con el servidor en línea: en `stopped`/`stale` el último
+        # latido no representa lo que está pasando (BRIEF §4).
+        if base["status"] == "online":
+            base["fps"] = {
+                "avg": _fps_avg(server_health.get("fps_avg")),
+                "min": _fps_min(server_health.get("fps_min")),
+            }
         raw_counts = state.get("counts")
         counts: dict[str, Any] = raw_counts if isinstance(raw_counts, dict) else {}
         base["counts"] = {

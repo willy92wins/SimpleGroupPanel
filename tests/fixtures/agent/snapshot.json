@@ -41,6 +41,17 @@
     "checked": 0,
     "text": "RCon caído: no se pueden cruzar identidades"
    },
+   "online_source": "",
+   "slplayers": {
+    "status": "missing",
+    "players": 0,
+    "identities": 0
+   },
+   "map": {
+    "world_size": 15360,
+    "world": "",
+    "warning": ""
+   },
    "server": {
     "status": "unknown",
     "state": "",

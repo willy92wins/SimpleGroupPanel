@@ -292,4 +292,72 @@ def test_validate_rejects_non_positive_world_size(tmp_path: Path):
 def test_default_map_config(tmp_path: Path):
     cfg = make_config(tmp_path, rcon_port=1)
     assert cfg.map.world_size == 15360
+    assert cfg.map.world_size_set is False
+    assert cfg.map.image is None
+
+
+def test_load_config_marks_an_explicit_world_size(tmp_path: Path):
+    """BRIEF §3: solo la config que lo fija manda sobre el mundo del latido."""
+    path = _write_toml(tmp_path, "", world_size=12000)
+    cfg = load_config(path)
+    assert cfg.map.world_size_set is True
+    assert cfg.map.world_size == 12000
+
+
+# -- tamaño del mundo según el latido (BRIEF §3) ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("world", "expected"),
+    [
+        ("chernarusplus", 15360),
+        ("enoch", 12800),
+        ("namalsk", 12800),
+        ("Livonia", 12800),
+        ("dayzOffline.namalsk", 12800),
+        ("  ENOCH ", 12800),
+        ("sakhal", None),
+        ("", None),
+    ],
+)
+def test_world_size_table(world: str, expected: int | None):
+    assert mapdata.world_size_for(world) == expected
+
+
+def test_world_size_without_config_comes_from_the_world(tmp_path: Path):
+    cfg = make_config(tmp_path, rcon_port=1)
+    size, warning = mapdata.resolve_world_size(cfg, "namalsk")
+    assert size == 12800 and warning == ""
+
+
+def test_unknown_world_without_config_warns(tmp_path: Path):
+    cfg = make_config(tmp_path, rcon_port=1)
+    size, warning = mapdata.resolve_world_size(cfg, "sakhal")
+    assert size == 15360
+    assert warning == "configura [map] world_size para el mundo sakhal"
+
+
+def test_config_world_size_wins(tmp_path: Path):
+    cfg = make_config(tmp_path, rcon_port=1)
+    cfg.map.world_size = 10000
+    # Sin `world_size_set` (como una config sin la clave) manda el mundo.
+    assert mapdata.resolve_world_size(cfg, "namalsk") == (12800, "")
+    cfg.map.world_size_set = True
+    assert mapdata.resolve_world_size(cfg, "namalsk") == (10000, "")
+
+
+def test_namalsk_drops_coordinates_out_of_its_world(tmp_path: Path):
+    """En Namalsk (12800) una posición de Chernarus se descarta como fuera de rango."""
+    cfg = make_config(tmp_path, rcon_port=1)
+    latest = _latest_from_fixture()
+
+    in_chernarus = mapdata.build_map(cfg, GSTATE, latest, set(), world="chernarusplus")
+    in_namalsk = mapdata.build_map(cfg, GSTATE, latest, set(), world="namalsk")
+
+    assert in_chernarus["world_size"] == 15360
+    assert in_namalsk["world_size"] == 12800
+    # La bandera del fixture está en x=12913: cabe en Chernarus y no en Namalsk.
+    assert in_chernarus["flags"]
+    assert in_namalsk["flags"] == []
+
     assert cfg.map.image is None

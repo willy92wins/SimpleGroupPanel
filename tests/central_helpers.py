@@ -134,6 +134,9 @@ def snapshot_payload(
     events: dict[str, Any] | None = None,
     incidents: list[dict[str, Any]] | None = None,
     sent_at: float = T0,
+    fps_avg: float | None = None,
+    fps_min: float | None = None,
+    world_size: int = 15360,
 ) -> dict[str, Any]:
     """Foto mínima con la forma del contrato."""
     rows = players or []
@@ -150,7 +153,13 @@ def snapshot_payload(
                 "rcon": {"ok": True, "error": "", "players": len(rows)},
                 "players_db": {"ok": True, "error": "", "rows": 0},
                 "adm": {"status": "ok", "file": "x.ADM", "last_event": None, "age_seconds": 1.0, "error": ""},
-                "server": {"status": heartbeat, "state": "", "seq": 1},
+                "server": {
+                    "status": heartbeat,
+                    "state": "",
+                    "seq": 1,
+                    "fps_avg": fps_avg,
+                    "fps_min": fps_min,
+                },
             },
             "players": rows,
             "groups": groups or [],
@@ -159,7 +168,7 @@ def snapshot_payload(
             "admin_channel": {},
             "counts": {"players": len(rows), "groups": len(groups or []), "online": len(rows)},
         },
-        "map": {"ok": True, "world_size": 15360, "has_image": False, "flags": [], "players": []},
+        "map": {"ok": True, "world_size": world_size, "has_image": False, "flags": [], "players": []},
         "events": events if events is not None else {"after": None, "items": [], "cursor": None},
         "incidents": incidents or [],
     }

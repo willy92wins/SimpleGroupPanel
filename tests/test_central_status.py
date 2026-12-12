@@ -81,6 +81,52 @@ def test_freshness_uses_each_server_snapshot(tmp_path: Path):
     assert listed["nexo-2"]["status"] == "agent_down"
 
 
+# -- FPS y tamaño del mundo en el lateral (BRIEF §4) ------------------------
+
+
+def test_servers_publish_fps_and_world_size(tmp_path: Path):
+    cfg = make_central_config(tmp_path)
+    now = [T0]
+    with central_client(cfg, principal("players.view"), clock=monotonic_clock(now)) as client:
+        _send(client, fps_avg=57.5, fps_min=41.0, world_size=12800)
+        server = client.get("/api/servers").json()["servers"][0]
+    assert server["status"] == "online"
+    assert server["fps"] == {"avg": 57.5, "min": 41}
+    assert server["world_size"] == 12800
+
+
+@pytest.mark.parametrize("heartbeat", ["stopped", "stale"])
+def test_fps_is_null_when_the_server_is_not_online(tmp_path: Path, heartbeat: str):
+    cfg = make_central_config(tmp_path)
+    now = [T0]
+    with central_client(cfg, principal("players.view"), clock=monotonic_clock(now)) as client:
+        _send(client, heartbeat=heartbeat, fps_avg=3.0, fps_min=1.0)
+        server = client.get("/api/servers").json()["servers"][0]
+    assert server["status"] == "server_down"
+    assert server["fps"] == {"avg": None, "min": None}
+    # El tamaño del mundo sí se conserva: es de la foto, no del latido.
+    assert server["world_size"] == 15360
+
+
+def test_fps_is_null_without_a_heartbeat(tmp_path: Path):
+    cfg = make_central_config(tmp_path)
+    now = [T0]
+    with central_client(cfg, principal("players.view"), clock=monotonic_clock(now)) as client:
+        _send(client)
+        server = client.get("/api/servers").json()["servers"][0]
+    assert server["status"] == "online"
+    assert server["fps"] == {"avg": None, "min": None}
+
+
+def test_fps_and_world_size_are_null_without_any_snapshot(tmp_path: Path):
+    cfg = make_central_config(tmp_path)
+    with central_client(cfg, principal("players.view")) as client:
+        server = client.get("/api/servers").json()["servers"][0]
+    assert server["status"] == "unknown"
+    assert server["fps"] == {"avg": None, "min": None}
+    assert server["world_size"] is None
+
+
 def test_central_boots_with_incidents_poller_enabled(tmp_path: Path):
     """Regresión (devstack 2.0): con el sondeo de reglas encendido el arranque no se cae."""
     from sgpanel.app import create_app

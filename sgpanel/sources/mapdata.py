@@ -29,6 +29,54 @@ IMAGE_TYPES = {
     ".webp": "image/webp",
 }
 
+#: Tamaño conocido de cada mundo, en metros de lado (BRIEF §3). El nombre es el
+#: que escribe el latido de StorageLogger en `status.json` (`world`), sin
+#: distinguir mayúsculas ni el prefijo de misión (`dayzOffline.chernarusplus`).
+WORLD_SIZES: dict[str, int] = {
+    "chernarusplus": 15360,
+    "enoch": 12800,
+    "namalsk": 12800,
+    # Livonia es la misión de Enoch: mismo terreno, otro nombre de misión.
+    "livonia": 12800,
+    "the_moon": 10240,
+    "themoon": 10240,
+}
+
+#: Tamaño con el que nació el panel (Chernarus): sin dato mejor, es el que se usa.
+DEFAULT_WORLD_SIZE = 15360
+
+
+def world_size_for(world: str) -> int | None:
+    """Tamaño del mundo según la tabla, o `None` si no se conoce.
+
+    Tolera `dayzOffline.<mundo>`, espacios y mayúsculas: el latido escribe el
+    nombre tal cual se lo da el motor.
+    """
+    name = (world or "").strip().lower()
+    if not name:
+        return None
+    name = name.rsplit(".", 1)[-1].strip()
+    return WORLD_SIZES.get(name)
+
+
+def resolve_world_size(cfg: Config, world: str = "") -> tuple[int, str]:
+    """`(world_size, aviso)` con la prioridad del BRIEF §3.
+
+    - Si el `panel.toml` fija `[map] world_size`, manda la config (sin aviso).
+    - Si no, el del mundo que dice el latido, si está en `WORLD_SIZES`.
+    - Si no está (o no hay latido), se queda `DEFAULT_WORLD_SIZE` y el aviso
+      dice qué configurar. Sin mundo conocido no se inventa un nombre.
+    """
+    if cfg.map.world_size_set:
+        return int(cfg.map.world_size), ""
+    size = world_size_for(world)
+    if size is not None:
+        return size, ""
+    name = (world or "").strip()
+    if name:
+        return DEFAULT_WORLD_SIZE, f"configura [map] world_size para el mundo {name}"
+    return DEFAULT_WORLD_SIZE, ""
+
 
 def image_target(cfg: Config) -> tuple[Path, str] | None:
     """(ruta, content-type) de la imagen configurada, o None si no se puede servir."""
@@ -80,14 +128,17 @@ def build_map(
     online_guids: set[str] | None,
     *,
     now: float | None = None,
+    world: str = "",
 ) -> dict[str, Any]:
     """JSON de `/api/map`.
 
     `online_guids` = GUIDs BattlEye online (minúsculas); `None` significa que no
     se pudo preguntar a RCon y todo lo que dependa de ello queda en `null`.
+    `world` es el del latido (`status.json`): sin `[map] world_size` en la
+    config, el tamaño sale de `WORLD_SIZES` (BRIEF §3).
     """
     stamp = time.time() if now is None else now
-    world_size = int(cfg.map.world_size)
+    world_size = resolve_world_size(cfg, world)[0]
     # La hora de `AdmEvent.at` es hora de pared del `.ADM` (local del servidor):
     # se convierte con la zona configurada, igual que el resto del panel
     # (`sources/adm.py:to_epoch`). Antes se hacía `at.timestamp()` (zona de la

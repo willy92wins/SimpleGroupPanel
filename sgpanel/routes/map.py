@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 
 from ..deps import Principal, get_config, get_panel, require_perm
 from ..sources import groups as groups_source
-from ..sources import mapdata
+from ..sources import heartbeat, mapdata
 
 router = APIRouter()
 
@@ -22,9 +22,10 @@ async def api_map(request: Request, principal: Principal = Depends(require_perm(
     panel = get_panel(request)
     gstate = groups_source.read_groups(cfg.dayz.profile_dir)
     adm_state = panel.tailer.poll()
-    rcon_players, rcon_error = panel.rcon_snapshot()
-    online_guids = None if rcon_error else {player.guid.lower() for player in rcon_players}
-    return JSONResponse(mapdata.build_map(cfg, gstate, adm_state.latest, online_guids))
+    # RCon y, si falla, los conectados de `players.json` (BRIEF §2).
+    online_guids = panel.online_guids()
+    world = heartbeat.read_heartbeat(cfg.dayz.profile_dir).world
+    return JSONResponse(mapdata.build_map(cfg, gstate, adm_state.latest, online_guids, world=world))
 
 
 @router.get("/api/map/image")

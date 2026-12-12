@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from .. import __version__, audit, incidents as incidents_engine
 from ..sources import groups as groups_source
+from ..sources import heartbeat
 from ..sources import mapdata
 from .config import AgentConfig
 
@@ -99,9 +100,10 @@ class SnapshotBuilder:
         # lo leído, igual que `routes/map.py`, para no duplicar lecturas.
         gstate = groups_source.read_groups(cfg.dayz.profile_dir)
         adm_state = panel.tailer.poll()
-        rcon_players, rcon_error = panel.rcon_snapshot()
-        online_guids = None if rcon_error else {player.guid.lower() for player in rcon_players}
-        map_body = mapdata.build_map(cfg, gstate, adm_state.latest, online_guids)
+        # RCon y, si falla, los conectados de `players.json` (BRIEF §2).
+        online_guids = panel.online_guids()
+        world = heartbeat.read_heartbeat(cfg.dayz.profile_dir).world
+        map_body = mapdata.build_map(cfg, gstate, adm_state.latest, online_guids, world=world)
 
         items, cursor = panel.serverlog.since(after, limit=EVENTS_LIMIT)
 
