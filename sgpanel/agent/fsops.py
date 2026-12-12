@@ -208,8 +208,11 @@ def _parts_of(raw: object) -> tuple[str, ...]:
 
 
 def _strip_windows_prefix(text: str) -> str:
-    """`\\\\?\\C:\\x` -> `C:\\x`; `\\\\?\\UNC\\srv\\share` -> `\\\\srv\\share`."""
-    if text.startswith("\\\\?\\UNC\\"):
+    """`\\\\?\\C:\\x` -> `C:\\x`; `\\\\?\\UNC\\srv\\share` -> `\\\\srv\\share`.
+
+    El prefijo UNC se reconoce sin distinguir mayúsculas (`UNC`, `unc`, `Unc`).
+    """
+    if text[: len("\\\\?\\UNC\\")].upper() == "\\\\?\\UNC\\":
         return "\\\\" + text[len("\\\\?\\UNC\\") :]
     if text.startswith("\\\\?\\"):
         return text[len("\\\\?\\") :]
@@ -292,7 +295,13 @@ def _open_checked(path: Path, root: Path) -> tuple[BinaryIO, int, str]:
     Devuelve `(handle, tamaño, ruta relativa)`. En POSIX se abre con
     `O_NOFOLLOW`; en Windows la garantía la da la ruta canónica del handle.
     """
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        # POSIX: una FIFO no puede bloquear la apertura antes del `fstat`.
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -329,9 +338,13 @@ class FsReader:
         raw = self._root
         root = raw if isinstance(raw, Path) else Path(str(raw))
         try:
-            return root.resolve(strict=True)
+            resolved = root.resolve(strict=True)
         except (OSError, RuntimeError):
             raise FsError(f"{DETAIL_NOT_FOUND}: server_dir") from None
+        # `server_dir` puede venir con el prefijo extendido de Windows; el
+        # handle abierto devuelve la ruta sin él (`_strip_windows_prefix`).
+        stripped = _strip_windows_prefix(str(resolved))
+        return Path(stripped) if Path(stripped).is_absolute() else resolved
 
     def resolve(self, raw: object, *, kind: str = "any") -> tuple[Path, str]:
         """Ruta real confinada a la raíz y su forma relativa (`a/b`).
@@ -365,8 +378,13 @@ class FsReader:
         except ValueError:
             raise FsError(DETAIL_OUTSIDE) from None
         relative_text = relative.as_posix() if str(relative) != "." else ""
-        if is_blocked_name(target.name):
-            raise FsError(DETAIL_PROTECTED)
+        # La ruta real puede haber cambiado el nombre pedido: un 8.3
+        # (`PANEL~1.TOM`) o un punto final (`agent.token.`) no casan con los
+        # patrones hasta que se resuelven, así que se mira **todos** los tramos
+        # de la ruta ya resuelta (P1-R2-2).
+        for part in relative.parts:
+            if is_blocked_name(part):
+                raise FsError(DETAIL_PROTECTED)
         if kind == "dir" and not target.is_dir():
             raise FsError(DETAIL_NOT_DIR)
         if kind == "file" and not target.is_file():
@@ -436,6 +454,7 @@ class FsReader:
         búsqueda también termina a los `SEARCH_TIMEOUT_SECONDS` (P1-3).
         """
         target, relative_text = self.resolve(raw, kind="dir")
+        root = self._root_path()
         needle = str(text or "").lower()
         if not needle:
             raise FsError("texto vacío")
@@ -475,7 +494,7 @@ class FsReader:
                 path = Path(dirpath) / name
                 if _is_reparse_point(path):
                     continue
-                found, cut = self._search_file(path, target, needle, deadline)
+                found, cut = self._search_file(path, root, target, needle, deadline)
                 matches.extend(found)
                 if len(matches) >= MAX_SEARCH_MATCHES:
                     truncated, reason, stop = True, "limit", True
@@ -508,10 +527,13 @@ class FsReader:
         return False
 
     def _search_file(
-        self, path: Path, root: Path, needle: str, deadline: float
+        self, path: Path, root: Path, base: Path, needle: str, deadline: float
     ) -> tuple[list[dict[str, Any]], bool]:
         """Coincidencias de un fichero y si se cortó por tiempo.
 
+        El descriptor se valida contra la raíz (`root`) —así un ancestro
+        protegido o un salto de carpeta no sirven contenido— y la ruta de la
+        respuesta se calcula aparte respecto a la carpeta pedida (`base`).
         Abre primero y valida el descriptor (P1-2); solo entonces mira los
         primeros `BINARY_SNIFF_BYTES` para descartar binarios y recorre el resto
         por bloques, línea a línea, sin cargar 20 MB en memoria (P1-3).
@@ -520,6 +542,10 @@ class FsReader:
             handle, size, relative = _open_checked(path, root)
         except FsError:
             return [], False
+        try:
+            shown = path.relative_to(base).as_posix()
+        except ValueError:  # pragma: no cover - os.walk parte de `base`
+            shown = relative
         found: list[dict[str, Any]] = []
         try:
             if size > MAX_SEARCH_FILE_BYTES:
@@ -540,7 +566,7 @@ class FsReader:
                         break
                     line, pending = pending[:index], pending[index + 1 :]
                     number += 1
-                    if self._match_line(found, relative, number, line, needle):
+                    if self._match_line(found, shown, number, line, needle):
                         return found, False
                 if len(pending) > MAX_PENDING_LINE_BYTES:
                     # Una línea gigante no crece sin freno: solo importan sus
@@ -550,7 +576,7 @@ class FsReader:
                     break
             if pending:
                 number += 1
-                self._match_line(found, relative, number, pending, needle)
+                self._match_line(found, shown, number, pending, needle)
         except OSError:
             return found, False
         finally:

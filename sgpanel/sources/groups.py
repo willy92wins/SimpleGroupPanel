@@ -95,12 +95,15 @@ class GroupsState:
     def red(self) -> bool:
         """Banner rojo / incidencia de la fuente de grupos.
 
-        Con `absent` nunca es rojo: un servidor sin SimpleGroup es un servidor
-        válido, no un fallo (el dueño: «solo esconde la pestaña de Grupos»).
+        Con `absent` nunca es rojo (un servidor sin SimpleGroup es válido),
+        **salvo** que el mod haya dejado su marcador de corrupción: entonces
+        el mod está instalado y el fichero está roto (P1-R2-1).
         """
+        if self.corrupt_marker:
+            return True
         if self.status == STATUS_ABSENT:
             return False
-        return self.status in (STATUS_UNREADABLE, STATUS_MISSING) or self.corrupt_marker
+        return self.status in (STATUS_UNREADABLE, STATUS_MISSING)
 
 
 def adler32_digest(data: bytes) -> str:
@@ -281,14 +284,39 @@ def load_groups_file(path: str | Path) -> list[Group]:
     return parse_groups_bytes(raw)
 
 
+def _mod_traces(base: Path) -> bool:
+    """¿Hay algún rastro de SimpleGroup bajo `profile_dir`? (P1-R2-1)
+
+    Se miran el layout anidado (`SimpleGroup/`) y el plano, con los mismos
+    ficheros que lee el panel en esa disposición (`config.py:_mod_file` y
+    `events.events_dir`). Sin ninguno de ellos el mod no está instalado.
+    """
+    nested = base / "SimpleGroup"
+    if nested.is_dir():
+        return True
+    for directory in (nested, base):
+        if (directory / "events").is_dir():
+            return True
+        for name in (
+            "groups.json",
+            "groups.json.bak",
+            "groups.json.corrupt",
+            "config.json",
+            "vehicles.json",
+        ):
+            if (directory / name).exists():
+                return True
+    return False
+
+
 def read_groups(profile_dir: str | Path | None) -> GroupsState:
     """Estado completo para la UI: principal, `.bak`, ilegible o no instalado.
 
     `absent` (BRIEF §B) es «SimpleGroup no está activo»: bajo `profile_dir` no
-    existe ni la carpeta `SimpleGroup/` ni `groups.json`, o no hay
-    `profile_dir`. No es un fallo: no abre incidencia ni pinta en rojo.
-    `missing` sigue siendo el caso serio: el mod está instalado (existe
-    `SimpleGroup/`) pero falta `groups.json`.
+    existe ni la carpeta `SimpleGroup/` ni ningún fichero o carpeta del mod,
+    o no hay `profile_dir`. No es un fallo: no abre incidencia ni pinta en
+    rojo. `missing` sigue siendo el caso serio: el mod está instalado (hay
+    `SimpleGroup/` o alguno de sus artefactos) pero falta `groups.json`.
     """
     if profile_dir is None:
         return GroupsState(status=STATUS_ABSENT, error=ABSENT_ERROR)
@@ -317,8 +345,8 @@ def read_groups(profile_dir: str | Path | None) -> GroupsState:
                 error=f"groups.json ausente; usando {backup.name}",
                 corrupt_marker=corrupt_marker,
             )
-        if not nested_installed:
-            # Sin carpeta del mod y sin fichero: SimpleGroup no está instalado.
+        if not _mod_traces(base):
+            # Sin carpeta del mod y sin ningún artefacto: no está instalado.
             return GroupsState(
                 status=STATUS_ABSENT, error=ABSENT_ERROR, corrupt_marker=corrupt_marker
             )

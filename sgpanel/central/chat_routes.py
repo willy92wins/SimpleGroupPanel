@@ -42,13 +42,18 @@ def _chat_id(value: Any, label: str) -> int:
 
     `str.isdigit()` acepta superíndices (`²`) y `int()` revienta con un
     `ValueError` (500); un entero de más de 64 bits revienta en SQLite con
-    `OverflowError` (500). Los dos casos son un 400 del cliente (BRIEF §A11).
+    `OverflowError` (500). Los dos casos son un 400 del cliente (BRIEF §A11),
+    así que la longitud se acota **antes** de `int()`: los ceros a la izquierda
+    no cuentan.
     """
     if isinstance(value, str):
         text = value.strip()
         if not (text.isascii() and text.isdigit()):
             raise HTTPException(400, f"{label} inválido (entero >= 0)")
-        value = int(text)
+        digits = text.lstrip("0") or "0"
+        if len(digits) > 19:  # 2**63 - 1 tiene 19 dígitos
+            raise HTTPException(400, f"{label} fuera del rango de 64 bits")
+        value = int(digits)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise HTTPException(400, f"{label} inválido (entero >= 0)")
     if value > MAX_CHAT_ID:

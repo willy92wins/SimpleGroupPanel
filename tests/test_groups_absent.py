@@ -18,6 +18,8 @@ como antes: incidencia y rojo.
 from __future__ import annotations
 
 import datetime as dt
+import json
+import shutil
 from pathlib import Path
 
 from sgpanel import audit, incidents
@@ -153,6 +155,112 @@ def test_simplegroup_without_groups_json_still_opens_the_incident(tmp_path: Path
     assert len(found) == 1
     assert found[0]["severity"] == "critical"
     assert "salud V1" in found[0]["title"]
+
+
+# -- 2b. P1-R2-1: `absent` solo si no hay ni rastro del mod ----------------
+
+def _write_events(profile: Path, *events: dict) -> None:
+    """Deja un `events-AAAAMMDD.jsonl` con los eventos dados."""
+    folder = profile / "events"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "events-20261210.jsonl").write_text(
+        "".join(json.dumps(event) + "\n" for event in events), encoding="utf-8"
+    )
+
+
+READ_ONLY_EVENT = {
+    "v": 1,
+    "t": "2026-12-10T11:55:00Z",
+    "type": "read_only",
+    "reason": "m_GroupsLoadFailed",
+}
+SAVE_FAILED_EVENT = {
+    "v": 1,
+    "t": "2026-12-10T11:56:00Z",
+    "type": "save_failed",
+    "detail": "disk full",
+}
+
+
+def test_p1_r2_1a_corrupt_marker_keeps_the_mod_installed_and_red(tmp_path: Path) -> None:
+    """1A: despliegue plano con `groups.json.corrupt` y sin `groups.json`."""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "groups.json.corrupt").write_text("corrupted", encoding="utf-8")
+    (profile / "config.json").write_text('{"m_ConfigVersion": 1}', encoding="utf-8")
+    cfg = make_config(tmp_path, profile_dir=profile)
+
+    state = groups_source.read_groups(profile)
+    assert state.status != "absent"
+    assert state.absent is False
+    assert state.corrupt_marker is True
+    assert state.red is True
+
+    _engine(cfg).evaluate(NOW)
+
+    found = audit.active_incidents(cfg.db_path, incidents.RULE_MOD_READ_ONLY)
+    assert len(found) == 1
+    assert found[0]["severity"] == "critical"
+
+
+def test_p1_r2_1b_flat_events_are_ingested_and_open_alerts(tmp_path: Path) -> None:
+    """1B: despliegue plano con `events/` del mod y sin `groups.json`."""
+    base = tmp_path
+    profile = base / "SimpleGroup"
+    profile.mkdir()
+    _write_events(profile, READ_ONLY_EVENT, SAVE_FAILED_EVENT)
+    cfg = make_config(base, profile_dir=profile)
+
+    state = groups_source.read_groups(profile)
+    assert state.absent is False
+
+    _engine(cfg).evaluate(NOW)
+
+    assert len(audit.events_of_type(cfg.db_path, incidents.EVENT_READ_ONLY)) == 1
+    assert len(audit.events_of_type(cfg.db_path, incidents.EVENT_SAVE_FAILED)) == 1
+    assert len(audit.active_incidents(cfg.db_path, incidents.RULE_MOD_READ_ONLY)) == 1
+    assert len(audit.active_incidents(cfg.db_path, incidents.RULE_SAVE_FAILED)) == 1
+
+
+def test_p1_r2_1c_losing_the_mod_folder_does_not_close_the_alert(tmp_path: Path) -> None:
+    """1C: layout anidado y, después, `SimpleGroup/` desaparece."""
+    base = tmp_path
+    profile = base / "profiles"
+    sg_dir = profile / "SimpleGroup"
+    (sg_dir / "events").mkdir(parents=True)
+    (sg_dir / "events" / "events-20261210.jsonl").write_text(
+        json.dumps(READ_ONLY_EVENT) + "\n", encoding="utf-8"
+    )
+    cfg = make_config(base, profile_dir=profile)
+    engine = _engine(cfg)
+
+    engine.evaluate(NOW)
+    before = audit.active_incidents(cfg.db_path, incidents.RULE_MOD_READ_ONLY)
+    assert len(before) == 1
+
+    shutil.rmtree(sg_dir)
+    assert groups_source.read_groups(profile).absent is True
+    engine.evaluate(NOW + 60)
+
+    after = audit.active_incidents(cfg.db_path, incidents.RULE_MOD_READ_ONLY)
+    assert len(after) == 1, "la incidencia se autocerró al desaparecer la carpeta"
+    closed = audit.list_incidents(cfg.db_path, state="closed")
+    assert all(row["note"] != "SimpleGroup no está instalado" for row in closed)
+
+
+def test_p1_r2_1_absent_without_mod_events_still_closes(tmp_path: Path) -> None:
+    """Un perfil de verdad sin nada del mod sigue siendo `absent` y cierra."""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    cfg = make_config(tmp_path, profile_dir=profile)
+    _open_read_only(cfg)
+
+    _engine(cfg).evaluate(NOW)
+
+    assert groups_source.read_groups(profile).absent is True
+    assert audit.active_incidents(cfg.db_path, incidents.RULE_MOD_READ_ONLY) == []
+    closed = audit.list_incidents(cfg.db_path, state="closed")
+    assert closed and closed[0]["note"] == "SimpleGroup no está instalado"
 
 
 # -- 3. la salud y la foto del agente -------------------------------------
