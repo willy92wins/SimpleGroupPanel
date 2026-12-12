@@ -127,11 +127,14 @@ function selectServer(id) {
   server = selected;
   try { localStorage.setItem("sgp-server", id); } catch { /* La selección sigue activa en esta página. */ }
   // Invalidar también las respuestas e imágenes que estén en vuelo, incluso entre mapas iguales.
-  for (const name of ["map", "incidents", "bans"]) {
+  for (const name of ["self", "map", "incidents", "bans"]) {
     viewRequests[name]++;
     $("#tab-" + name).removeAttribute("aria-busy");
   }
   state.data = state.health = state.bans = state.bansRcon = state.selected = null;
+  $("#self-updated").textContent = "";
+  put($("#self-mount"), "");
+  syncGroupsTab();
   state.error = state.filter = $("#search").value = "";
   notice($("#state-error"), "");
   notice($("#bans-status"), "");
@@ -178,10 +181,20 @@ function allowedView(name) {
   const view = views.find(([id]) => id === name);
   if (!state.me || !view) return false;
   if (name === "chat" && !server) return false;
-  if (server && name === "self") return false;
   if (name === "self") return !!state.me.steam64;
+  if (name === "groups" && state.health?.groups?.status === "absent") return false;
   if (["access", "sessions"].includes(name) && isPassword()) return false;
   return has(view[3]);
+}
+function syncGroupsTab() {
+  const tab = $("#nav-groups");
+  if (!tab) return;
+  const focused = document.activeElement === tab;
+  tab.hidden = $('[data-shortcut="groups"]').hidden = !allowedView("groups");
+  if (tab.hidden && state.tab === "groups") {
+    switchTab("players", false);
+    if (focused) $("#nav-players").focus();
+  }
 }
 function accountAccess({ name, dayz_name, steam_name, avatar_url, alts, ...account }) {
   return JSON.stringify(account);
@@ -222,7 +235,7 @@ function configureAccount(me) {
   if (allowedView("chat")) setupChat();
   $("#quick-search").hidden = !allowedView("players");
   put($("#shortcut-list"), views.filter(([id]) => allowedView(id)).map(([id, label]) =>
-    `<div><dt>${label}</dt><dd><kbd>g</kbd> <kbd>${viewKeys[id]}</kbd></dd></div>`).join("") +
+    `<div data-shortcut="${id}"><dt>${label}</dt><dd><kbd>g</kbd> <kbd>${viewKeys[id]}</kbd></dd></div>`).join("") +
     (allowedView("players") ? "<div><dt>Buscar jugador</dt><dd><kbd>/</kbd></dd></div>" : "") +
     "<div><dt>Mostrar atajos</dt><dd><kbd>?</kbd></dd></div>");
   $(".account").hidden = false;
@@ -243,6 +256,7 @@ function configureAccount(me) {
   }
 }
 const icons = {
+  external: '<path d="M14 4h6v6m0-6L10 14m0-9H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   terminal: '<path d="m4 6 6 6-6 6m8 0h8"/>',
   keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>',
@@ -299,9 +313,9 @@ function steamProfileLink(steam, focus) {
   const focusAttr = focus ? ` data-focus="${esc(focus)}"` : "";
   return `<a class="steam-profile mono" href="https://steamcommunity.com/profiles/${text}" target="_blank" rel="noopener noreferrer"${focusAttr}>${text}</a>`;
 }
-function linkedIds(value, focus) {
+function linkedIds(value, focus, render = steamProfileLink) {
   return String(value ?? "").split(/(\b\d{17}\b)/).map((part, index) =>
-    steamProfileLink(part, focus && focus + ":" + index)).join("");
+    index % 2 ? render(part, focus && focus + ":" + index) : esc(part)).join("");
 }
 function recoverFocus(node) {
   if (!node) return;
@@ -458,7 +472,9 @@ function sourceHealthRows(health, online) {
   const resetModes = { pending: "Pendiente de verificar", queued: "En cola", delete: "Borrado con copia", alive0: "Alive = 0 con copia" };
   return [
     ["RCon", online ? (rcon.ok ? rcon.players + " en línea" : "Conectado") : "Sin conexión", online ? "good" : "bad", online ? "" : rcon.error],
-    ["Grupos", groupStatusNames[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
+    ...(groups.status === "absent" ? [] : [
+      ["Grupos", groupStatusNames[groups.status] || groups.status, groups.red ? "bad" : groups.status === "backup" ? "warn" : "good", groups.corrupt_marker ? "El mod ha marcado groups.json como corrupto y ha suspendido el guardado." : groups.error],
+    ]),
     ["Vehículos", groupStatusNames[health.vehicles.status] || health.vehicles.status, health.vehicles.status === "ok" ? "good" : "warn", health.vehicles.error],
     ["Registro ADM", adm.status === "ok" ? "Último evento hace " + age(adm.age_seconds) : "Sin registro legible", adm.status === "ok" ? "good" : "warn", adm.error || adm.file],
     ["Identidades BE", online ? health.identities.text : "Cruce pendiente de RCon", !online || health.identities.ok === false ? "warn" : health.identities.ok ? "good" : "", ""],
@@ -589,7 +605,7 @@ function renderPlayers() {
       <td data-label="Último evento ADM">${esc(event ? eventNames[event.kind] || event.kind : "—")}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
       <td class="mono" data-label="Posición">${esc(position(event?.position))}</td></tr>`;
   }).join("");
-  const direct = !rows && validSteam(needle) && canOpenCard(needle) ?
+  const direct = !rows && !server && canOpenCard(needle) ?
     '<tr><td class="empty" colspan="7">' + playerLink(needle, "Abrir ficha", "search:" + needle) + " · " + steamProfileLink(needle, "search-steam:" + needle) + "</td></tr>" : "";
   put($("#players-body"), rows || direct || empty(7, state.error ? "No se pudo cargar el directorio." : !data ? "Cargando jugadores…" : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !!state.error));
 }
@@ -743,9 +759,10 @@ function incidentEvidence(item) {
       return facts([["Inicio del solape", cardDate(e.overlap?.first_iso)], ["Última coincidencia", cardDate(e.overlap?.last_iso)],
         ["Duración", e.overlap?.seconds == null ? unavailable : age(e.overlap.seconds)], ["IP", e.ips?.join(", ") || unavailable, true],
         ["Fuentes", e.sources?.join(", ").toUpperCase() || unavailable], ["RCon", health[e.health?.rcon] || e.health?.rcon || unavailable],
-        ["Registro ADM", health[e.health?.adm] || e.health?.adm || unavailable]]) +
+        ["Registro ADM", health[e.health?.adm] || e.health?.adm || unavailable],
+        ...(e.playing?.length ? [["Cuentas en juego", e.playing.join(", "), false, (ids) => linkedPlayers(ids, "playing:" + item.id)]] : [])]) +
         adminHistory("Sesiones implicadas", e.sessions, (s) => esc(s.session_id) + " · " + esc(s.ip || unavailable) + '<span class="secondary">Inicio · ' + esc(cardDate(s.created_at)) + "</span>") +
-        adminHistory("Actividad durante el solape", e.actions, (a) => esc(auditActions[a.action] || a.action) + " · " + esc(cardDate(a.at_iso)) + '<span class="secondary">' + linkedIds(a.target || "—", "overlap:" + item.id) + "</span>") +
+        adminHistory("Actividad durante el solape", e.actions, (a) => esc(auditActions[a.action] || a.action) + " · " + esc(cardDate(a.at_iso)) + '<span class="secondary">' + linkedPlayers(a.target || "—", "overlap:" + item.id + ":" + a.at_iso) + "</span>") +
         (e.actions_truncated ? '<p class="meta">Se muestran ' + esc(e.actions?.length) + " de " + esc(e.actions_total) + " acciones.</p>" : "");
     }
     case "panel_while_playing_recent":
@@ -793,14 +810,14 @@ const steamLoginFailures = {
 function renderAudit(entries) {
   put($("#audit-body"), entries.map((e) => {
     const result = auditResults[e.result] || [e.result, ""];
-    const actor = e.steam64 ? steamProfileLink(e.steam64, "actor:" + e.id) : linkedIds(e.actor || "—", "actor:" + e.id);
+    const actor = linkedPlayers(e.steam64 || e.actor || "—", "actor:" + e.id);
     const provenance = [e.ip, e.session_id].filter(Boolean).join(" · ");
     const scope = server && e.server_id ? `<span class="secondary">${esc(e.server_id)}</span>` : "";
     let detail = e.detail;
     if (e.action === "session_end") detail = endReasons[detail] || detail;
     if (e.action === "login_failed" && Object.hasOwn(steamLoginFailures, detail)) detail = detail + " · " + steamLoginFailures[detail];
     return `<tr><td class="mono">${timeTag(e.at_iso, true)}</td><td>${esc(auditActions[e.action] || e.action)}${scope}</td>
-      <td class="mono">${actor}<span class="secondary">${esc(provenance)}</span></td><td class="mono">${linkedIds(e.target || "—", "target:" + e.id)}</td><td>${badge(...result)}</td><td>${linkedIds(detail || "—", "audit-detail:" + e.id)}</td></tr>`;
+      <td class="mono">${actor}<span class="secondary">${esc(provenance)}</span></td><td class="mono">${linkedPlayers(e.target || "—", "target:" + e.id)}</td><td>${badge(...result)}</td><td>${linkedPlayers(detail || "—", "audit-detail:" + e.id)}</td></tr>`;
   }).join("") || empty(6, "Sin entradas de auditoría."));
 }
 function renderBans(data, error) {
@@ -879,17 +896,24 @@ function groupDetail(g) {
 }
 const unavailable = "No disponible";
 const validSteam = (steam) => typeof steam === "string" && /^7656119\d{10}$/.test(steam);
-function canOpenCard(steam, entry) {
-  if (!validSteam(steam)) return false;
-  if (!server) return steam === state.me?.steam64 || has("players.view");
-  return has("players.view") && (snapshotPlayers.has(steam) || entry?.steam64 === steam);
+function canOpenCard(steam) {
+  return validSteam(steam) && (has("players.view") || (!server && steam === state.me?.steam64));
 }
 function playerLink(steam, label, focus, entry) {
   const name = esc(label || "Sin nombre");
-  const allowed = canOpenCard(steam, entry);
+  const allowed = canOpenCard(steam);
   if (entry && !allowed) return `<span class="event-player" title="${validSteam(steam) ? permissionMessage() : unidentifiedHint}">${name}</span>`;
   const card = allowed ? `<button type="button" class="row-link" data-card="${esc(steam)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${name}</button>` : name;
   return !label && steam ? card + " · " + steamProfileLink(steam, focus + ":steam") : card;
+}
+// Actor y destino pueden venir como Steam64 a secas o dentro de una etiqueta de auditoría.
+function linkedPlayers(value, focus) {
+  return linkedIds(value, focus, (steam, key) => {
+    const profile = steamProfileLink(steam, key);
+    if (!canOpenCard(steam)) return profile;
+    const name = snapshotPlayers.get(steam)?.name;
+    return playerLink(steam, name || steam, key + ":card") + (name ? " · " + profile : "");
+  });
 }
 function cardDate(value) {
   return value == null ? unavailable : incidentDate(typeof value === "number" ? new Date(value * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : value);
@@ -986,7 +1010,7 @@ function cardAdmin(admin) {
   if (Object.hasOwn(admin, "build_blocked_30d")) html += facts([["Colocaciones y objetos soltados bloqueados en 30 días", admin.build_blocked_30d ?? unavailable]]);
   html += adminHistory("Incidencias", admin.incidents, (row) =>
     `<button type="button" class="row-link" data-card-incident="${esc(row.id)}" data-focus="card-incident:${esc(row.id)}" aria-haspopup="dialog">${esc(incidentRules[row.rule] || row.title)}</button> · ${esc(incidentStates[row.state] || row.state)}<span class="secondary">${esc(incidentTime(row, false))}</span>`);
-  html += adminHistory("Actividad en el panel", admin.admin_actions, (row) => esc(auditActions[row.action] || row.action) + " · " + esc(auditResults[row.result]?.[0] || row.result) + '<span class="secondary">' + esc(cardDate(row.at_iso)) + (row.target ? " · " + linkedIds(row.target, "card-action:" + row.id) : "") + "</span>");
+  html += adminHistory("Actividad en el panel", admin.admin_actions, (row) => esc(auditActions[row.action] || row.action) + " · " + esc(auditResults[row.result]?.[0] || row.result) + '<span class="secondary">' + esc(cardDate(row.at_iso)) + (row.target ? " · " + linkedPlayers(row.target, "card-action:" + row.id) : "") + "</span>");
   html += adminHistory("Operaciones de inventario", admin.inventory_ops, (row) => esc(inventoryActionNames[row.action] || auditActions[row.action] || row.action) + " · " + esc(auditResults[row.result]?.[0] || row.result) + '<span class="secondary">' + esc([row.item_type, cardDate(row.finished_iso || row.at_iso)].filter(Boolean).join(" · ")) + "</span>");
   return cardBlock("Administración", "sliders", html, true);
 }
@@ -1013,15 +1037,73 @@ function characterSummary(card) {
     (Object.hasOwn(card, "equipment") ? cardBlock("Equipo guardado", "backpack", savedEquipment(card.equipment)) : "") +
     cardBlock("Estadísticas", "pulse", stats) + (card.admin ? cardAdmin(card.admin) : "") + "</div>" + cardActions(card);
 }
-function snapshotSummary(player) {
+async function openCftools(button) {
+  const steam = button.dataset.cftools;
+  if (state.me.cftools !== true || !validSteam(steam) || button.hasAttribute("aria-busy")) return;
+  const warning = button.closest(".self-account, #detail-overview").querySelector(".cftools-error");
+  notice(warning, "");
+  // Reservamos la pestaña en el gesto de usuario. Con window.open(..., "noopener")
+  // no tendríamos referencia para navegarla o cerrarla si falla la consulta.
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) { notice(warning, "Permite las ventanas emergentes para abrir CFTools."); return; }
+  tab.opener = null;
+  const page = tab.document;
+  page.title = page.body.textContent = "Consultando CFTools…";
+  button.setAttribute("aria-busy", "true");
+  try {
+    const { url } = await request("/api/cftools/" + steam);
+    if (typeof url !== "string" || !url.startsWith("https://app.cftools.cloud/")) throw new Error("URL de CFTools no válida.");
+    if (tab.closed || !page.defaultView) return;
+    const link = page.createElement("a");
+    link.rel = "noopener noreferrer";
+    link.href = url;
+    link.click();
+  } catch (error) {
+    if (!tab.closed && page.defaultView) tab.close();
+    notice(warning, error.status === 404 ? "CFTools no conoce esta cuenta" : error.message);
+  } finally { button.removeAttribute("aria-busy"); }
+}
+function characterHero(steam, name, badges, account) {
+  const label = account && (account.alt ? "Cuenta alternativa" : "Cuenta principal");
+  const emptyAccount = account && !account.player;
+  const shortcut = state.me.cftools === true && validSteam(steam) ?
+    `<button type="button" class="button small" data-cftools="${steam}" data-focus="cftools:${steam}" aria-label="Abrir perfil de CFTools en otra pestaña">CFTools${icon("external")}</button>` : "";
+  return `<div class="character-hero"><span class="character-emblem">${icon("user")}</span><div>
+    ${account?.player ? '<p class="meta">' + label + "</p>" : ""}<h2${account ? "" : ' id="detail-title"'}>${emptyAccount ? label : esc(name || "Sin nombre")}</h2>
+    <p class="mono">${steamProfileLink(steam, "card-steam:" + steam)}</p>
+    ${emptyAccount ? '<p class="muted">No tienes personaje en este servidor todavía</p>' : ""}
+    <div class="character-badges">${badges}${shortcut}</div></div></div>` +
+    (shortcut ? '<p class="notice error cftools-error" role="alert" hidden></p>' : "");
+}
+function characterOverview(card, account) {
+  if (!card) return characterHero(account.steam64, "", "", account);
+  const alive = card.alive == null ? badge("Vida · No disponible") : card.alive ? badge("Vivo", "good") : badge("Muerto", "bad");
+  const online = server ? connection(state.data ? onlineOf(card) : card.online) :
+    card.online == null ? badge("Conexión · No disponible") : connection(card.online);
+  return characterHero(account?.steam64 || card.steam64, card.name, alive + online, account) +
+    '<p class="uid-line">UID de DayZ <span class="mono">' + esc(card.uid || unavailable) + "</span></p>";
+}
+function snapshotSummary(player, own = false) {
   const event = player.last_event;
   const activity = facts([["Evento", eventNames[event?.kind] || event?.kind], ["Fecha", dateTime(event?.at)],
     ["Posición", position(event?.position), true]]);
-  const group = facts([["Nombre", player.group_name], ["Rol", roleNames[player.role] || player.role]]);
+  const group = facts([["Nombre", player.group_name || "—"], ["Rol", roleNames[player.role] || player.role || "—"],
+    ["Alta", whenJoined(player.join_uptime_ms)]]);
+  const summary = '<div class="character-grid">' + cardBlock("Último evento ADM", "clock", activity) +
+    cardBlock("Grupo", "layers", group) + "</div>";
+  if (own) return summary;
   // La foto no garantiza la conexión en el instante de ejecución. El agente la comprueba por RCon.
-  return '<div class="character-grid">' + cardBlock("Último evento ADM", "clock", activity) +
-    cardBlock("Grupo", "layers", group) + '</div><div class="actions character-actions">' +
+  return summary + '<div class="actions character-actions">' +
     actionButton("ban", "Banear", player.steam64) + actionButton("kick", "Echar del servidor", player.steam64) + "</div>";
+}
+function renderOwnSnapshot(data) {
+  if (data.server_id !== server.id || data.steam64 !== state.me.steam64 || !data.accounts?.length) {
+    throw new Error("La foto no corresponde a esta cuenta y servidor.");
+  }
+  $("#self-updated").textContent = (server.name || server.id) + " · Foto del " + cardDate(data.updated_at);
+  put($("#self-mount"), data.accounts.map((account) =>
+    '<article class="self-account">' + characterOverview(account.player, account) +
+    (account.player ? snapshotSummary(account.player, true) : "") + "</article>").join(""));
 }
 function renderDetail() {
   const selected = state.selected;
@@ -1034,13 +1116,13 @@ function renderDetail() {
   if (!card) {
     $("#detail").classList.remove("inventory-open");
     const entry = selected.entry;
-    if (server && entry?.steam64 === id && canOpenCard(id, entry)) {
-      // Los eventos pueden sobrevivir a la foto del jugador. Sin foto no hay acciones.
+    if (server && kind === "player" && canOpenCard(id)) {
+      // Historial y chat pueden sobrevivir a la foto. Sin foto no hay acciones de moderación.
       put($("#player-summary"), "");
-      put($("#detail-overview"), `<h2 id="detail-title">${esc(entry.name || "Sin nombre")}</h2>` +
-        '<p class="muted">No hay una ficha actual para este Steam64. Se muestran los datos del evento.</p>' +
-        facts([["Steam64", id, true, steamProfileLink], ["UID de DayZ", entry.uid || unavailable, true],
-          ["Evento", entry.text], ["Fecha", cardDate(entry.t)], ["Posición", position(entry.pos), true]]));
+      put($("#detail-overview"), characterHero(id, entry?.name || selected.name, "") +
+        '<p class="notice">No hay una ficha actual para este Steam64 en este servidor.</p>' +
+        (entry ? facts([["UID de DayZ", entry.uid || unavailable, true], ["Evento", entry.text],
+          ["Fecha", cardDate(entry.t)], ["Posición", position(entry.pos), true]]) : ""));
       return;
     }
     const g = kind === "group" && state.data?.groups.find((item) => item.id === id);
@@ -1049,9 +1131,7 @@ function renderDetail() {
     put($("#detail-overview"), g ? groupDetail(g) : flag ? '<h2 id="detail-title">' + esc(flag.name) + "</h2>" + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", "X " + flag.x + " · Z " + flag.z]]) : '<h2 id="detail-title" role="status">' + esc(fallback) + "</h2>");
     return;
   }
-  const alive = card.alive == null ? badge("Vida · No disponible") : card.alive ? badge("Vivo", "good") : badge("Muerto", "bad");
-  const online = server ? connection(onlineOf(card)) : card.online == null ? badge("Conexión · No disponible") : connection(card.online);
-  put($("#detail-overview"), `<div class="character-hero"><span class="character-emblem">${icon("user")}</span><div><h2 id="detail-title">${esc(card.name || "Sin nombre")}</h2><p class="mono">${steamProfileLink(card.steam64, "card-steam:" + card.steam64)}</p><div class="character-badges">${alive}${online}</div></div></div><p class="uid-line">UID de DayZ <span class="mono">${esc(card.uid || unavailable)}</span></p>`);
+  put($("#detail-overview"), characterOverview(card));
   if (server) {
     $("#player-tabs").hidden = true;
     put($("#player-summary"), snapshotSummary(card));
@@ -1103,12 +1183,14 @@ function selectOwnCard() {
 }
 function openDetail(kind, id, opener) {
   const entry = opener?.closest("#event-list li")?.eventEntry;
-  if (kind === "player" && !canOpenCard(id, entry)) {
+  if (kind === "player" && !canOpenCard(id)) {
     toast(!validSteam(id) ? unidentifiedHint : permissionMessage());
     return;
   }
+  if ($("#detail").open && opener?.closest("#incident-detail")) $("#incident-detail").close();
   $("#detail").append($("#detail-body"));
-  state.selected = { kind, id, entry };
+  const name = opener?.matches("[data-card]") ? opener.textContent : opener?.item?.name;
+  state.selected = { kind, id, entry, name };
   renderDetail();
   showDialog($("#detail"), opener);
   $("#detail").scrollTop = 0;
@@ -1124,7 +1206,8 @@ function renderIncidentDetail(item, problem = "") {
   put($("#incident-badges"), incidentSeverity(item.severity) + " " + badge(incidentStates[item.state] || item.state));
   $("#incident-title").textContent = incidentRules[item.rule] || item.rule;
   notice($("#incident-description"), item.rule === "panel_while_playing" ? "" : item.title);
-  const summary = [[entity.type, entity.name || "Sin nombre"]];
+  const summary = [[entity.type, entity.name || "Sin nombre", false, (name) =>
+    item.entity.kind === "player" ? playerLink(entity.id, name, "incident-entity:" + item.id) : esc(name)]];
   if (item.entity.kind === "player" && entity.id) summary.push(["Steam64", entity.id, true, steamProfileLink]);
   else if (entity.id && entity.name !== entity.id) summary.push(["ID de grupo", entity.id, true]);
   summary.push(["Primera vez", incidentTime(item, true)], ["Última vez", incidentTime(item, false)]);
@@ -1139,7 +1222,7 @@ function renderIncidentDetail(item, problem = "") {
   put($("#incident-raw"), showProof ? linkedIds(JSON.stringify(item.evidence, null, 2), "incident-raw:" + item.id) : "");
   $("#incident-resolution").hidden = !closed;
   if (closed) put($("#incident-closure"), facts([
-    ["Quién la cerró", item.closed_by === "system" ? "Sistema (cierre automático)" : item.closed_by || "Sin identificar", false, linkedIds],
+    ["Quién la cerró", item.closed_by === "system" ? "Sistema (cierre automático)" : item.closed_by || "Sin identificar", false, linkedPlayers],
     ["Fecha de cierre", incidentDate(item.closed_iso)], ["Nota", item.note || "Sin nota registrada", false, linkedIds],
   ]));
   notice($("#incident-message"), problem || (closed ? "" : inbox.actionError));
@@ -1673,14 +1756,14 @@ function renderInventoryOrders(view) {
     const control = !mayUseInventory(view, true) ? "" : row.checking ? '<span class="meta">' + (row.awaitingLate ? "Plazo vencido · en conciliación" : "Comprobando resultado…") + "</span>" :
       `<button type="button" class="button small" aria-haspopup="dialog" data-inventory-cancel="${esc(row.id)}" data-focus="cancel-${esc(row.id)}"
         aria-label="${esc(label + ' · ' + inventoryActionNames[row.action] + ' ' + row.type)}"${disabled ? " disabled" : ""}>${label}</button>`;
-    const operator = row.actor ? `<span class="secondary">Enviada por ${linkedIds(row.actor, "order-actor:" + row.id)}</span>` : "";
+    const operator = row.actor ? `<span class="secondary">Enviada por ${linkedPlayers(row.actor, "order-actor:" + row.id)}</span>` : "";
     return `<tr><td>${timeTag(row.created_iso)}</td><td>${esc(inventoryActionNames[row.action])}${operator}</td><td class="mono">${esc(row.type)}</td><td>${control}</td></tr>`;
   }).join("");
   put($("#inventory-pending-list"), body ? `<div class="table-wrap"><table aria-label="Órdenes pendientes del jugador">
     <thead><tr><th>Fecha y hora</th><th>Acción</th><th>Objeto</th><th><span class="sr-only">Gestión de la orden</span></th></tr></thead><tbody>${body}</tbody></table></div>` : "");
   const results = orders.results.map((row) =>
     `<li><strong>${esc(inventoryActionNames[row.action])} <span class="mono">${esc(row.type)}</span></strong>
-     <span class="order-outcome ${row.tone}">${linkedIds(row.message + orderByline(row.actor), "order-result:" + row.id)}</span></li>`).join("");
+     <span class="order-outcome ${row.tone}">${linkedPlayers(row.message + orderByline(row.actor), "order-result:" + row.id)}</span></li>`).join("");
   put($("#inventory-order-results"), results ? `<h4>Resultados recientes</h4><ul>${results}</ul>` : "");
   if (focused && document.activeElement === document.body) $("#inventory-orders-title").focus();
 }
@@ -2677,15 +2760,81 @@ function startChatPolling(open) {
   poll();
   chatTimer = setInterval(poll, open ? CHAT_POLL_MS : 10000);
 }
-function chatText({ text, mentions }, people) {
+function botText(text, highlight = (value) => value) {
+  // Solo se procesa texto escapado. Ninguna captura se interpola en atributos.
+  const lines = esc(text).replace(/\r\n?/g, "\n").split("\n");
+  const inline = (line) => line.split(/(`[^`]+`)/g).map((part, index) => {
+    if (index % 2) return "<code>" + part.slice(1, -1) + "</code>";
+    return highlight(part).replace(/\*\*([^*]+)\*\*|\*([^*]+)\*|\b__([^_]+)__\b|\b_([^_]+)_\b/g,
+      (_, bold, italic, strong, emphasis) => bold || strong ?
+        "<strong>" + (bold || strong) + "</strong>" : "<em>" + (italic || emphasis) + "</em>");
+  }).join("");
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+  const listItem = /^\s*([-*+]|\d+\.)\s+(.+)$/;
+  const blocks = [];
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i++];
+    if (!line.trim()) continue;
+    if (/^\s*```/.test(line)) {
+      const code = [];
+      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i++]);
+      i++;
+      blocks.push("<pre><code>" + code.join("\n") + "</code></pre>");
+      continue;
+    }
+    if (line.includes("|") && lines[i]?.includes("|")) {
+      const header = cells(line), separator = cells(lines[i]);
+      if (separator.length === header.length && separator.every((cell) => /^:?-+:?$/.test(cell))) {
+        i++;
+        const rows = [];
+        while (lines[i]?.includes("|")) {
+          const row = cells(lines[i]);
+          if (row.length !== header.length) break;
+          rows.push("<tr>" + row.map((cell) => "<td>" + inline(cell) + "</td>").join("") + "</tr>");
+          i++;
+        }
+        blocks.push('<div class="table-wrap"><table><thead><tr>' +
+          header.map((cell) => '<th scope="col">' + inline(cell) + "</th>").join("") +
+          "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>");
+        continue;
+      }
+    }
+    const item = line.match(listItem);
+    if (item) {
+      const tag = item[1].endsWith(".") ? "ol" : "ul";
+      const items = [item[2]];
+      let next;
+      while ((next = lines[i]?.match(listItem)) && next[1].endsWith(".") === (tag === "ol")) {
+        items.push(next[2]);
+        i++;
+      }
+      blocks.push(`<${tag}>` + items.map((value) => "<li>" + inline(value) + "</li>").join("") + `</${tag}>`);
+      continue;
+    }
+    const heading = line.match(/^#{1,6}\s+(.+)$/);
+    blocks.push("<p>" + (heading ? "<strong>" + inline(heading[1]) + "</strong>" : inline(line)) + "</p>");
+  }
+  return blocks.join("");
+}
+function chatText({ id, text, mentions }, people, bot) {
   // El servidor identifica las cuentas, no las posiciones. Se busca el nombre más largo primero.
-  if (!mentions.length) return esc(text);
+  const format = bot ? botText : esc;
+  if (!mentions?.length) return format(text);
   const names = people.filter((p) => mentions.includes(p.id));
   const { steam64, name } = state.me;
   if (name && mentions.includes(steam64) && !names.some((p) => p.id === steam64)) names.push({ id: steam64, name });
   if (mentions.includes("nexobot") && !names.some((p) => p.id === "nexobot")) names.push({ id: "nexobot", name: "NexoBot" });
-  if (!names.length) return esc(text);
+  if (!names.length) return format(text);
   names.sort((a, b) => b.name.length - a.name.length);
+  if (bot) {
+    const escaped = names.map((p) => ({ id: p.id, name: esc(p.name) }));
+    return botText(text, (part) => highlightMentions(part, escaped, id, true));
+  }
+  return highlightMentions(text, names, id, false);
+}
+function highlightMentions(text, names, id, bot) {
+  // El bot llega escapado y sus menciones solo se resaltan, incluso con players.view.
+  const plain = bot ? (value) => value : esc;
   let html = "", end = 0;
   for (const { index } of text.matchAll(/@/g)) {
     if (index < end || (index && /[\p{L}\p{N}_]/u.test(text[index - 1]))) continue;
@@ -2693,22 +2842,25 @@ function chatText({ text, mentions }, people) {
     const match = names.find(({ name }) => rest.slice(0, name.length).toLowerCase() === name.toLowerCase() &&
       !/^[\p{L}\p{N}_]/u.test(rest.slice(name.length)));
     if (!match) continue;
-    html += esc(text.slice(end, index));
+    html += plain(text.slice(end, index));
     end = index + 1 + match.name.length;
     const mine = match.id === state.me.steam64 ? ' class="mine"' : "";
-    html += `<mark${mine}>${esc(text.slice(index, end))}</mark>`;
+    const label = text.slice(index, end);
+    html += `<mark${mine}>${bot ? label : playerLink(match.id, label, "mention:" + id + ":" + index)}</mark>`;
   }
-  return html + esc(text.slice(end));
+  return html + plain(text.slice(end));
 }
 function chatRow(message, people) {
   const { author, at } = message, date = new Date(at * 1000);
-  const bot = author.bot || author.id === "nexobot";
+  const bot = author.bot === true || author.id === "nexobot";
   const own = author.id === state.me.steam64;
-  const tag = bot ? '<span class="chat-ai">IA</span> ' : "";
+  const body = chatText(message, people, bot);
+  const content = bot ? `<div class="bot-text"><span class="chat-ai">IA</span> <strong>${esc(author.name)}</strong>${body}</div>` :
+    `<span><strong>${playerLink(author.id, author.name || author.id, "chat-author:" + message.id)}:</strong> ${body}</span>`;
   const title = esc(chatDate.format(date));
-  return `<p class="chat-row${bot ? " bot" : own ? " own" : ""}" title="${title}">
+  return `<div class="chat-row${bot ? " bot" : own ? " own" : ""}" title="${title}">
     <time datetime="${date.toISOString()}" aria-label="${title}">${chatTime.format(date)}</time>
-    <span>${tag}<strong>${esc(author.name)}:</strong> ${chatText(message, people)}</span></p>`;
+    ${content}</div>`;
 }
 function chatAtEnd() {
   const log = $("#chat-scroll");
@@ -2944,7 +3096,7 @@ function altIdentity(steam, focus) {
     || state.map?.players.find((p) => p.steam64 === steam)?.name
     || (state.selected?.card?.steam64 === steam && state.selected.card.name)
     || (state.me.steam64 === steam && state.me.name);
-  return (name ? esc(name) + " · " : "") + steamProfileLink(steam, focus);
+  return name ? playerLink(steam, name, focus + ":card") + " · " + steamProfileLink(steam, focus) : linkedPlayers(steam, focus);
 }
 function renderAltList(alts) {
   const rows = alts.map((alt) => `<li><span>${altIdentity(alt, "alt-steam:" + alt)}</span>
@@ -3110,7 +3262,8 @@ function sessionList(key, rows) {
     const self = own && s.steam64 && s.steam64 === me.steam64 ? me : null;
     const name = s.name ?? self?.name;
     const profile = steamProfileLink(s.steam64, key + ":" + s.session_id);
-    const who = s.steam64 ? esc(name) || profile : s.kind === "emergency" ? "Emergencia" : "Acceso local";
+    const who = s.steam64 ? (name ? playerLink(s.steam64, name, key + ":card:" + s.session_id) :
+      linkedPlayers(s.steam64, key + ":" + s.session_id)) : s.kind === "emergency" ? "Emergencia" : "Acceso local";
     const detail = s.steam64 && name ? profile : "";
     const account = accountCell(s.avatar_url ?? self?.avatar_url, who + (current ? " " + badge("Esta sesión") : ""), detail);
     const status = open ? badge("Activa", "good") : badge(endReasons[s.end_reason] || s.end_reason || unavailable);
@@ -3170,9 +3323,10 @@ function applyFilters(key) {
   else put($("#sessions-list"), '<p class="empty" role="status">Buscando sesiones…</p>');
   loadView(key);
 }
-const viewRequests = { audit: 0, map: 0, bans: 0, incidents: 0, access: 0, sessions: 0 };
+const viewRequests = { self: 0, audit: 0, map: 0, bans: 0, incidents: 0, access: 0, sessions: 0 };
 async function loadView(name, retryImage = false) {
   if (!allowedView(name) || !Object.hasOwn(viewRequests, name)) return;
+  if (name === "self" && !server) return;
   const panel = $("#tab-" + name);
   if (server?.status === "unknown" && name === "map") return;
   // GET bans envía una orden en el central. Una actualización no debe duplicarla.
@@ -3182,6 +3336,10 @@ async function loadView(name, retryImage = false) {
   const eventsLoad = name === "map" ? loadServerEvents(sequence) : null;
   try {
     let path = name === "audit" || name === "sessions" ? historyPath(name) : serverPath(name);
+    if (name === "self") {
+      path = serverPath("me/card");
+      if (!$("#self-mount").hasChildNodes()) put($("#self-mount"), '<p class="muted" role="status">Cargando personaje…</p>');
+    }
     if (name === "access") path = "/api/users";
     if (name === "incidents") path = incidentsPath(incidentFilter(), $("#incident-severity").value);
     if (server && name === "bans") {
@@ -3190,6 +3348,7 @@ async function loadView(name, retryImage = false) {
     }
     let data = await request(path);
     if (sequence !== viewRequests[name]) return;
+    if (name === "self") renderOwnSnapshot(data);
     if (name === "access") renderAccess(data.users);
     if (name === "sessions") sessionList(name, data.sessions);
     if (name === "audit") renderAudit(slicePage(name, data.entries, "id"));
@@ -3213,6 +3372,12 @@ async function loadView(name, retryImage = false) {
     }
   } catch (error) {
     if (sequence !== viewRequests[name]) return;
+    if (name === "self") {
+      $("#self-updated").textContent = "";
+      const message = error.status === 503 ? "Todavía no hay una foto de este servidor." :
+        error.status === 404 ? "Esta sesión no tiene una cuenta de Steam asociada." : error.message;
+      put($("#self-mount"), '<p class="notice error" role="status">' + esc(message) + "</p>");
+    }
     if (name === "access") { accessRows = []; setCount("#access-count", null); put($("#access-body"), empty(5, error.message, true)); }
     if (name === "audit") put($("#audit-body"), empty(6, "No se pudo cargar la auditoría. " + error.message, true));
     if (name === "sessions") put($("#sessions-list"), '<p class="notice error">' + esc(error.message) + "</p>");
@@ -3289,6 +3454,7 @@ async function refresh(retryImage = false) {
         const live = has("players.view") && (!server || server.status === "online") && heartbeat?.status === "online";
         sampleFps(server?.id ?? null, live ? heartbeat.fps_avg : null, POLL_MS);
       }
+      syncGroupsTab();
       renderHealth();
       if (has("players.view")) { indexPlayers(); renderPlayers(); renderGroups(); }
       renderIncidentCounts(); renderDetail();
@@ -3306,7 +3472,7 @@ async function refresh(retryImage = false) {
 }
 function switchTab(name, load = true) {
   if (!allowedView(name)) return;
-  if (name === "self" && state.selected?.kind !== "self") selectOwnCard();
+  if (!server && name === "self" && state.selected?.kind !== "self") selectOwnCard();
   if (name !== "self" && state.selected?.kind === "self") {
     state.selected = null;
     $("#detail").append($("#detail-body"));
@@ -3327,7 +3493,7 @@ function switchTab(name, load = true) {
   if (allowedView("chat") && chatSession?.open !== (name === "chat")) startChatPolling(name === "chat");
   activeTip = null;
   if (name === "map") scheduleMap();
-  if (load && name === "self") loadCard(state.selected);
+  if (load && !server && name === "self") loadCard(state.selected);
   else if (load) loadView(name, true);
 }
 function bindTabs(tabs, activate) {
@@ -3576,6 +3742,8 @@ function setup() {
     openIncident(item, link);
   });
   document.addEventListener("click", (event) => {
+    const cftools = event.target.closest("button[data-cftools]");
+    if (cftools) { openCftools(cftools); return; }
     const link = event.target.closest("button[data-card]");
     if (link) openDetail("player", link.dataset.card, link);
   });
@@ -3596,7 +3764,8 @@ function setup() {
       if (dialog.open) return; // Un cierre anterior puede llegar después de reabrir la ficha.
       if (dialog === $("#detail")) {
         state.selected = null;
-        if (state.tab === "self") { selectOwnCard(); loadCard(state.selected); }
+        put($("#detail-overview"), "");
+        if (!server && state.tab === "self") { selectOwnCard(); loadCard(state.selected); }
       }
       if (dialog === $("#incident-detail")) inbox.detail = null;
       if (dialog === $("#action-dialog")) action = null;
