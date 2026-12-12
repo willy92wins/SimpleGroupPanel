@@ -600,7 +600,7 @@ fieldset:not(.theme-switch) { padding: 0; border: 0; min-width: 0; }
 /* El botón del mapa cubre la fila salvo el nombre, que tiene su propia acción. */
 .event-locate:enabled::after { content: ""; position: absolute; inset: 0; }
 .event-summary .row-link, .event-player { position: relative; z-index: 1; }
-.event-summary .row-link:not(:hover), #players-body .row-link:not(:hover) { text-decoration: underline dotted var(--edge); text-underline-offset: 3px; }
+.row-link[data-card]:not(:hover) { text-decoration: underline dotted var(--edge); text-underline-offset: 3px; }
 .event-summary { font-size: 13px; }
 .layers { grid-column: 1 / -1; }
 .layers fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s5); padding: var(--s2) var(--s4); }
@@ -692,9 +692,22 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
 .chat-row time { color: var(--dim); font: 12px var(--mono); }
 .chat-row > span { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-row strong { font-weight: 650; }
+.chat-row .row-link { color: inherit; }
 .chat-row.own strong { color: var(--green); }
 .chat-row.bot { background: var(--blue-bg); box-shadow: inset 2px 0 var(--blue); }
-.chat-row.bot strong, #chat-typing { color: var(--blue); }
+.bot-text > strong, #chat-typing { color: var(--blue); }
+.bot-text { min-width: 0; overflow-wrap: anywhere; }
+.bot-text :is(p, ul, ol, pre, .table-wrap) { margin: 6px 0; }
+.bot-text :is(ul, ol) { padding-left: 1.5em; }
+.bot-text code { font: 13px/1.5 var(--mono); background: var(--inset); border-radius: 4px; padding: 1px 4px; }
+.bot-text pre, .bot-text .table-wrap {
+  max-width: 100%; width: fit-content; overflow: auto; border: 1px solid var(--line); border-radius: var(--small-radius);
+}
+.bot-text pre { padding: 8px 12px; background: var(--inset); }
+.bot-text pre code { padding: 0; }
+.bot-text table { width: auto; background: var(--surface); }
+.bot-text th { position: static; text-transform: none; }
+.bot-text :is(th, td) { height: auto; padding: 6px 12px; line-height: 1.4; }
 .chat-ai {
   display: inline-block; vertical-align: 1px; border-radius: 3px; padding: 0 4px;
   font: 700 11px/16px var(--mono); color: var(--surface); background: var(--blue);
@@ -728,6 +741,10 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
 .character-drawer { width: min(680px, 100vw); }
 #self-mount { max-width: 1050px; }
 #self-mount .dialog-pad { padding: 0; }
+.self-account + .self-account { margin-top: var(--s8); }
+.cftools-error, .character-hero + .notice { margin-top: var(--s3); }
+.character-badges:empty { display: none; }
+.character-badges [aria-busy] { cursor: progress; }
 .character-hero { display: flex; align-items: center; gap: var(--s4); padding: var(--s5);
   background: var(--rail); border: 1px solid var(--line); border-radius: var(--radius); }
 .character-emblem { display: grid; place-items: center; flex: none; width: 48px; height: 48px; color: var(--accent-ink);
@@ -736,6 +753,7 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
 .character-hero > div { min-width: 0; }
 .character-hero h2 { font-size: clamp(20px, 2vw, 24px); margin: 0; line-height: 1.2; overflow-wrap: anywhere; }
 .character-hero .mono { color: var(--muted); font-size: 12px; margin-top: 3px; }
+.character-hero .muted { margin-top: var(--s2); }
 .character-badges, .equipment-stamp { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .character-badges { margin-top: var(--s2); }
 .uid-line { margin: 8px 2px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
