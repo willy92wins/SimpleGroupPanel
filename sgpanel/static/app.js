@@ -178,7 +178,7 @@ function allowedView(name) {
   const view = views.find(([id]) => id === name);
   if (!state.me || !view) return false;
   if (name === "chat" && !server) return false;
-  if (server && ["self", "access"].includes(name)) return false;
+  if (server && name === "self") return false;
   if (name === "self") return !!state.me.steam64;
   if (["access", "sessions"].includes(name) && isPassword()) return false;
   return has(view[3]);
@@ -207,8 +207,10 @@ function configureAccount(me) {
     .filter(([key]) => !server || (!key.startsWith("inventory_") && !localActions.includes(key)))
     .map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join(""));
   let section = "";
-  const nav = views.filter(([id]) => allowedView(id)).map(([id, label, glyph, , category]) => {
-    if (server && ["sessions", "audit"].includes(id)) category = "Panel central";
+  // En el central, Accesos es global: va al final, dentro de «Panel central».
+  const navViews = server ? [...views.filter(([id]) => id !== "access"), ...views.filter(([id]) => id === "access")] : views;
+  const nav = navViews.filter(([id]) => allowedView(id)).map(([id, label, glyph, , category]) => {
+    if (server && ["sessions", "audit", "access"].includes(id)) category = "Panel central";
     const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
     section = category;
     const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' :
@@ -2923,7 +2925,7 @@ const permissionNames = {
   "players.view": "Ver jugadores y grupos", "map.view": "Ver el mapa", "inventory.view": "Consultar inventarios",
   "inventory.edit": "Editar inventarios", "players.kick": "Expulsar jugadores", "players.ban": "Gestionar bans",
   "players.reset": "Resetear personajes", "groups.manage": "Gestionar grupos", "incidents.view": "Ver incidencias",
-  "incidents.manage": "Resolver incidencias", "audit.view": "Ver sesiones y auditoría", "users.view": "Ver cuentas",
+  "incidents.manage": "Resolver incidencias", "audit.view": "Ver sesiones y auditoría", "users.view": "Ver cuentas", "chat.use": "Usar el chat de administración",
   "perms.grant": "Gestionar permisos",
 };
 const roleTemplates = {
