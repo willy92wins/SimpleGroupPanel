@@ -132,7 +132,8 @@ function selectServer(id) {
     $("#tab-" + name).removeAttribute("aria-busy");
   }
   state.data = state.health = state.bans = state.bansRcon = state.selected = null;
-  $("#self-updated").textContent = "";
+  clearLoadouts(document);
+  put($("#self-updated"), "");
   put($("#self-mount"), "");
   syncGroupsTab();
   state.error = state.filter = $("#search").value = "";
@@ -374,8 +375,8 @@ function reloadAccount(me) {
   else if (lastDenial && performance.now() - lastDenial.at < POLL_MS) sessionStorage.setItem("sgp-permission-message", lastDenial.message);
   location.reload();
 }
-async function request(path, body, method = body === undefined ? "GET" : "POST") {
-  const options = { credentials: "same-origin", headers: { Accept: "application/json" } };
+async function request(path, body, method = body === undefined ? "GET" : "POST", signal) {
+  const options = { credentials: "same-origin", headers: { Accept: "application/json" }, signal };
   if (method !== "GET") {
     options.method = method;
     options.headers["Content-Type"] = "application/json";
@@ -390,6 +391,8 @@ async function request(path, body, method = body === undefined ? "GET" : "POST")
     throw Object.assign(new Error("La sesión ha caducado."), { status: 401 });
   }
   const payload = await response.json().catch(() => null);
+  const centralInventory = server && /^\/api\/servers\/[^/]+\/players\/\d+\/inventory(?:\/snapshot)?$/.test(path);
+  if (centralInventory && method === "POST" && response.status === 202 && payload?.order_id && payload.ok !== false) return payload;
   // El POST puede contestar 202 solo con command_id, o 200 con el resultado del agente.
   if (response.ok && server && path.startsWith("/api/servers/") && payload?.command_id) return payload;
   // El envío de chat devuelve el mensaje guardado sin el indicador ok.
@@ -400,7 +403,7 @@ async function request(path, body, method = body === undefined ? "GET" : "POST")
     if (response.status === 429 && detail === "demasiadas peticiones") detail = "El panel ha recibido demasiadas peticiones (429).";
     if (response.status === 408) detail = "El panel agotó el tiempo de espera al recibir la petición (408).";
     const error = new Error(response.status === 403 ? permissionMessage(detail) : detail || `Respuesta inesperada del panel (HTTP ${response.status}).`);
-    if (response.status === 403) {
+    if (response.status === 403 && !centralInventory) {
       lastDenial = { message: error.message, at: performance.now() };
       toast(error.message, true);
     }
@@ -595,6 +598,9 @@ function renderPlayers() {
   setCount("#players-count", players?.length);
   const rows = players?.map((p) => {
     const key = playerKey(p), event = p.last_event, identified = validSteam(p.steam64);
+    const activity = server && event && snapshotEvent(event);
+    const eventLabel = activity ? [activity.label, activity.detail].filter(Boolean).join(" · ") :
+      event ? eventNames[event.kind] || event.kind : "—";
     return `<tr data-player="${esc(key)}"${identified ? "" : ' title="' + esc(unidentifiedHint) + '"'}>
       <td class="identity">${identified ? playerLink(p.steam64, p.name || "Sin nombre", "player:" + key) :
         esc(p.name || "Personaje sin identificar") + '<span class="sr-only"> · ' + esc(unidentifiedHint) + '</span>'}</td>
@@ -602,7 +608,7 @@ function renderPlayers() {
       <td>${connection(onlineOf(p))}</td>
       <td data-label="Grupo">${esc(p.group_name || "—")}<span class="secondary">${esc(roleNames[p.role])}</span></td>
       <td data-label="Personaje">${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
-      <td data-label="Último evento ADM">${esc(event ? eventNames[event.kind] || event.kind : "—")}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
+      <td data-label="Último evento">${esc(eventLabel)}${event ? '<span class="secondary mono">' + timeTag(event.at) + "</span>" : ""}</td>
       <td class="mono" data-label="Posición">${esc(position(event?.position))}</td></tr>`;
   }).join("");
   const direct = !rows && !server && canOpenCard(needle) ?
@@ -1063,11 +1069,14 @@ async function openCftools(button) {
     notice(warning, error.status === 404 ? "CFTools no conoce esta cuenta" : error.message);
   } finally { button.removeAttribute("aria-busy"); }
 }
+function cftoolsButton(steam) {
+  return state.me.cftools === true && validSteam(steam) ?
+    `<button type="button" class="button small" data-cftools="${esc(steam)}" data-focus="cftools:${esc(steam)}" aria-label="Abrir perfil de CFTools en otra pestaña">CFTools${icon("external")}</button>` : "";
+}
 function characterHero(steam, name, badges, account) {
   const label = account && (account.alt ? "Cuenta alternativa" : "Cuenta principal");
   const emptyAccount = account && !account.player;
-  const shortcut = state.me.cftools === true && validSteam(steam) ?
-    `<button type="button" class="button small" data-cftools="${steam}" data-focus="cftools:${steam}" aria-label="Abrir perfil de CFTools en otra pestaña">CFTools${icon("external")}</button>` : "";
+  const shortcut = cftoolsButton(steam);
   return `<div class="character-hero"><span class="character-emblem">${icon("user")}</span><div>
     ${account?.player ? '<p class="meta">' + label + "</p>" : ""}<h2${account ? "" : ' id="detail-title"'}>${emptyAccount ? label : esc(name || "Sin nombre")}</h2>
     <p class="mono">${steamProfileLink(steam, "card-steam:" + steam)}</p>
@@ -1078,53 +1087,158 @@ function characterHero(steam, name, badges, account) {
 function characterOverview(card, account) {
   if (!card) return characterHero(account.steam64, "", "", account);
   const alive = card.alive == null ? badge("Vida · No disponible") : card.alive ? badge("Vivo", "good") : badge("Muerto", "bad");
-  const online = server ? connection(state.data ? onlineOf(card) : card.online) :
-    card.online == null ? badge("Conexión · No disponible") : connection(card.online);
+  const online = card.online == null ? badge("Conexión · No disponible") : connection(card.online);
   return characterHero(account?.steam64 || card.steam64, card.name, alive + online, account) +
     '<p class="uid-line">UID de DayZ <span class="mono">' + esc(card.uid || unavailable) + "</span></p>";
 }
-function snapshotSummary(player, own = false) {
-  const event = player.last_event;
-  const activity = facts([["Evento", eventNames[event?.kind] || event?.kind], ["Fecha", dateTime(event?.at)],
-    ["Posición", position(event?.position), true]]);
-  const group = facts([["Nombre", player.group_name || "—"], ["Rol", roleNames[player.role] || player.role || "—"],
-    ["Alta", whenJoined(player.join_uptime_ms)]]);
-  const summary = '<div class="character-grid">' + cardBlock("Último evento ADM", "clock", activity) +
-    cardBlock("Grupo", "layers", group) + "</div>";
-  if (own) return summary;
-  // La foto no garantiza la conexión en el instante de ejecución. El agente la comprueba por RCon.
-  return summary + '<div class="actions character-actions">' +
-    actionButton("ban", "Banear", player.steam64) + actionButton("kick", "Echar del servidor", player.steam64) + "</div>";
+// El ADM entrega «other» y el texto literal. La vida del personaje no fecha una muerte.
+function snapshotEvent(event) {
+  const kind = event?.kind;
+  const text = String(event?.text || "").replace(/\s*\(id=.*$/i, "").trim();
+  if (kind === "disconnected" || /^has been disconnected$/i.test(text)) {
+    return { label: "Desconexión", detail: /^(?:has been disconnected|desconexión|se desconectó)$/i.test(text) ? "" : text };
+  }
+  const death = ["death", "died", "killed", "suicide", "bled_out", "hit_dead"].includes(kind) ||
+    /^(?:killed by |died\b|committed suicide\b|bled out\b|murió\b|asesinado\b)/i.test(text);
+  if (death) {
+    // No publicar el UID ni las coordenadas del atacante que puede incluir la línea.
+    const killer = text.match(/^killed by Player "([^"]+)"/i);
+    const detail = killer ? "A manos de " + killer[1] : text
+      .replace(/^killed by /i, "Por ").replace(/^committed suicide$/i, "Suicidio")
+      .replace(/^bled out$/i, "Desangramiento").replace(/^died\.?(?:\s+Stats>.*)?$/i, "");
+    return { label: "Muerte", detail };
+  }
+  return { label: Object.hasOwn(eventNames, kind) ? eventNames[kind] : kind || "Sin registro",
+    detail: kind === "connected" || kind === "connecting" ? "" : text };
+}
+function snapshotTime(value) {
+  if (!value) return "";
+  // Las fechas sin zona son horas del servidor. No convertirlas al huso del navegador.
+  const iso = String(value);
+  const date = new Date(iso.slice(0, 10) + "T00:00:00Z");
+  const text = incidentDate(iso).replace(/^\d{2}\/\d{2}\/\d{4} /, () =>
+    date.toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) + " · ");
+  return `<time datetime="${esc(iso)}">${esc(text)}</time>`;
+}
+function profileData(player, steam, focus) {
+  function field(label, value, copy = false) {
+    if (!value) return "";
+    const content = label === "Steam64" ? steamProfileLink(value, focus + "-steam") : esc(value);
+    return `<div><dt>${label}</dt><dd><span class="${copy ? "mono" : ""}">${content}</span>${copy ?
+      `<button type="button" class="button small" aria-label="Copiar ${label}" data-copy-id="${esc(value)}">Copiar</button>` : ""}</dd></div>`;
+  }
+  const seconds = Math.floor(player.join_uptime_ms / 1000);
+  const uptime = Number.isFinite(player.join_uptime_ms) && seconds >= 0 ?
+    `<p>Al unirse al grupo, el servidor llevaba <b>${seconds >= 60 ? duration(Math.floor(seconds / 60)) + " " : ""}${seconds % 60} s</b> activo.</p>` : "";
+  return `<details class="profile-data"><summary data-focus="${esc(focus)}">${icon("key")}Datos de la cuenta${icon("chevron")}</summary>
+    <dl>${field("Steam64", steam, true)}${field("UID de DayZ", player.uid, true)}
+    ${field("Nombre en el ADM", player.adm_name)}${field("ID del grupo", player.group_id)}</dl>${uptime}</details>`;
+}
+function snapshotProfile(player, account) {
+  const steam = account?.steam64 || player.steam64;
+  const focus = (account ? "account:" : "player:") + steam;
+  const label = account ? account.alt ? "Cuenta alternativa" : "Cuenta principal" : "Jugador";
+  const name = player.name || player.dayz_name || "Sin nombre";
+  const life = player.alive == null ? "" : player.alive ? badge("Vivo", "good") : badge("Muerto", "bad");
+  const role = Object.hasOwn(roleNames, player.role) ? roleNames[player.role] : player.role;
+  const group = [role, player.group_name].filter(Boolean).join(" de ");
+  const online = state.data ? onlineOf(player) : player.online;
+  const connectionText = online == null ? `<h3 class="unverified">${icon("alert")}Sin verificar</h3>
+    <p>RCon no ha podido confirmar si ${account && !account.alt ? "estás" : "el jugador está"} en línea.</p>` :
+    `<h3>${online ? "En línea" : "Desconectado"}</h3>`;
+  const event = player.last_event, activity = snapshotEvent(event);
+  const [x, z, altitude] = Array.isArray(event?.position) ? event.position : [];
+  const positionText = Number.isFinite(x) && Number.isFinite(z) ?
+    `<h3 class="profile-xy mono"><span>X ${number.format(x)}</span><span>Z ${number.format(z)}</span></h3>` +
+      (Number.isFinite(altitude) ? `<p>Altura · ${number.format(altitude)} m</p>` : "") :
+    "<h3>No disponible</h3>" + (steam !== state.me.steam64 && !has("map.view") ? "<p>Se necesita permiso para ver el mapa.</p>" : "");
+  const shortcut = cftoolsButton(steam);
+  const actions = account ? "" : actionButton("ban", "Banear", steam) + actionButton("kick", "Echar del servidor", steam);
+  return `<div class="profile-card">
+    <header class="profile-portrait${name.length > 9 ? " long-name" : ""}">
+      <svg viewBox="0 0 1000 260" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><use href="#woodland"/></svg>
+      <div><span class="profile-label">${label}</span>
+        <div class="profile-name"><h2${account ? "" : ' id="detail-title"'}>${esc(name)}</h2>${life}</div>
+        ${group ? `<p>${icon("layers")}${esc(group)}</p>` : ""}</div>
+    </header>
+    <div class="profile-facts">
+      <section><span class="profile-label">${icon("pulse")}Conexión actual</span>${connectionText}</section>
+      <section><span class="profile-label">${icon("clock")}Último evento</span><h3>${esc(activity.label)}</h3>
+        ${activity.detail ? `<p>${esc(activity.detail)}</p>` : ""}${event?.at ? `<p>${snapshotTime(event.at)}</p>` : ""}</section>
+      <section><span class="profile-label">${icon("map")}Posición del evento</span>${positionText}</section>
+    </div>
+    <div class="profile-footer"><div>${icon("user")}<span>${player.steam_name ? `Nombre en Steam · <b>${esc(player.steam_name)}</b>` :
+      `Steam64 · ${steamProfileLink(steam, focus + "-link")}`}</span>${shortcut}</div>${profileData(player, steam, focus)}</div>
+  </div>${shortcut ? '<p class="notice error cftools-error" role="alert" hidden></p>' : ""}
+  ${actions ? `<div class="actions character-actions">${actions}</div>` : ""}`;
+}
+function renderProfile(node, player, account) {
+  const opened = node.querySelector(".profile-data[open] summary")?.dataset.focus;
+  put(node, snapshotProfile(player, account));
+  const details = node.querySelector(".profile-data");
+  if (opened && details.querySelector("summary").dataset.focus === opened) details.open = true;
+}
+function emptyProfile(account) {
+  const shortcut = cftoolsButton(account.steam64);
+  return `<div class="profile-strip"><span>${icon("user")}</span><div>
+    <h2>${account.alt ? "Cuenta alternativa" : "Cuenta principal"}</h2><p>Sin personaje en este servidor</p></div>
+    ${steamProfileLink(account.steam64, "card-steam:" + account.steam64)}${shortcut}</div>` +
+    (shortcut ? '<p class="notice error cftools-error" role="alert" hidden></p>' : "");
 }
 function renderOwnSnapshot(data) {
   if (data.server_id !== server.id || data.steam64 !== state.me.steam64 || !data.accounts?.length) {
     throw new Error("La foto no corresponde a esta cuenta y servidor.");
   }
-  $("#self-updated").textContent = (server.name || server.id) + " · Foto del " + cardDate(data.updated_at);
-  put($("#self-mount"), data.accounts.map((account) =>
-    '<article class="self-account">' + characterOverview(account.player, account) +
-    (account.player ? snapshotSummary(account.player, true) : "") + "</article>").join(""));
+  put($("#self-updated"), esc(server.name || server.id) + (data.updated_at ? " · Foto del " + snapshotTime(data.updated_at) : ""));
+  // Mantener las secciones de inventario y los desplegables entre fotos del servidor.
+  const mount = $("#self-mount");
+  const layout = data.accounts.map(({ steam64, alt, player }) => {
+    const body = '<div class="profile-overview"></div><div class="profile-inventory"></div>';
+    return `<article class="self-account" data-steam="${esc(steam64)}">${alt && player ?
+      `<details class="profile-alt"><summary class="profile-strip">${icon("user")}Cuenta alternativa <b></b>${icon("chevron")}</summary>${body}</details>` : body}</article>`;
+  }).join("");
+  if (mount.renderedHTML !== layout) clearLoadouts(mount);
+  put(mount, layout);
+  data.accounts.forEach((account, index) => {
+    const article = mount.children[index], overview = article.querySelector(".profile-overview");
+    const slot = article.querySelector(".profile-inventory"), alt = article.querySelector(".profile-alt");
+    if (account.player) renderProfile(overview, account.player, account);
+    else put(overview, emptyProfile(account));
+    if (alt) {
+      put(alt.querySelector("b"), esc(account.player.name || account.steam64));
+      alt.ontoggle = () => alt.open ? mountLoadout(slot, account.steam64) : clearLoadouts(article);
+      if (!alt.open) return;
+    }
+    if (account.player || !account.alt) mountLoadout(slot, account.steam64);
+  });
 }
 function renderDetail() {
   const selected = state.selected;
   if (!selected) return;
   const { kind, id } = selected;
-  const card = server && kind === "player" ? snapshotPlayers.get(id) : selected.card;
-  $("#detail-kind").textContent = kind === "group" ? "Ficha de grupo" : "Ficha de personaje";
+  const centralPlayer = server && kind === "player" && canOpenCard(id);
+  const card = centralPlayer ? snapshotPlayers.get(id) : selected.card;
+  $("#detail-kind").textContent = kind === "group" ? "Ficha de grupo" : server ? "Ficha de jugador" : "Ficha de personaje";
   $("#detail").classList.toggle("character-drawer", kind !== "group");
-  $("#player-sections").hidden = !card;
-  if (!card) {
-    $("#detail").classList.remove("inventory-open");
-    const entry = selected.entry;
-    if (server && kind === "player" && canOpenCard(id)) {
+  $("#player-sections").hidden = !card && !centralPlayer;
+  if (centralPlayer) {
+    if (card) renderProfile($("#detail-overview"), card);
+    else {
       // Historial y chat pueden sobrevivir a la foto. Sin foto no hay acciones de moderación.
-      put($("#player-summary"), "");
+      const entry = selected.entry;
       put($("#detail-overview"), characterHero(id, entry?.name || selected.name, "") +
         '<p class="notice">No hay una ficha actual para este Steam64 en este servidor.</p>' +
         (entry ? facts([["UID de DayZ", entry.uid || unavailable, true], ["Evento", entry.text],
           ["Fecha", cardDate(entry.t)], ["Posición", position(entry.pos), true]]) : ""));
-      return;
     }
+    $("#player-tabs").hidden = true;
+    put($("#player-summary"), '<div class="profile-inventory"></div>');
+    mountLoadout($("#player-summary .profile-inventory"), id);
+    return;
+  }
+  if (!card) {
+    if (server) clearLoadouts($("#detail"));
+    $("#detail").classList.remove("inventory-open");
     const g = kind === "group" && state.data?.groups.find((item) => item.id === id);
     const flag = kind === "group" && state.map?.flags.find((item) => item.group_id === id);
     const fallback = kind === "group" ? "Grupo no disponible" : server ? "Jugador no disponible en la última foto." : selected.error || "Cargando personaje…";
@@ -1132,11 +1246,6 @@ function renderDetail() {
     return;
   }
   put($("#detail-overview"), characterOverview(card));
-  if (server) {
-    $("#player-tabs").hidden = true;
-    put($("#player-summary"), snapshotSummary(card));
-    return;
-  }
   put($("#player-summary"), characterSummary(card));
   drawCardMap(card);
   const manages = !card.self && (card.actions.includes("inventory.snapshot") && has("inventory.view") || card.actions.includes("inventory.edit") && has("inventory.edit"));
@@ -1528,6 +1637,290 @@ function inventoryCondition(item) {
   const [, tone, label] = level || [null, "unknown", "Estado desconocido"];
   return `<span class="inventory-condition ${tone}">${label}</span>`;
 }
+// Dibujos propios de las ranuras y familias de objetos del inventario de lectura.
+const gearPaths = {
+  headgear: "M3 15v-3a9 9 0 0 1 18 0v3H3Zm0 0-1 2h13l2 3h3l1-5M8 5v5m8-5v5",
+  mask: "m4 6 8 3 8-3v9l-8 6-8-6Zm4 7 4 3 4-3",
+  eyewear: "M2 9h8v4a4 4 0 0 1-8 0Zm12 0h8v4a4 4 0 0 1-8 0Zm-4 2h4M2 9l2-4m18 4-2-4",
+  body: "m9 3-5 3-2 12 4 1 2-9-1 11h10l-1-11 2 9 4-1-2-12-5-3-3 4Zm3 4v14M8 15h2m4 0h2",
+  vest: "M5 3h4q3 8 6 0h4v6l2 3-2 9H5l-2-9 2-3Zm3 7h8M5 14h14m-9 0v6m4-6v6",
+  back: "M9 5V3h6v2M5 9q0-4 4-4h6q4 0 4 4v12H5ZM3 12v7m18-7v7M8 21v-7h8v7M9 10h6",
+  armband: "m3 8 16-4 2 12-16 4Zm1 3 15-4M5 17l15-4",
+  gloves: "M7 21 3 12q-1-4 2-3l3 4V5q0-3 3-1v6-7q1-2 3 0v7-6q1-2 3 1v6-4q2-2 3 1l-1 8-3 5ZM8 18h9",
+  hips: "M2 9h7v6H2Zm13 0h7v6h-7ZM9 8h6v8H9Zm4 4h3M5 9v6m14-6v6",
+  legs: "M6 3h12l2 18h-6l-2-11-2 11H4Zm0 4h12M6 13h3m6 0h3",
+  feet: "M5 3h8v9l7 3q2 1 1 5H3v-6Zm-2 14h18M9 7h4m-4 3h4",
+  hands: "m2 16 4-3 6 1 5-4q3-1 3 2l-7 7-5 1-4 2ZM8 8l5-3 4 2-5 3Zm0 0v3m5-6V2",
+  mag: "M7 3h10v14l-2 4H7Zm3 4h4m-4 4h4m-4 4h3",
+  optic: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18Zm0 0v5m0 8v5M3 12h5m8 0h5",
+  can: "M5 6q7-5 14 0v13q-7 4-14 0Zm0 0q7 4 14 0M5 10q7 4 14 0M5 16q7 4 14 0",
+  flask: "M9 2h6v5l3 4v10H6V11l3-4Zm0 4h6M6 12h12M6 18h12",
+  aid: "M4 5h16l2 3v10l-2 2H4l-2-2V8Zm8 4v7m-3.5-3.5h7",
+  roll: "M4 12a8 8 0 1 0 16 0 8 8 0 0 0-16 0Zm5 0a3 3 0 1 0 6 0 3 3 0 0 0-6 0Zm11 0v8h-8",
+  box: "m3 7 9-4 9 4v10l-9 4-9-4Zm0 0 9 4 9-4m-9 4v10M8 5l9 4v4",
+};
+function gearIcon(key) {
+  return `<svg class="gear-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${gearPaths[key]}"/></svg>`;
+}
+function gearGlyph(item) {
+  const name = item.type;
+  if (/magazine|^mag_/i.test(name)) return "mag";
+  if (/optic|scope/i.test(name)) return "optic";
+  if (/bottle|canteen|flask/i.test(name)) return "flask";
+  if (/can$|canned/i.test(name)) return "can";
+  if (/aid|bandage|vitamin|tablet|medical/i.test(name)) return "aid";
+  if (/tape|rope|roll/i.test(name)) return "roll";
+  return "box";
+}
+const gearSlots = [
+  ["headgear", "Cabeza"], ["eyewear", "Ojos"], ["mask", "Cara"], ["back", "Espalda"],
+  ["body", "Cuerpo"], ["vest", "Chaleco"], ["armband", "Brazalete"], ["gloves", "Guantes"],
+  ["hips", "Cintura"], ["legs", "Piernas"], ["feet", "Pies"],
+];
+const gearStates = {
+  pristine: ["●", "Prístino"], worn: ["◕", "Desgastado"], damaged: ["◐", "Dañado"],
+  "badly-damaged": ["◔", "Muy dañado"], ruined: ["×", "Ruina"], unknown: ["?", "Sin estado"],
+};
+function gearItem(item, label, glyph, place) {
+  const type = String(item.type);
+  const name = type.replace(/_(?:green|olive|black|white|blue|red|grey|brown|tan|beige|camo)$/i, "")
+    .replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
+  const level = Number.isFinite(item.health01) && inventoryHealthLevels.find(([limit]) => item.health01 <= limit);
+  const tone = level ? level[1] : "unknown", [symbol, condition] = gearStates[tone];
+  const qty = inventoryQuantity(item);
+  const title = [type, label, rawInventorySlot(item), condition, inventoryHealth(item), qty,
+    place && `${cargoPosition(place)} · ${place.w} × ${place.h}`].filter(Boolean).join(" · ");
+  const coords = place ? ` data-cell="${esc([place.col, place.row, place.w, place.h].join(","))}"` : "";
+  return `<button type="button" class="gear-piece ${tone}" aria-label="${esc(title)}"${coords}>
+    ${place ? "" : `<span class="gear-label">${esc(label)}</span>`}
+    ${gearIcon(glyph)}<strong>${esc(name)}</strong>
+    <span class="gear-info"><span class="gear-health">${symbol}<span>${condition}</span></span>${qty == null ? "" : `<b>${esc(qty)}</b>`}</span>
+    </button>`;
+}
+function gearGrid(cargo, name) {
+  const { w, h } = cargo, cells = [], outside = [];
+  const valid = (n) => Number.isSafeInteger(n) && n > 0;
+  const grid = valid(w) && valid(h);
+  for (const p of cargo.items || []) {
+    const fits = grid && Number.isSafeInteger(p.col) && p.col >= 0 && Number.isSafeInteger(p.row) && p.row >= 0 && valid(p.w) && valid(p.h) &&
+      p.col + p.w <= w && p.row + p.h <= h;
+    if (fits) cells.push(gearItem(p.item, name, gearGlyph(p.item), p));
+    else outside.push(gearItem(p.item, "Fuera de rejilla", gearGlyph(p.item)));
+  }
+  return (grid ? `<div class="gear-grid" data-size="${esc(w)},${esc(h)}" role="group" aria-label="${esc(name)} · ${esc(w)} × ${esc(h)}">${cells.join("")}</div>` : "") +
+    (outside.length ? `<p class="notice warn">Hay objetos fuera de la rejilla indicada.</p><div class="gear-extras">${outside.join("")}</div>` : "");
+}
+// Solo se aplican números enteros comprobados. No se emiten estilos en el HTML.
+function positionGear(root) {
+  for (const board of $$(".gear-grid", root)) {
+    const [w, h] = board.dataset.size.split(",");
+    board.style.setProperty("--cols", w);
+    board.style.setProperty("--rows", h);
+    for (const cell of board.children) {
+      const [x, y, width, height] = cell.dataset.cell.split(",").map(Number);
+      cell.style.gridColumn = `${x + 1} / span ${width}`;
+      cell.style.gridRow = `${y + 1} / span ${height}`;
+    }
+  }
+}
+function gearPhoto(photo) {
+  const slots = new Map(), extra = [], packs = [], accessories = [];
+  let partial = photo.truncated;
+  const aliases = new Map([["head", "headgear"], ["face", "mask"], ["eyes", "eyewear"], ["belt", "hips"]]);
+  for (const item of photo.attachments || []) {
+    const raw = rawInventorySlot(item).toLowerCase(), key = aliases.get(raw) || raw;
+    if (gearSlots.some(([slot]) => slot === key) && !slots.has(key)) slots.set(key, item);
+    else extra.push(item);
+  }
+  if (photo.hands) slots.set("hands", photo.hands);
+  function contents(item, label, glyph) {
+    partial ||= item.truncated;
+    const children = item.attachments || [];
+    const extras = children.length ? `<div class="gear-extras">${children.map((child) =>
+      gearItem(child, inventorySlot(child), gearGlyph(child))).join("")}</div>` : "";
+    const name = String(item.type).replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
+    if (item.cargo) {
+      const { w, h } = item.cargo;
+      packs.push(`<section class="gear-pack"><h4>${gearIcon(glyph)}<span>${esc(label)} <b>${esc(name)}</b></span>
+        <span class="mono">${esc(w)} × ${esc(h)}</span></h4>${extras}${gearGrid(item.cargo, name)}</section>`);
+    } else if (extras) {
+      accessories.push(`<section class="gear-accessories"><h4>Accesorios · ${esc(name)}</h4>${extras}</section>`);
+    }
+    for (const child of children) contents(child, inventorySlot(child), gearGlyph(child));
+    for (const cell of item.cargo?.items || []) contents(cell.item, name, gearGlyph(cell.item));
+  }
+  for (const [key, label] of [["hands", "En las manos"], ...gearSlots]) {
+    const item = slots.get(key);
+    if (item) contents(item, label, key);
+  }
+  for (const item of extra) contents(item, inventorySlot(item), gearGlyph(item));
+  const equipped = [...gearSlots, ["hands", "En las manos"]].map(([key, label]) => {
+    const item = slots.get(key);
+    return item ? gearItem(item, label, key) :
+      `<div class="gear-empty"><span class="gear-label">${label}</span>${gearIcon(key)}<span>${partial ? "Sin confirmar" : "Vacía"}</span></div>`;
+  });
+  const others = extra.length ? `<section class="gear-accessories"><h4>Otros</h4><div class="gear-extras">${extra.map((item) =>
+    gearItem(item, rawInventorySlot(item) || "Otros", gearGlyph(item))).join("")}</div></section>` : "";
+  const legend = Object.entries(gearStates).filter(([key]) => key !== "unknown").map(([key, [symbol, label]]) =>
+    `<span class="${key}"><b>${symbol}</b>${label}</span>`).join("");
+  return `${partial ? '<p class="notice warn">Foto incompleta. Pueden faltar objetos o accesorios.</p>' : ""}
+    <div class="gear-layout"><div class="gear-equipped">
+      <h3 class="profile-label">${icon("user")}Equipo</h3>
+      <div class="gear-board"><div class="gear-figure" aria-hidden="true"><svg viewBox="0 0 180 430"><use href="#loadout-survivor"/></svg></div>
+        ${equipped.join("")}</div>
+      ${accessories.join("")}${others}<div class="gear-legend">${legend}</div>
+    </div><div class="gear-cargo"><h3 class="profile-label">${icon("layers")}Contenedores</h3>
+      ${packs.join("") || '<p class="muted">Sin contenedores visibles.</p>'}
+    </div></div>`;
+}
+function bindGearTips(node, signal) {
+  const tip = node.querySelector(".gear-tip");
+  let piece;
+  function hide() { tip.hidden = true; piece = null; }
+  function positionTip() {
+    if (!piece || tip.hidden) return;
+    const r = piece.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > innerHeight || !piece.isConnected) { hide(); return; }
+    const x = Math.min(innerWidth - tip.offsetWidth - 14, r.left + (r.width - tip.offsetWidth) / 2);
+    const y = r.top - tip.offsetHeight - 8;
+    tip.style.left = Math.max(8, x) + "px";
+    tip.style.top = Math.min(innerHeight - tip.offsetHeight - 8, y >= 60 ? y : r.bottom + 8) + "px";
+  }
+  function show(event) {
+    if (event.target === tip) return;
+    piece = event.target.closest(".gear-piece");
+    if (!piece) { hide(); return; }
+    put(tip, esc(piece.getAttribute("aria-label")));
+    tip.hidden = false;
+    positionTip();
+  }
+  node.addEventListener("focusin", show, { signal });
+  node.addEventListener("focusout", hide, { signal });
+  node.addEventListener("pointerover", show, { signal });
+  node.addEventListener("pointerleave", hide, { signal });
+  node.addEventListener("click", show, { signal });
+  node.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !tip.hidden) { event.preventDefault(); hide(); }
+  }, { signal });
+  window.addEventListener("scroll", positionTip, { capture: true, signal });
+  window.addEventListener("resize", positionTip, { signal });
+}
+// Cada ficha es dueña de sus peticiones y de un único plazo, independiente del refresco de /state.
+function stopGearPoll(view) {
+  clearInterval(view.timer);
+  clearTimeout(view.timeout);
+  view.timer = null;
+}
+function disposeLoadout(node) {
+  if (!node.loadout) return;
+  stopGearPoll(node.loadout);
+  node.loadout.controller.abort();
+  node.loadout = null;
+  put(node, "");
+}
+function clearLoadouts(root) {
+  for (const node of $$(".profile-inventory", root)) disposeLoadout(node);
+}
+function mountLoadout(node, steam) {
+  if (!validSteam(steam) || !node.isConnected) return;
+  const path = playerPath(steam, "inventory");
+  if (node.loadout?.path === path) {
+    const view = node.loadout;
+    if (!view.timer && !view.expired && !node.hidden) view.read();
+    return;
+  }
+  disposeLoadout(node);
+  const view = node.loadout = { path, controller: new AbortController(), read: () => update(false) };
+  const { signal } = view.controller;
+  node.hidden = false;
+  put(node, `<section class="loadout" aria-label="Inventario">
+    <div class="gear-heading"><h2>${icon("backpack")}Inventario</h2><span class="gear-stamp"></span>
+      <button type="button" class="button gear-refresh" hidden>${icon("refresh")}Pedir foto nueva</button></div>
+    <p class="gear-status" role="status">Cargando inventario…</p>
+    <div class="gear-content"></div><div class="gear-tip" role="tooltip" hidden></div></section>`);
+  const button = node.querySelector(".gear-refresh"), stamp = node.querySelector(".gear-stamp");
+  const content = node.querySelector(".gear-content"), status = node.querySelector(".gear-status");
+  bindGearTips(node, signal);
+  button.onclick = () => update(true);
+
+  function message(text, warn = false) {
+    status.classList.toggle("warn", warn);
+    status.hidden = !text;
+    put(status, (text ? icon(warn ? "alert" : "clock") : "") + esc(text));
+  }
+  function waitForPhoto() {
+    message("Pidiendo foto…");
+    if (view.timer) return;
+    view.deadline = Date.now() + 120000;
+    view.timer = setInterval(() => {
+      if (Date.now() < view.deadline) view.read();
+    }, 5000);
+    view.timeout = setTimeout(() => {
+      stopGearPoll(view);
+      view.expired = true;
+      view.inflight?.abort();
+      button.disabled = false;
+      message("La foto sigue pendiente. Se ha detenido la consulta tras dos minutos.", true);
+    }, 120000);
+  }
+  async function update(post) {
+    if (signal.aborted || (post && (button.hidden || button.disabled))) return;
+    if (view.inflight) {
+      if (post) view.refreshRequested = true;
+      return;
+    }
+    const controller = view.inflight = new AbortController();
+    if (post) { view.expired = false; button.disabled = true; message("Pidiendo foto…"); }
+    try {
+      const result = await request(post ? path + "/snapshot" : path, post ? {} : undefined, post ? "POST" : "GET",
+        AbortSignal.any([signal, controller.signal]));
+      if (signal.aborted || controller.signal.aborted) return;
+      if (post) { waitForPhoto(); return; }
+      const { photo, source_mod, taken_at, can_refresh, pending } = result;
+      if (result.steam64 !== steam || (photo?.player?.steam64 && photo.player.steam64 !== steam)) {
+        throw new Error("La foto no corresponde al jugador.");
+      }
+      button.hidden = can_refresh !== true;
+      put(stamp, photo ? [snapshotTime(taken_at || photo.taken_at), esc(source_mod)].filter(Boolean).join(" · ") : "");
+      const html = photo ? gearPhoto(photo) :
+        `<p class="gear-absent">${icon("inbox")}Sin foto de inventario: se guarda al desconectarse</p>`;
+      if (content.renderedHTML !== html) {
+        node.querySelector(".gear-tip").hidden = true;
+        put(content, html);
+        positionGear(content);
+      }
+      if (pending) waitForPhoto();
+      else { stopGearPoll(view); message(""); }
+    } catch (error) {
+      if (signal.aborted || controller.signal.aborted) return;
+      if (error.status === 403) {
+        stopGearPoll(view);
+        view.controller.abort();
+        node.hidden = true;
+        put(node, "");
+        return;
+      }
+      if (!post) {
+        button.hidden = true;
+        put(content, "");
+        put(stamp, "");
+        node.querySelector(".gear-tip").hidden = true;
+      }
+      const warning = {
+        409: "No hay canal disponible para pedir una foto nueva.",
+        429: "Espera 30 segundos entre solicitudes de foto.",
+        503: "Agente sin conexión. El inventario no está disponible.",
+      };
+      message(warning[error.status] || "No se pudo consultar el inventario.", true);
+    } finally {
+      if (view.inflight === controller) view.inflight = null;
+      button.disabled = !!view.timer;
+      if (view.refreshRequested) { view.refreshRequested = false; update(true); }
+    }
+  }
+  view.read();
+}
+
 function containedLabel(view, entry) {
   const n = entry.contained;
   const partial = view.photo.data.truncated || entry.partial;
@@ -3373,7 +3766,8 @@ async function loadView(name, retryImage = false) {
   } catch (error) {
     if (sequence !== viewRequests[name]) return;
     if (name === "self") {
-      $("#self-updated").textContent = "";
+      clearLoadouts($("#self-mount"));
+      put($("#self-updated"), "");
       const message = error.status === 503 ? "Todavía no hay una foto de este servidor." :
         error.status === 404 ? "Esta sesión no tiene una cuenta de Steam asociada." : error.message;
       put($("#self-mount"), '<p class="notice error" role="status">' + esc(message) + "</p>");
@@ -3472,6 +3866,13 @@ async function refresh(retryImage = false) {
 }
 function switchTab(name, load = true) {
   if (!allowedView(name)) return;
+  if (server && state.tab === "self" && name !== "self") {
+    viewRequests.self++;
+    $("#tab-self").removeAttribute("aria-busy");
+    clearLoadouts($("#self-mount"));
+    put($("#self-mount"), "");
+    put($("#self-updated"), "");
+  }
   if (!server && name === "self" && state.selected?.kind !== "self") selectOwnCard();
   if (name !== "self" && state.selected?.kind === "self") {
     state.selected = null;
@@ -3742,6 +4143,13 @@ function setup() {
     openIncident(item, link);
   });
   document.addEventListener("click", (event) => {
+    const copy = event.target.closest("[data-copy-id]");
+    if (copy) {
+      if (navigator.clipboard) navigator.clipboard.writeText(copy.dataset.copyId)
+        .then(() => toast("Copiado al portapapeles."), () => toast("Selecciona y copia el identificador manualmente."));
+      else toast("Selecciona y copia el identificador manualmente.");
+      return;
+    }
     const cftools = event.target.closest("button[data-cftools]");
     if (cftools) { openCftools(cftools); return; }
     const link = event.target.closest("button[data-card]");
@@ -3763,6 +4171,7 @@ function setup() {
     dialog.addEventListener("close", () => {
       if (dialog.open) return; // Un cierre anterior puede llegar después de reabrir la ficha.
       if (dialog === $("#detail")) {
+        if (server) clearLoadouts(dialog);
         state.selected = null;
         put($("#detail-overview"), "");
         if (!server && state.tab === "self") { selectOwnCard(); loadCard(state.selected); }
