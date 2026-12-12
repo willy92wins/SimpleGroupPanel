@@ -89,6 +89,34 @@ dedicado no trae las teselas):
 sgpanel-server.exe map-from-game --out chernarus.png --max-size 4096
 ```
 
+### Perfil de CFTools (opcional)
+
+La ficha de un jugador puede llevar un atajo a su perfil de CFTools. Hace falta una aplicación
+registrada en <https://developer.cftools.cloud>:
+
+1. Crea la aplicación y copia su **application id** y su **secret**.
+2. Déjalos en variables de entorno de la **máquina del central** (nunca en `panel.toml`):
+
+```powershell
+[Environment]::SetEnvironmentVariable("SGPANEL_CFTOOLS_APPLICATIONID", "<application id>", "Machine")
+[Environment]::SetEnvironmentVariable("SGPANEL_CFTOOLS_SECRET", "<secret>", "Machine")
+```
+
+3. Actívalo en el `panel.toml` del central y reinícialo:
+
+```toml
+[central.cftools]
+enabled = true
+```
+
+Si son otras variables las que tienen los valores, se cambian con `application_id_env` y
+`secret_env`; esas tres claves son las únicas que admite la sección (`check-config` rechaza
+cualquier otra). Con la función lista, `GET /api/me` del central devuelve `"cftools": true` y la
+ficha enseña el botón; si falta cualquiera de las dos variables, queda apagada (la ruta responde
+503 y el botón no aparece). Las credenciales no se escriben nunca en el TOML, en el log ni en una
+respuesta; las consultas se cachean (24 h si CFTools conoce la cuenta, 1 h si no) y el token se
+renueva solo cuando CFTools lo da por vencido.
+
 En modo central no hace falta `[dayz]` ni `[rcon]`. Comprueba la configuración antes de arrancar:
 
 ```powershell

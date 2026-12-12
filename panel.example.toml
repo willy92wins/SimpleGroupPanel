@@ -77,3 +77,13 @@ retention_days = 180
 "Bidones" = ["Barrel_*"]
 "Cajas" = ["WoodenCrate", "*Crate*"]
 "Cofres" = ["SeaChest", "*Chest*"]
+
+[central.cftools]
+# BRIEF v2.1: atajo al perfil de CFTools desde la ficha del jugador. Solo tiene
+# efecto con [role] mode = "central"; en 1.x la sección se ignora. Las
+# credenciales NO se escriben aquí: la aplicación se crea en
+# developer.cftools.cloud y sus dos valores van a las variables de entorno de la
+# máquina del central (mira docs/INSTALAR-2.0.md).
+enabled = false
+application_id_env = "SGPANEL_CFTOOLS_APPLICATIONID"
+secret_env = "SGPANEL_CFTOOLS_SECRET"

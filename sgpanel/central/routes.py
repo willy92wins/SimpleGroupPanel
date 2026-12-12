@@ -2,7 +2,9 @@
 
 Todo cuelga del servidor: `/api/state`, `/api/map`, etc. de 1.x responden 404
 con `{"detail": "use /api/servers/{id}/…"}` (el panel central no tiene un
-servidor «propio»).
+servidor «propio»). Las dos excepciones no hablan de un servidor o no existían
+en 1.x: `GET /api/servers/{id}/me/card` (ficha propia en ese servidor, BRIEF
+v2.1 §1) y `GET /api/cftools/{steam64}` (perfil de CFTools, §2).
 
 Permisos: los mismos que las rutas 1.x equivalentes (`players.view`/`map.view`
 en el estado y el mapa, `players.ban` en bans, `players.kick`/`players.ban` en
@@ -19,7 +21,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from .. import audit, names
+from .. import audit, names, users
+from ..config import STEAM64_RE
 from ..deps import (
     Principal,
     current_principal,
@@ -32,7 +35,10 @@ from ..deps import (
 from ..routes.orders import actor_text
 from ..routes.state import me_payload, strip_positions
 from ..sources.serverlog import CATEGORIES
+from .cftools import CftoolsError, profile_url
 from .commands import BOT_ONLY_KINDS, InvalidCommand, command_perm
+# El mismo formato ISO 8601 UTC con `Z` que `last_snapshot_at` (una sola regla).
+from .store import _iso as snapshot_iso
 
 router = APIRouter()
 
@@ -225,15 +231,14 @@ async def api_servers(
 # -- estado ------------------------------------------------------------------
 
 
-def _fill_state(central: Any, server_id: str, snap: dict[str, Any]) -> dict[str, Any]:
-    """Estado de la foto con lo que solo sabe el central: nombres, fotos y contadores.
+def _fill_players(central: Any, state: dict[str, Any]) -> None:
+    """Rellena `steam_name`/`avatar_url`/`name` de `state.players` (in situ).
 
-    `state.players[].steam_name`/`avatar_url` los rellena el central (`users`),
+    `state.players[].steam_name`/`avatar_url` los pone el central (`users`),
     igual que `Panel.build_state` (app.py:613); el nombre visible se recalcula
-    con la regla única de `names.resolve` (DayZ primero, si no Steam).
+    con la regla única de `names.resolve` (DayZ primero, si no Steam). Lo
+    comparten el estado del servidor y la ficha propia del BRIEF v2.1 §1.
     """
-    raw = snap.get("state")
-    state: dict[str, Any] = copy.deepcopy(raw) if isinstance(raw, dict) else {}
     profiles = central.steam_profiles()
     for player in state.get("players") or []:
         if not isinstance(player, dict):
@@ -244,6 +249,13 @@ def _fill_state(central: Any, server_id: str, snap: dict[str, Any]) -> dict[str,
         player.update(
             names.resolve(dayz, profile.get("name", ""), profile.get("avatar_url", ""))
         )
+
+
+def _fill_state(central: Any, server_id: str, snap: dict[str, Any]) -> dict[str, Any]:
+    """Estado de la foto con lo que solo sabe el central: nombres, fotos y contadores."""
+    raw = snap.get("state")
+    state: dict[str, Any] = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+    _fill_players(central, state)
     state["incidents"] = central.store.incident_counts(server_id)
     status = central.server_status(server_id)
     state["server_id"] = server_id
@@ -275,6 +287,111 @@ async def api_server_state(
     if not principal.has("map.view"):
         strip_positions(state)
     return JSONResponse(state)
+
+
+# -- ficha propia ------------------------------------------------------------
+
+
+def _photo_players(central: Any, snap: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """`steam64 -> entrada` de `state.players` de la foto, ya con los nombres.
+
+    Es la entrada tal cual la publica el agente (`_fill_players` solo le añade
+    los nombres): sus claves son las de la ficha de 1.x (`alive`, `online`,
+    `group_id`/`group_name`/`role`, `last_event` con su `position`…). Lo que la
+    foto no traiga no se inventa: no se completa con `sgpanel/card.py`.
+    """
+    raw = snap.get("state")
+    rows = raw.get("players") if isinstance(raw, dict) else None
+    state: dict[str, Any] = {
+        "players": copy.deepcopy(rows) if isinstance(rows, list) else []
+    }
+    _fill_players(central, state)
+    found: dict[str, dict[str, Any]] = {}
+    for player in state["players"]:
+        if not isinstance(player, dict):
+            continue
+        steam64 = str(player.get("steam64") or "").strip()
+        if steam64 and steam64 not in found:
+            found[steam64] = player
+    return found
+
+
+@router.get("/api/servers/{server_id}/me/card")
+async def api_server_my_card(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Ficha propia en ese servidor (BRIEF v2.1 §1): política `self`, sin auditoría.
+
+    No hay parámetro para pedir la de otro: la cuenta sale **siempre** de la
+    sesión y, tras ella, solo sus alternativas **declaradas por ella**
+    (`users.alts_of`). `users.linked_accounts` incluiría además a quien declaró
+    esta cuenta como alternativa suya, y eso son datos de otra persona que
+    `players.view` no autoriza aquí.
+    """
+    server = _server_or_404(request, server_id)
+    own = str(principal.steam64 or "").strip()
+    if not own:
+        # Acceso de emergencia o modo contraseña: la sesión no tiene cuenta propia.
+        raise HTTPException(404, "esta sesión no tiene Steam64")
+    central = _central(request)
+    snap = central.store.latest(server.id)
+    if snap is None:
+        raise HTTPException(503, "sin fotografía de ese servidor")
+    players = _photo_players(central, snap)
+
+    def account(steam64: str, alt: bool) -> dict[str, Any]:
+        entry = copy.deepcopy(players.get(steam64))
+        if entry is not None and steam64 != own and not principal.has("map.view"):
+            # Posiciones ajenas (§8): la alternativa es otra cuenta de juego, así
+            # que su `position` solo viaja con `map.view`. La propia no: la ficha
+            # propia de 1.x enseña dónde estás sin pedir `map.view`.
+            entry = strip_positions({"players": [entry]})["players"][0]
+        return {"steam64": steam64, "alt": alt, "player": entry}
+
+    accounts = [account(own, False)]
+    accounts.extend(
+        account(steam64, True)
+        for steam64 in users.alts_of(get_config(request).db_path, own)
+    )
+    return JSONResponse(
+        {
+            "server_id": server.id,
+            "steam64": own,
+            "updated_at": snapshot_iso(snap.get("received_at")),
+            "accounts": accounts,
+        }
+    )
+
+
+# -- perfil de CFTools -------------------------------------------------------
+
+
+@router.get("/api/cftools/{steam64}")
+async def api_cftools_profile(
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Atajo al perfil de CFTools: `players.view` o el propio Steam64 (BRIEF v2.1 §2).
+
+    Los códigos son los del contrato: 400 Steam64 inválido, 403 sin permiso,
+    404 CFTools no conoce la cuenta, 502 CFTools falló (o devolvió un id que no
+    encaja con `^[0-9a-f]{24}$`), 503 desactivado / sin variables / 429.
+    """
+    if not STEAM64_RE.match(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    own = str(principal.steam64 or "").strip()
+    if steam64 != own and not principal.has("players.view"):
+        raise HTTPException(403, "permiso requerido: players.view")
+    client = _central(request).cftools
+    try:
+        # La consulta es HTTP: fuera del bucle de eventos.
+        cftools_id = await asyncio.to_thread(client.lookup, steam64)
+    except CftoolsError as exc:
+        raise HTTPException(exc.status_code, exc.detail) from None
+    return JSONResponse({"url": profile_url(cftools_id)})
 
 
 # -- mapa --------------------------------------------------------------------
