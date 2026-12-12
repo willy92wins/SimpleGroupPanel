@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Crea la cuenta de servicio del panel, le da acceso solo a lo que necesita y
   registra la tarea que arranca el panel con esa cuenta.
@@ -13,9 +13,11 @@
        Programador de tareas. No guarda ninguna contrasena en ningun sitio:
        la tarea se registra con logon S4U («no guardar contrasena»).
     2. Concede ACL solo sobre lo que el panel necesita: la carpeta de
-       instalacion (lectura y ejecucion), la carpeta de datos (escritura:
-       panel.db, backups, log), el perfil del servidor DayZ (lectura) y la
-       carpeta del mod para las ordenes y players.db (escritura).
+       instalacion (lectura y ejecucion), el propio panel.toml (lectura
+       explicita: el instalador V2 le quita la herencia), la carpeta de datos
+       (escritura: panel.db, backups, log), el perfil del servidor DayZ
+       (lectura) y la carpeta del mod para las ordenes y players.db
+       (escritura).
     3. Registra (o reemplaza) la tarea programada que arranca el panel al
        iniciar Windows con esa cuenta y lo reinicia si se cae.
 
@@ -42,6 +44,12 @@
 .PARAMETER NoTask
   Crea la cuenta y las ACL, pero no registra la tarea.
 
+.PARAMETER Password
+  Registra la tarea guardando la contrasena de la cuenta (logon con contrasena) en vez
+  de S4U. La contrasena se pide con Read-Host -AsSecureString: no hay parametro para
+  pasarla en claro. Es la alternativa cuando el registro con S4U da «Acceso denegado».
+  Si la cuenta la creo este script, se le pone la contrasena indicada.
+
 .PARAMETER Uninstall
   Quita la tarea programada. La cuenta y las ACL se conservan.
 
@@ -65,6 +73,7 @@ param(
     [string]$DataDir,
     [string]$TaskName = "SimpleGroupPanel",
     [switch]$NoTask,
+    [switch]$Password,
     [switch]$Uninstall,
     [switch]$DryRun
 )
@@ -110,8 +119,11 @@ function Ensure-ServiceAccount([string]$Name) {
     $secure = ConvertTo-SecureString $plain -AsPlainText -Force
     $plain = $null
     New-LocalUser -Name $Name -Password $secure -PasswordNeverExpires -UserMayNotChangePassword `
-        -AccountNeverExpires -Description "Cuenta de servicio del SimpleGroup Panel (sin sesion interactiva)" | Out-Null
+        -AccountNeverExpires -Description "Cuenta de servicio de SimpleGroup Panel" | Out-Null
     $secure = $null
+    # La contraseña de la cuenta recién creada es aleatoria y no se guarda: si se registra
+    # la tarea con contraseña (-Password) hay que ponerle la que se pida (ver Register-PanelTask).
+    $script:AccountCreated = $true
 
     $sid = ConvertTo-AccountSid $Name
     if (-not $sid) { Stop-Script "No se pudo crear la cuenta '$Name'." }
@@ -260,28 +272,94 @@ function Register-PanelTask {
 
     $log = Join-Path $script:DataDirResolved "panel.log"
     $command = '/c ""' + $exe + '" --config "' + $config + '" >> "' + $log + '" 2>&1"'
+    $description = "SimpleGroup Panel como cuenta de servicio (loopback, detras de Caddy)"
 
-    Write-Step "Registrando la tarea '$TaskName' con la cuenta '$Account' (sin contrasena, S4U)"
     $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument $command -WorkingDirectory $InstallDir
     $trigger = New-ScheduledTaskTrigger -AtStartup
-    # S4U = «no guardar contrasena»: la cuenta no tiene contrasena util y la
-    # tarea solo accede a recursos locales (el panel no usa credenciales de red).
-    $principal = New-ScheduledTaskPrincipal -UserId $Account -LogonType S4U -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
 
+    # La tarea anterior NO se borra antes de registrar la nueva. Si el registro falla (con
+    # S4U lo tipico es «Acceso denegado»), el servidor tiene que seguir con la tarea que
+    # tenia: se guarda su definicion para poder restaurarla.
+    $previousXml = $null
     if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        try { $previousXml = Export-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
+        catch { Write-Warn "No se pudo exportar la tarea actual '$TaskName' ($($_.Exception.Message)); si el registro falla habra que registrarla a mano." }
     }
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
-        -Description "SimpleGroup Panel como cuenta de servicio (loopback, detras de Caddy)" | Out-Null
+
+    if ($Password) {
+        # Alternativa documentada al S4U: la tarea guarda la contraseña de la cuenta. Se
+        # pide con Read-Host -AsSecureString: no hay parámetro con la contraseña en claro.
+        $secure = Read-Host -AsSecureString "Contrasena de la cuenta local '$Account'"
+        if ($secure.Length -eq 0) { Stop-Script "Contrasena vacia: no se registra la tarea." }
+        if ($script:AccountCreated) {
+            # La cuenta creada por este script nace con una contraseña aleatoria que no se
+            # guarda; para el logon con contraseña se le pone la que se acaba de pedir.
+            Set-LocalUser -Name $Account -Password $secure
+            Write-Info "Contrasena de '$Account' igual a la indicada (solo la usa el Programador de tareas)."
+        }
+        Write-Step "Registrando la tarea '$TaskName' con la cuenta '$Account' y contrasena"
+        try {
+            Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -User $Account -Password $secure `
+                -RunLevel Limited -Settings $settings -Description $description -Force -ErrorAction Stop | Out-Null
+        } catch {
+            $why = $_.Exception.Message
+            Restore-PanelTask $previousXml
+            Write-Host "ERROR: no se pudo registrar la tarea '$TaskName' con la cuenta '$Account': $why" -ForegroundColor Red
+            Write-Host "  La cuenta necesita «Iniciar sesion como tarea por lotes» (secpol.msc > Asignacion de derechos de usuario)."
+            Write-Host "  Si la cuenta no existe o la contrasena no es la suya, corrigelo y vuelve a ejecutar el script."
+            exit 1
+        }
+        $secure = $null
+    } else {
+        # S4U = «no guardar contrasena»: la cuenta no tiene contrasena util y la
+        # tarea solo accede a recursos locales (el panel no usa credenciales de red).
+        $principal = New-ScheduledTaskPrincipal -UserId $Account -LogonType S4U -RunLevel Limited
+        Write-Step "Registrando la tarea '$TaskName' con la cuenta '$Account' (sin contrasena, S4U)"
+        try {
+            Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+                -Description $description -Force -ErrorAction Stop | Out-Null
+        } catch {
+            $why = $_.Exception.Message
+            Restore-PanelTask $previousXml
+            Write-Host "ERROR: no se pudo registrar la tarea '$TaskName' con la cuenta '$Account' y logon S4U («no guardar contrasena»): $why" -ForegroundColor Red
+            Write-Host "  Con «Acceso denegado» casi siempre falta el derecho «Iniciar sesion como tarea por lotes»:"
+            Write-Host "    secpol.msc > Seguridad local > Asignacion de derechos de usuario > «Iniciar sesion como tarea por lotes»."
+            Write-Host "  Alternativa: registra la tarea con la contrasena de la cuenta ejecutando otra vez con -Password"
+            Write-Host "  (te la pedira con Read-Host -AsSecureString; no hay parametro para pasarla en claro)."
+            if ($previousXml) { Write-Host "  La tarea anterior '$TaskName' se ha restaurado." } else { Write-Host "  No habia tarea anterior que restaurar." }
+            exit 1
+        }
+    }
 
     Start-ScheduledTask -TaskName $TaskName
-    $state = (Get-ScheduledTask -TaskName $TaskName).State
+    $state = "Unknown"
+    for ($i = 0; $i -lt 5; $i++) {
+        $state = (Get-ScheduledTask -TaskName $TaskName).State
+        if ($state -eq "Running" -or $state -eq "Queued") { break }
+        Start-Sleep -Seconds 1
+    }
     Write-Info "Tarea '$TaskName' registrada y arrancada; estado: $state"
+    if ($state -eq "Queued") {
+        Write-Info "Esta en cola: el Programador la arrancara en cuanto pueda."
+        return
+    }
     if ($state -ne "Running") {
-        Write-Warn "La tarea no esta en marcha. Revisa $(Join-Path $script:DataDirResolved 'panel.log') y que '$Account' tenga 'Iniciar sesion como tarea por lotes'."
+        Write-Host "ERROR: la tarea '$TaskName' no esta en marcha (estado: $state)." -ForegroundColor Red
+        Write-Host "  Revisa $(Join-Path $script:DataDirResolved 'panel.log') y que '$Account' tenga «Iniciar sesion como tarea por lotes»."
+        exit 1
+    }
+}
+
+# Vuelve a dejar la tarea que habia antes si el registro de la nueva falla.
+function Restore-PanelTask([string]$Xml) {
+    if (-not $Xml) { return }
+    try {
+        Register-ScheduledTask -TaskName $TaskName -Xml $Xml -Force -ErrorAction Stop | Out-Null
+        Write-Info "Se ha restaurado la tarea anterior '$TaskName'."
+    } catch {
+        Write-Warn "No se pudo restaurar la tarea anterior '$TaskName' ($($_.Exception.Message)). Registrala a mano."
     }
 }
 
@@ -302,6 +380,7 @@ function Show-Plan {
     Write-Info "Cuenta: crear si no existe; sin contrasena guardada; sin inicio de sesion interactivo"
     Write-Info "Derechos: SeBatchLogonRight, SeDenyInteractiveLogonRight, SeDenyRemoteInteractiveLogonRight"
     Write-Info "ACL lectura+ejecucion: $InstallDir"
+    Write-Info "ACL lectura: $(Join-Path $InstallDir 'panel.toml') (explicita: el instalador V2 le quita la herencia)"
     Write-Info "ACL escritura: $($script:DataDirResolved)"
     if ($ProfileDir) {
         Write-Info "ACL lectura: $ProfileDir (recursivo: SimpleGroup, events, .ADM)"
@@ -316,13 +395,19 @@ function Show-Plan {
     }
     if ($NoTask) {
         Write-Info "Tarea '$TaskName': no se registra (-NoTask)"
+    } elseif ($Password) {
+        Write-Info "Tarea '$TaskName': cuenta '$Account' con logon por contrasena (se pide con Read-Host), al iniciar Windows"
     } else {
-        Write-Info "Tarea '$TaskName': cuenta '$Account', al iniciar Windows, reinicio a los 1 min, ejecucion ilimitada"
+        Write-Info "Tarea '$TaskName': cuenta '$Account', logon S4U (sin contrasena), al iniciar Windows, reinicio a los 1 min, ejecucion ilimitada"
     }
     Write-Info "No se toca el firewall ni Caddy (ver deploy/DEPLOY.md)."
 }
 
 function Invoke-Main {
+    # Sin esto, un Register-ScheduledTask que falla sigue el guion y el script acababa
+    # diciendo «Hecho» con codigo 0 y la tarea anterior ya borrada.
+    $ErrorActionPreference = "Stop"
+
     if ($Uninstall) {
         if (-not (Test-Admin)) { Stop-Script "Ejecuta esta PowerShell como administrador para quitar la tarea." }
         Remove-PanelTask
@@ -346,6 +431,14 @@ function Invoke-Main {
 
     Write-Step "Permisos: solo lo que el panel necesita"
     Grant-PathAcl -Path $InstallDir -AccountSid $sid -Rights "RX"
+    # El instalador V2 deja panel.toml con /inheritance:r (solo Administradores y SYSTEM):
+    # lo que se concede a la carpeta no llega al fichero, asi que se da de forma explicita.
+    $panelToml = Join-Path $InstallDir "panel.toml"
+    if (Test-Path -LiteralPath $panelToml) {
+        Grant-PathAcl -Path $panelToml -AccountSid $sid -Rights "R" -File
+    } else {
+        Write-Warn "No existe ${panelToml}: cuando exista, repite este script (la cuenta necesita leerlo)."
+    }
     Grant-PathAcl -Path $script:DataDirResolved -AccountSid $sid -Rights "M"
     if ($ProfileDir) {
         Grant-PathAcl -Path $ProfileDir -AccountSid $sid -Rights "RX"

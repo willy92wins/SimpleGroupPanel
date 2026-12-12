@@ -24,6 +24,8 @@ se ponen las cookies y se audita.
 
 from __future__ import annotations
 
+import logging
+
 import asyncio
 import threading
 import time
@@ -71,6 +73,7 @@ def _page(title: str, body: str, *, refresh: str | None = None) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"{meta_refresh}"
         f"<title>{title} · Nexo</title>"
+        '<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">'
         '<link rel="stylesheet" href="/static/login.css"></head>\n'
         '<body><main class="login">'
         '<header class="brand"><h1>Panel de control <span>·</span> Nexo</h1></header>'
@@ -385,8 +388,10 @@ def _refresh_name(request: Request, steam64: str, now: float) -> None:
         names.refresher_for(request.app.state, get_config(request).db_path).refresh(
             [steam64], now
         )
-    except Exception:  # noqa: BLE001 - el nombre es un extra: el login ya está hecho
-        pass
+    except Exception as exc:  # noqa: BLE001 - el nombre es un extra: el login ya está hecho
+        logging.getLogger(__name__).warning(
+            "No se pudo lanzar la consulta del nombre de Steam: %s", type(exc).__name__
+        )
 
 
 def _require_steam(request: Request) -> None:

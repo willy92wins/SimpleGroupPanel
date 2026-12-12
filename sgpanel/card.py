@@ -2,8 +2,9 @@
 
 Un solo contrato para `GET /api/me/card` y `GET /api/players/{steam64}/card`.
 El servidor **omite** los bloques que la sesión no puede ver y no encola nada al
-mod: el equipo sale siempre de la foto guardada (`sources/snapshots.read_saved`
-o la última de `inventory_photos`), nunca de una orden `inventory_snapshot`.
+mod: el equipo sale siempre de la foto guardada (`sources/inventorysource.read_photo`
+—StorageLogger primero, SimpleGroup después— o la última de `inventory_photos`),
+nunca de una orden `inventory_snapshot`.
 
 Decisiones de este módulo (las que la spec deja abiertas):
 
@@ -64,10 +65,12 @@ from .config import STEAM64_RE, Config
 from .deps import Principal
 from .sources import admstore
 from .sources import groups as groups_source
-from .sources import playersdb, snapshots
+from .sources import inventorysource, playersdb
 
 #: §8: la foto deja de ser fiable a los 7 días.
 STALE_AFTER_SECONDS = 7 * 86400.0
+#: Corte del recorrido de `scrub_positions`: por encima, contenedor vacío.
+MAX_PROJECTION_DEPTH = inventory.MAX_JSON_DEPTH
 #: Ventana de `stats_30d` y de `build_blocked_30d`.
 STATS_WINDOW_SECONDS = 30 * 86400.0
 #: Cuántas filas de historial devuelve cada lista de `admin`.
@@ -112,6 +115,11 @@ def _epoch(value: Any) -> float | None:
             parsed = parsed.replace(tzinfo=dt.timezone.utc)
         return parsed.timestamp()
     return None
+
+
+def taken_at_epoch(value: Any) -> float | None:
+    """Fecha de una foto (epoch o ISO 8601) -> epoch UTC, o `None`."""
+    return _epoch(value)
 
 
 def _uid_for(steam64: str) -> str | None:
@@ -198,29 +206,32 @@ def _online(db: Path, uid: str | None, given: bool | None) -> bool | None:
 
 
 def _photo(cfg: Config, db: Path, steam64: str) -> dict[str, Any] | None:
-    """Foto guardada del jugador: `{doc, count, taken_at, source, truncated}`.
+    """Foto guardada del jugador: `{doc, count, taken_at, source, source_mod, truncated}`.
 
-    Primero la que deja el mod en el perfil (`read_saved`); si no hay, la última
-    de `inventory_photos` (V2b). Nunca pide nada al mod.
+    Primero la que deja el mod en el perfil, con la prioridad del BRIEF v2.1 §1:
+    StorageLogger y después SimpleGroup (`inventorysource.read_photo`), así el
+    panel local también tiene inventario con el SimpleGroup nuevo. Si no hay
+    ninguna, la última de `inventory_photos` (V2b). Nunca pide nada al mod.
     """
-    photo = None
     profile = cfg.dayz.profile_dir
     if profile is not None:
         try:
-            photo = snapshots.read_saved(profile, steam64)
+            doc, source_mod = inventorysource.read_photo(profile, steam64)
+            if doc is not None:
+                # `read_photo` ya validó: se recuenta sin fiarse del documento.
+                count = inventory.validate_snapshot(doc)
+                return {
+                    "doc": doc,
+                    "count": count,
+                    "taken_at": _epoch(doc.get("taken_at")),
+                    "source": _source_of(doc),
+                    "source_mod": source_mod,
+                    "truncated": doc.get("truncated") is True,
+                }
+        except inventory.SnapshotDataError:
+            pass
         except Exception:  # noqa: BLE001 - la ficha no se cae por la foto
-            photo = None
-
-    if photo is not None:
-        count = photo.get(snapshots.COUNT_KEY)
-        doc = {key: value for key, value in photo.items() if key != snapshots.COUNT_KEY}
-        return {
-            "doc": doc,
-            "count": int(count) if isinstance(count, int) else None,
-            "taken_at": _epoch(doc.get("taken_at")),
-            "source": _source_of(doc),
-            "truncated": doc.get("truncated") is True,
-        }
+            pass
 
     try:
         row = audit.latest_inventory_photo(db, steam64)
@@ -243,6 +254,8 @@ def _photo(cfg: Config, db: Path, steam64: str) -> dict[str, Any] | None:
         "count": count,
         "taken_at": taken,
         "source": "live" if row.get("source") == "live" else "disconnect",
+        # La foto de la BD no recuerda el canal del que vino.
+        "source_mod": None,
         "truncated": data.get("truncated") is True,
     }
 
@@ -270,15 +283,28 @@ def scrub_positions(value: Any) -> Any:
     de la foto: la usa la ficha (`_equipment`) y las respuestas de los POST de
     inventario (ronda 2 de Sol, hallazgo P1), para que las coordenadas de un
     tercero no viajen por ninguna de las dos vías.
+
+    La copia se corta a `MAX_PROJECTION_DEPTH` niveles (revisión de Neon, P1
+    #6): una foto manipulada con 900 niveles ya no puede provocar un
+    `RecursionError` (ni un 500) en esta ruta. Lo que queda por debajo del
+    corte se sirve como contenedor vacío, nunca como excepción.
     """
+    return _scrub(value, 0)
+
+
+def _scrub(value: Any, depth: int) -> Any:
     if isinstance(value, dict):
+        if depth >= MAX_PROJECTION_DEPTH:
+            return {}
         return {
-            key: scrub_positions(inner)
+            key: _scrub(inner, depth + 1)
             for key, inner in value.items()
             if key not in ("pos", "position")
         }
     if isinstance(value, list):
-        return [scrub_positions(item) for item in value]
+        if depth >= MAX_PROJECTION_DEPTH:
+            return []
+        return [_scrub(item, depth + 1) for item in value]
     return value
 
 
@@ -309,6 +335,9 @@ def _equipment(
     return {
         "taken_at": _iso(taken_at),
         "source": photo["source"],
+        # De qué mod viene la foto guardada (`storagelogger`, `simplegroup`) o
+        # None si salió de `inventory_photos`, que no recuerda el canal.
+        "source_mod": photo.get("source_mod"),
         "stale": bool(stale),
         "truncated": bool(photo["truncated"]),
         "items": items,

@@ -173,3 +173,45 @@ def test_validate_catches_a_programmatic_bad_category(tmp_path: Path):
     with pytest.raises(ConfigError) as error:
         cfg.validate()
     assert "storage.categories.Cajas" in str(error.value)
+
+
+def test_role_defaults_to_standalone_and_keeps_raw(tmp_path):
+    # Panel 2.0 (SPEC-F1): sin [role] es el panel 1.x; el TOML crudo queda para los paquetes agent/central.
+    import sgpanel.config as config_mod
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    toml = tmp_path / "panel.toml"
+    toml.write_text(
+        '[auth]\nmode = "steam"\nowner_steam64 = ["76561190000000001"]\n'
+        f'[dayz]\nprofile_dir = "{profile.as_posix()}"\n[agent]\ncentral_url = "https://central.example"\n',
+        encoding="utf-8",
+    )
+    cfg = config_mod.load_config(toml)
+    assert cfg.role == "standalone"
+    assert cfg.raw["agent"]["central_url"] == "https://central.example"
+
+
+def test_central_role_needs_no_profile_and_bad_role_fails(tmp_path):
+    import pytest
+    import sgpanel.config as config_mod
+
+    toml = tmp_path / "panel.toml"
+    toml.write_text('[role]\nmode = "central"\n[auth]\nmode = "steam"\nowner_steam64 = ["76561190000000001"]\n', encoding="utf-8")
+    cfg = config_mod.load_config(toml)
+    problems_central = _problems(cfg)
+    assert not any("profile_dir" in p for p in problems_central)
+
+    toml.write_text('[role]\nmode = "satellite"\n[auth]\nmode = "steam"\nowner_steam64 = ["76561190000000001"]\n', encoding="utf-8")
+    cfg = config_mod.load_config(toml)
+    assert any("role.mode" in p for p in _problems(cfg))
+
+
+def _problems(cfg):
+    import sgpanel.config as config_mod
+
+    try:
+        cfg.validate()
+    except config_mod.ConfigError as exc:
+        return str(exc).splitlines()
+    return []

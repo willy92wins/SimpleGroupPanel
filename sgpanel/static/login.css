@@ -1,49 +1,125 @@
+/* Base compartida. El acceso público y las páginas de Steam funcionan sin JS. */
 :root {
   color-scheme: dark;
-  --bg: #0a0a0a; --surface: #1a1a1a; --inset: #111111; --line: #3a3a3a; --edge: #888888;
-  --text: #f0ece4; --muted: #c5c5c5; --accent: #c0392b; --accent-hover: #8b1a10;
-  --accent-ink: #ed9183; --focus: #ffb3a5; --danger: #ffaca7; --danger-bg: #411b20;
-  --heading: "Bebas Neue", "Arial Narrow", "Segoe UI", sans-serif;
-  --sans: "Rajdhani", "Segoe UI", system-ui, sans-serif; --mono: "Share Tech Mono", Consolas, "SFMono-Regular", monospace;
-  --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px; --s8: 32px;
-  --radius: 12px; --small-radius: 7px;
-  font: 14px/1.5 var(--sans); background: var(--bg); color: var(--text);
-}
-* { box-sizing: border-box; }
-body {
-  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 28px 16px;
+  --bg: light-dark(#edf0f3, #0d1014);
+  --rail: light-dark(#f8f9fb, #11151a);
+  --surface: light-dark(#ffffff, #15191f);
+  --raised: light-dark(#e9edf2, #1d232b);
+  --inset: light-dark(#f5f7fa, #101419);
+  --line: light-dark(#cbd1d9, #303843);
+  --soft-line: light-dark(#dce1e7, #272e37);
+  --edge: light-dark(#747f8c, #728093);
+  --text: light-dark(#171e28, #f1f4f8);
+  --muted: light-dark(#414f62, #b8c2ce);
+  --dim: light-dark(#536174, #99a6b6);
+  --focus: light-dark(#121a25, #fff);
+  --accent: var(--text);
+  --accent-ink: var(--text);
+  --accent-edge: light-dark(#687484, #778596);
+  --accent-bg: light-dark(#dfe5ec, #29313b);
+  --accent-hover: light-dark(#d4dce6, #343e4a);
+  --danger: light-dark(#a22132, #ff9498);
+  --danger-bg: light-dark(#fff0f1, #361d24);
+  --danger-edge: light-dark(#c14551, #b95d69);
+  --danger-fill: light-dark(#ab2534, #b12638);
+  --danger-hover: #961929;
+  --green: light-dark(#096446, #54dca9);
+  --green-bg: light-dark(#e1f6ec, #102d26);
+  --amber: light-dark(#854600, #ffc06a);
+  --amber-bg: light-dark(#fff3db, #34281b);
+  --blue: light-dark(#275d91, #92c7ff);
+  --blue-bg: light-dark(#e9f4ff, #182a3d);
+  --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --heading: var(--sans);
+  --mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 18px; --s6: 20px; --s8: 28px;
+  --radius: 6px; --small-radius: 4px;
+  --shadow: 0 12px 40px rgb(0 0 0 / 24%), 0 2px 6px rgb(0 0 0 / 8%);
+  --motion: 120ms ease-out;
+  font: 13px/1.45 var(--sans);
+  font-variant-numeric: tabular-nums;
   background: var(--bg);
+  color: var(--text);
 }
-.login { width: min(440px, 100%); }
-.brand { display: grid; justify-items: center; gap: var(--s4); margin-bottom: var(--s6); text-align: center; }
-.brand-mark { display: block; width: clamp(110px, 18vh, 156px); height: auto; }
-.card { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
-.form-area { padding: var(--s8); }
-h1 { margin: 0; font: 650 clamp(26px, 5vw, 34px)/1.2 var(--heading); letter-spacing: -.015em; }
-h1 span { color: var(--accent-ink); }
-.intro { color: var(--text); margin: 0 0 var(--s6); }
-label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
-input, button { width: 100%; font: inherit; border-radius: var(--small-radius); }
-input[type="password"] { color: var(--text); background: var(--inset); border: 1px solid var(--edge); padding: 10px 12px; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-button, .steam-button {
-  display: flex; align-items: center; justify-content: center; gap: var(--s2); background: var(--accent);
-  color: var(--text); border: 1px solid var(--accent); padding: 11px 14px; margin-top: var(--s4); cursor: pointer; font-weight: 650;
+:root:has(.theme-switch [value="light"]:checked) { color-scheme: light; }
+@media (prefers-color-scheme: light) {
+  :root:has(.theme-switch [value="system"]:checked), :root:not(:has(.theme-switch)) { color-scheme: light; }
 }
-button:hover, .steam-button:hover { background: var(--accent-hover); border-color: var(--accent-ink); }
-button svg, .steam-button svg, h2 svg { width: 17px; height: 17px; flex: none; }
-.steam-button { border-radius: var(--small-radius); text-decoration: none; }
-.privacy { margin: var(--s4) 0 0; color: var(--muted); font-size: 13px; }
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; }
+button, input, textarea, select { font: inherit; color: inherit; font-variant-numeric: inherit; }
+button, summary, select { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+[hidden] { display: none !important; }
+svg { display: block; }
+.sr-only, .skip:not(:focus) {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; padding: 0; margin: -1px;
+  clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.brand { display: flex; align-items: center; gap: 9px; }
+.brand-mark { width: 32px; height: auto; flex: none; }
+.brand strong { font: 800 17px/1 var(--sans); letter-spacing: .1em; }
+.theme-switch {
+  display: inline-flex; flex: none; padding: 2px; margin: 0; gap: 1px; min-width: 0;
+  background: var(--inset); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.theme-switch label { cursor: pointer; position: relative; }
+.theme-switch label > span {
+  display: grid; place-items: center; width: 28px; height: 25px; border-radius: 3px; color: var(--dim);
+}
+.theme-switch input:checked + span { background: var(--accent-bg); color: var(--text); box-shadow: inset 0 0 0 1px var(--edge); }
+.theme-switch label:hover > span { color: var(--text); background: var(--raised); }
+.theme-switch input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+.theme-switch svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+@media (prefers-reduced-motion: no-preference) {
+  button, .theme-switch label > span, .steam-button { transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
+}
+
+/* Acceso y respuestas de autenticación */
+body:not(.console) {
+  min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: var(--s6);
+  background: radial-gradient(ellipse at center, transparent 10%, var(--bg) 78%),
+    linear-gradient(var(--soft-line) 1px, transparent 1px) center / 42px 42px,
+    linear-gradient(90deg, var(--soft-line) 1px, transparent 1px) center / 42px 42px, var(--bg);
+}
+.login {
+  width: min(414px, 100%); min-width: 0; background: var(--surface); border-radius: var(--radius);
+  border: 1px solid var(--line); box-shadow: var(--shadow);
+}
+.login .brand { padding: 14px 22px; background: var(--rail); border-bottom: 1px solid var(--line); border-radius: var(--radius) var(--radius) 0 0; }
+.login .theme-switch { margin-left: auto; }
+.login .form-area, .fingerprint { padding: var(--s8); }
+.login h1 { font-size: 25px; font-weight: 650; letter-spacing: -.025em; margin: 0; line-height: 1.2; }
+.login .brand h1 { font-size: 16px; }
+.login .brand h1 span { color: var(--dim); }
+.login-label { display: flex; align-items: center; gap: 7px; margin: 0 0 var(--s3); color: var(--dim); font: 600 11px var(--mono); letter-spacing: .09em; text-transform: uppercase; }
+.login-label svg { width: 15px; height: 15px; }
+.intro { margin: var(--s3) 0 var(--s6); color: var(--muted); line-height: 1.55; }
+.form-area > .intro:first-child { margin-top: 0; }
+.login form label { display: block; margin-bottom: 6px; font-weight: 600; }
+.login input[type="password"] { width: 100%; background: var(--inset); border: 1px solid var(--edge); border-radius: var(--small-radius); padding: 9px 11px; }
+.login button, .steam-button {
+  display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--text);
+  color: var(--bg); width: 100%; border: 1px solid transparent; padding: 11px 14px; margin-top: var(--s4);
+  border-radius: var(--small-radius); text-decoration: none; font-weight: 650; font-size: 14px;
+}
+.login button:hover, .steam-button:hover { background: var(--muted); }
+.login button svg, .steam-button svg, .fingerprint h2 svg { width: 17px; height: 17px; flex: none; }
+.privacy { margin: var(--s4) 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
 details.privacy { padding-top: var(--s4); border-top: 1px solid var(--line); }
-.privacy summary { cursor: pointer; color: var(--text); }
+.privacy summary { color: var(--text); font-weight: 550; }
+.privacy p:last-child { margin-bottom: 0; }
 body:not([data-mode="steam"]) .steam-access, body:not([data-mode="password"]) .password-access,
 #sesion-caducada:not(:target) { display: none; }
-#sesion-caducada:target { margin-top: var(--s3); }
-.error { margin: 0 0 var(--s4); padding: 10px 12px; border: 1px solid #e87679; background: var(--danger-bg); color: var(--danger); border-radius: var(--small-radius); }
-.fingerprint { background: var(--inset); border-top: 1px solid var(--line); padding: var(--s6) var(--s8); }
-.fingerprint h2 { display: flex; align-items: center; gap: var(--s2); margin: 0; font-size: 14px; font-weight: 600; }
-.fingerprint h2 svg { color: var(--accent-ink); }
+.login .error { margin: var(--s3) 0; padding: var(--s3); border-left: 3px solid var(--danger); background: var(--danger-bg); color: var(--danger); }
+.fingerprint { background: var(--inset); border-top: 1px solid var(--line); border-radius: 0 0 var(--radius) var(--radius); }
+.fingerprint h2 { display: flex; align-items: center; gap: var(--s2); margin: 0; font-size: 13px; font-weight: 600; }
 .fingerprint h2 small { margin-left: auto; font: 11px var(--mono); color: var(--muted); }
-.fingerprint code { display: block; font: 12px/1.65 var(--mono); color: var(--text); margin: var(--s3) 0; overflow-wrap: anywhere; user-select: all; }
-.fingerprint p { margin: 0; color: var(--muted); font-size: 13px; }
-@media (max-width: 450px) { .form-area, .fingerprint { padding: var(--s6); } }
+.fingerprint code { display: block; font: 12px/1.65 var(--mono); margin: var(--s3) 0; overflow-wrap: anywhere; user-select: all; }
+.fingerprint p { margin: 0; color: var(--muted); font-size: 12px; }
+@media (max-width: 480px) {
+  body:not(.console) { padding: var(--s3); }
+  .login .form-area, .fingerprint { padding: var(--s6); }
+  .login .theme-switch label > span { width: 34px; height: 32px; }
+  .login input[type="password"] { font-size: 16px; }
+}

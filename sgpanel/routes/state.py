@@ -62,7 +62,8 @@ def minimal_health(request: Request) -> dict[str, Any]:
     return {
         "groups": {
             "status": gstate.status,
-            "red": gstate.status in ("unreadable", "missing") or gstate.corrupt_marker,
+            # `absent`: SimpleGroup no está instalado y no es un fallo (BRIEF §B).
+            "red": gstate.red,
         },
         "adm": {
             "status": adm_state.status,

@@ -35,6 +35,7 @@ enfriamiento global (``Retry-After`` o 15 min) sin marcar a nadie (NEON-R1 P1
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import ssl
@@ -46,6 +47,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
+
+logger = logging.getLogger(__name__)
 
 from . import users
 
@@ -305,8 +308,10 @@ def fetch_steam_profile(
     except urllib.error.HTTPError as exc:
         if int(getattr(exc, "code", 0) or 0) == 429 and raise_on_rate_limit:
             raise SteamRateLimited(_retry_after_seconds(exc)) from exc
+        logger.warning("Steam respondió HTTP %s al pedir un perfil", getattr(exc, "code", "?"))
         return None
-    except Exception:  # noqa: BLE001 - red, TLS, plazo: todo es «sin nombre»
+    except Exception as exc:  # noqa: BLE001 - red, TLS, plazo: todo es «sin nombre»
+        logger.warning("No se pudo pedir un perfil a Steam: %s", type(exc).__name__)
         return None
     if body is None:
         return None
@@ -542,7 +547,8 @@ class SteamNameRefresher:
                     # ninguna cuenta se marca (tampoco esta) como fallida.
                     self._start_cooldown(now, exc.retry_after)
                     break
-                except Exception:  # noqa: BLE001 - un fallo en uno no para el lote
+                except Exception as exc:  # noqa: BLE001 - un fallo en uno no para el lote
+                    logger.warning("Fallo al pedir el nombre de Steam: %s", type(exc).__name__)
                     continue
                 try:
                     users.record_name_attempt(
@@ -553,7 +559,8 @@ class SteamNameRefresher:
                         avatar_url="" if profile is None else profile.avatar_url,
                         ok=profile is not None,
                     )
-                except Exception:  # noqa: BLE001 - un fallo en uno no para el lote
+                except Exception as exc:  # noqa: BLE001 - un fallo en uno no para el lote
+                    logger.warning("Fallo al guardar el nombre de Steam: %s", type(exc).__name__)
                     continue
         finally:
             with self._lock:

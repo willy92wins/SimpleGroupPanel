@@ -175,6 +175,11 @@ async def session_touch(request: Request):
     return JSONResponse({"ok": True})
 
 
+@router.get("/static/favicon.svg")
+async def favicon_svg():
+    return static_response("favicon.svg", "image/svg+xml")
+
+
 @router.get("/static/login.css")
 async def login_css():
     return static_response("login.css", "text/css")

@@ -84,6 +84,11 @@ def test_catalogo_de_permisos_es_el_de_la_spec() -> None:
         "incidents.manage",
         "audit.view",
         "users.view",
+        # BRIEF v2.1 §2: permiso nuevo del chat del central.
+        "chat.use",
+        # BRIEF v2.1 §4: listas de CFTools del servidor.
+        "whitelist.manage",
+        "priority.manage",
         "perms.grant",
     )
     assert len(set(users.PERMISSIONS)) == len(users.PERMISSIONS)

@@ -23,7 +23,7 @@ $PyiDist = Join-Path $Work "pyi-dist"
 $SpecDir = Join-Path $Work "spec"
 $Dist = Join-Path $Root "dist"
 
-$Version = "1.1.1"
+$Version = "2.0.0a2"
 $initText = Get-Content -Raw (Join-Path $Root "sgpanel\__init__.py")
 if ($initText -match '__version__\s*=\s*"([^"]+)"') { $Version = $Matches[1] }
 
@@ -89,6 +89,9 @@ New-Item -ItemType Directory -Force -Path $ClientStage | Out-Null
 
 Copy-Item -LiteralPath (Join-Path $PyiDist "sgpanel-server.exe") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\install-windows.ps1") -Destination $ServerStage -Force
+# 2.0: agente por servidor (docs/INSTALAR-2.0.md).
+Copy-Item -LiteralPath (Join-Path $Root "deploy\install-agent.ps1") -Destination $ServerStage -Force
+Copy-Item -LiteralPath (Join-Path $Root "docs\INSTALAR-2.0.md") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\install.cmd") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\uninstall.cmd") -Destination $ServerStage -Force
 Copy-Item -LiteralPath (Join-Path $Root "deploy\LEEME.txt") -Destination $ServerStage -Force

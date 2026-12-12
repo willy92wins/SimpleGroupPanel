@@ -2,6 +2,8 @@
 
 Panel web HTTPS (certificado autofirmado) de solo lectura para un servidor DayZ con el mod SimpleGroup: estado de grupos y jugadores, kick por RCon BattlEye, reset de personaje de jugadores desconectados y, desde V1.5, sacar miembros de un grupo y disolverlo a través del canal de órdenes del mod. Corre en la misma máquina que el servidor DayZ.
 
+> **Panel 2.0 (alpha), varios servidores en un solo panel:** un central y un agente por servidor DayZ. Guía de instalación: [`docs/INSTALAR-2.0.md`](docs/INSTALAR-2.0.md).
+
 ## Puesta en marcha
 
 Requiere Python 3.11+.
@@ -34,6 +36,40 @@ Pega el hash argon2 que imprime en `panel.toml`, sección `[auth]`, clave `passw
 ```
 
 Abre `https://<IP-del-servidor>:<port>/login` desde cualquier admin.
+
+## Central 2.0 — CFTools del servidor
+
+El central puede leer los datos de CFTools de cada servidor. Son **dos claves opcionales**, además de las
+credenciales de `[central.cftools]` (que viven solo en variables de entorno, nunca en el TOML):
+
+```toml
+[central.cftools]
+enabled = true
+banlist_id = "00000000-0000-4000-8000-000000000001"   # UUID de la banlist; vacío = sin baneos por CFTools
+
+[[servers]]
+id = "nexo-1"
+name = "Nexo Chernarus"
+cftools_server_api_id = "00000000-0000-4000-8000-000000000002"   # UUID del servidor en CFTools
+```
+
+- `banlist_id` (`[central.cftools]`, UUID opcional): habilita los baneos por la banlist de CFTools. Sin él,
+  `POST /api/servers/{id}/players/{steam64}/ban` funciona exactamente como antes (solo el agente).
+- `cftools_server_api_id` (`[[servers]]`, UUID opcional): ata un servidor del panel a su servidor en CFTools.
+  Sin él, las rutas de CFTools de ese servidor responden `configured: false`; la comprobación es por servidor.
+- Los dos se validan como UUID al arrancar (`check-config` rechaza cualquier otra cosa) y se aceptan en
+  mayúsculas o minúsculas.
+
+Con ellos, el central sirve estadísticas y estado de un jugador (`GET …/players/{steam64}/cftools`), el ranking
+(`GET …/leaderboard`), la información del servidor (`GET …/cftools/info`), la whitelist y la cola de prioridad
+(`…/whitelist` y `…/priority`, permisos `whitelist.manage` y `priority.manage`, solo en la plantilla «Admin») y
+los baneos de la banlist (`GET|DELETE /api/cftools/bans…`, `players.ban`). El Steam64 se traduce a `cftools_id`
+con el lookup cacheado que ya existía. Un 429 de CFTools no se reintenta: esa ruta responde 503 («CFTools pide
+esperar») durante `Retry-After` (con tope de 600 s) o 60 s. El GET de bans de CFTools devuelve hoy 500 en su
+API: cuando eso pasa, la respuesta dice `unknown: true` y nunca «no baneado». Sin `banlist_id`, el estado del
+ban de cada ficha es `"unconfigured"` (no es un fallo: `"unknown"` queda para cuando CFTools no dejó saberlo).
+Un `404` del lookup no deja el ban solo en local: se repite una vez sin caché y, si sigue sin conocer la
+cuenta, se banea por el agente y la respuesta lo dice en `fallback_reason`.
 
 ## V1.5 — órdenes de admin sobre grupos
 
@@ -88,7 +124,7 @@ Respuestas (formato al del snapshot: `{ok, status, result, data, source, taken_a
 Requiere `m_EventsEnabled = true` en la config del mod (por defecto está apagado): el mod escribe `SimpleGroup/events/events-<AAAAMMDD>.jsonl`, una línea JSON por evento. Sin esa carpeta, la bandeja queda vacía y `GET /api/incidents` lo dice (`ingest.status = "missing"`), sin error.
 
 - Ingesta: el panel sigue todos los `events-*.jsonl` con offset por fichero en `panel.db` (tolerante a líneas a medio escribir y a truncados) y guarda cada línea válida en la tabla `events`. Los ficheros de más de 30 días (por la fecha del nombre) se borran con sus offsets; las filas quedan como historial.
-- Reglas (`sgpanel/incidents.py`): `mod_read_only` y `save_failed` (críticas), `build_blocked_daily` (aviso, umbral `[incidents] build_blocked_per_day`) y `flag_expiring` (aviso, `[incidents] flag_expiry_hours`). Las de estado se cierran solas con `closed_by = "system"`; las de evento solo las cierra un admin con nota.
+- Reglas (`sgpanel/incidents.py`): `mod_read_only` y `save_failed` (críticas), `build_blocked_daily` (aviso, umbral `[incidents] build_blocked_per_day`) y `flag_expiring` (aviso, `[incidents] flag_expiry_hours`). Las de estado se cierran solas con `closed_by = "system"`; las de evento solo las cierra un admin con nota. Con la fuente de grupos en `absent` (SimpleGroup no instalado) ninguna de las reglas que dependen de los grupos abre nada: `mod_read_only` se cierra con la nota «SimpleGroup no está instalado», y `save_failed`/`flag_expiring` quedan sin evaluar.
 - La regla de bandera necesita `m_FlagExpiresAt` (segundos Unix UTC) por grupo en `groups.json`, campo nuevo del mod. Si ningún grupo lo trae, la regla queda «no disponible» y la API explica por qué.
 - `GET /api/incidents?state=open|seen|closed|all&severity=critical|warning&limit=` (sesión) devuelve `{incidents, count, counts, rules, ingest, evaluated_at, evaluated_iso}`. `POST /api/incidents/{id}/seen` y `POST /api/incidents/{id}/close {"note": "..."}` (sesión y CSRF; la nota es obligatoria, ≤ 500 caracteres) escriben en la incidencia y en la auditoría. `GET /api/state` añade `incidents: {open_critical, open_warning}` para el contador de la cabecera.
 - Las reglas se evalúan al arrancar y cada `[incidents] interval_seconds` (30 s por defecto) en una tarea de fondo.

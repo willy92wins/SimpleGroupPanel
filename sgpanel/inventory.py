@@ -37,6 +37,37 @@ EDIT_ACTIONS = (REMOVE_ACTION, ADD_ACTION)
 MAX_DEPTH = 6
 MAX_OBJECTS = 400
 
+#: Profundidad máxima de anidamiento de TODO el documento, claves conocidas o
+#: no. Cada nivel de objetos del contrato añade cuatro (`cargo` -> `items` ->
+#: celda -> `item`), así que esta cota cubre el contrato con holgura y deja
+#: fuera los documentos que tumbaban `copy.deepcopy` o `scrub_positions`
+#: (revisión de Neon, P1 #6).
+MAX_JSON_DEPTH = 4 * MAX_DEPTH + 16
+
+#: Claves del contrato en la raíz de `m_Data` (§1.1). Las que no están en esta
+#: lista no se interpretan: la foto las conserva (un vehículo, por ejemplo) y
+#: solo las acota la profundidad.
+ROOT_KEYS = frozenset(
+    {"source", "taken_at", "taken_at_tick", "player", "hands", "attachments", "truncated"}
+)
+PLAYER_KEYS = frozenset({"steam64", "name", "type", "pos", "alive"})
+ITEM_KEYS = frozenset(
+    {
+        "net",
+        "path",
+        "type",
+        "slot",
+        "health01",
+        "quantity",
+        "quantity_max",
+        "truncated",
+        "cargo",
+        "attachments",
+    }
+)
+CARGO_KEYS = frozenset({"w", "h", "items"})
+CELL_KEYS = frozenset({"row", "col", "w", "h", "item"})
+
 # Sondeo del endpoint mientras espera el `outbox` (los plazos mandan).
 WAIT_INTERVAL_SECONDS = 0.2
 
@@ -118,6 +149,50 @@ def _bad(where: str, detail: str) -> SnapshotDataError:
     return SnapshotDataError(f"m_Data inválido en {where}: {detail}")
 
 
+def check_json_depth(value: Any, limit: int = MAX_JSON_DEPTH) -> int:
+    """Profundidad de anidamiento del documento; lanza si pasa de `limit`.
+
+    Es la cota que impide que una foto aceptada tumbe `copy.deepcopy` o
+    `scrub_positions` (revisión de Neon, P1 #6). Iterativa y con `seen`: ni
+    puede caer ella misma ni se cuelga con una estructura circular.
+    """
+    deepest = 0
+    seen: set[int] = set()
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, dict):
+            children = current.values()
+        elif isinstance(current, list):
+            children = current
+        else:
+            continue
+        if depth > deepest:
+            deepest = depth
+        if depth > limit:
+            raise SnapshotDataError(
+                f"m_Data inválido: profundidad mayor de {limit} niveles"
+            )
+        marker = id(current)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        stack.extend((child, depth + 1) for child in children)
+    return deepest
+
+
+def _prune_keys(value: dict[str, Any], allowed: frozenset[str]) -> None:
+    """Poda las claves que no son del contrato en un objeto que el panel lee.
+
+    `player`, `item`, `cargo` y la celda de carga tienen forma cerrada en §1.1:
+    lo que sobra no se interpreta ni se sirve. Las claves extra de la raíz de
+    la foto no se tocan (son datos opacos del mod) y solo las acota la
+    profundidad (revisión de Neon, P1 #6).
+    """
+    for key in [name for name in value if name not in allowed]:
+        del value[key]
+
+
 def _net_problem(value: Any) -> str | None:
     if (
         not isinstance(value, list)
@@ -180,6 +255,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
     if counter[0] > MAX_OBJECTS:
         raise _bad(where, f"más de {MAX_OBJECTS} objetos")
 
+    _prune_keys(item, ITEM_KEYS)
     _check_net(item.get("net"), where)
     if not isinstance(item.get("type"), str) or not item["type"]:
         raise _bad(where, "'type' debe ser texto no vacío")
@@ -202,6 +278,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
     if cargo is not None:
         if not isinstance(cargo, dict):
             raise _bad(f"{where}.cargo", "debe ser un objeto")
+        _prune_keys(cargo, CARGO_KEYS)
         width, height = cargo.get("w"), cargo.get("h")
         if not _is_int(width) or not _is_int(height) or width < 0 or height < 0:
             raise _bad(f"{where}.cargo", "'w' y 'h' deben ser enteros no negativos")
@@ -212,6 +289,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
             place = f"{where}.cargo.items[{index}]"
             if not isinstance(entry, dict):
                 raise _bad(place, "cada celda debe ser un objeto")
+            _prune_keys(entry, CELL_KEYS)
             for key in ("row", "col", "w", "h"):
                 if not _is_int(entry.get(key)) or entry[key] < 0:
                     raise _bad(place, f"'{key}' debe ser un entero no negativo")
@@ -232,6 +310,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
 def _check_player(player: Any) -> None:
     if not isinstance(player, dict):
         raise _bad("player", "debe ser un objeto")
+    _prune_keys(player, PLAYER_KEYS)
     steam64 = player.get("steam64")
     if not isinstance(steam64, str) or not adminqueue.PLAYER_UID_PATTERN.match(steam64):
         raise _bad("player.steam64", "debe ser el Steam64 (17 cifras) en texto")
@@ -249,11 +328,16 @@ def _check_player(player: Any) -> None:
 def validate_snapshot(data: Any) -> int:
     """Valida `m_Data` de `inventory_snapshot` y devuelve el número de objetos.
 
-    Lanza `SnapshotDataError` (mensaje en `detail`) si no cumple §1.1.
+    La puerta de seguridad de la foto: lista cerrada de claves (§1.1), los
+    tipos de cada campo, la profundidad de los objetos y la de **todo** el
+    documento (para que ni `copy.deepcopy` ni `scrub_positions` tengan que
+    recorrer algo desmedido). Lanza `SnapshotDataError` (mensaje en `detail`)
+    si no cumple §1.1.
     """
     try:
         if not isinstance(data, dict):
             raise _bad("raíz", "debe ser un objeto JSON")
+        check_json_depth(data)
         _check_player(data.get("player"))
         tick = data.get("taken_at_tick")
         if not _is_int(tick) or tick < 0:
@@ -279,7 +363,7 @@ def validate_snapshot(data: Any) -> int:
         return counter[0]
     except SnapshotDataError:
         raise
-    except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError) as exc:
         # Blindaje: cualquier rareza del mod se convierte en error controlado.
         raise SnapshotDataError(f"m_Data inválido: {exc}") from exc
 
@@ -288,18 +372,59 @@ def validate_snapshot(data: Any) -> int:
 
 
 def check_channel(cfg: Config, action: str = SNAPSHOT_ACTION) -> dict[str, Any]:
-    """Canal vivo y mod que anuncia `action`; si no, `ChannelDown`/`ModUnsupported`."""
-    channel = adminqueue.channel_status(cfg.dayz.profile_dir)
-    if not channel["alive"]:
-        raise ChannelDown(f"Canal de admin inactivo: {channel['reason']}")
-    if not adminqueue.supports(channel, action):
-        version = channel.get("version")
-        label = "inventario" if action == SNAPSHOT_ACTION else action
-        raise ModUnsupported(
-            f"el mod no soporta {label} (actualízalo): canal v{version} sin "
-            f"{action} en m_Actions"
+    """Canal vivo que anuncia `action`; si no, `ChannelDown`/`ModUnsupported`.
+
+    El canal se elige **por acción**: StorageLogger si su `status.json` está
+    vivo y la anuncia, y si no SimpleGroup (BRIEF v2.1 §2). El estado devuelto
+    lleva `mod` (para recordarlo en la orden) y `base` (la carpeta `admin/` del
+    mod, para encolar y leer en el canal correcto).
+
+    Sin ningún canal vivo es el error de siempre con el canal apagado (503);
+    con el mod vivo pero sin anunciar la acción, el 409 de «actualízalo».
+    """
+    from .sources import inventorysource
+
+    profile = cfg.dayz.profile_dir
+    channel = inventorysource.channel_for(profile, action)
+    if channel is not None:
+        mod, base, status = channel
+        return {**status, "mod": mod, "base": base}
+    alive = [
+        (mod, adminqueue.channel_status(profile, base=base))
+        for mod, base in inventorysource.admin_sources(profile)
+    ]
+    alive = [(mod, status) for mod, status in alive if status.get("alive")]
+    if not alive:
+        raise ChannelDown(
+            f"Canal de admin inactivo: {inventorysource.channel_reason(profile, action)}"
         )
-    return channel
+    label = "inventario" if action == SNAPSHOT_ACTION else action
+    detail = "; ".join(
+        f"{mod}: canal v{status.get('version')} sin {action} en m_Actions"
+        for mod, status in alive
+    )
+    raise ModUnsupported(f"el mod no soporta {label} (actualízalo): {detail}")
+
+
+def _channel_of_mod(cfg: Config, mod: str, action: str) -> dict[str, Any]:
+    """Canal concreto `mod`, vivo y anunciando `action`, o el error de siempre.
+
+    Se usa al cancelar una orden pendiente: la cancelación tiene que ir al mismo
+    canal donde espera la pendiente, no al que toque por prioridad.
+    """
+    profile = cfg.dayz.profile_dir
+    base = adminqueue.channel_base(profile, mod)
+    if base is None:
+        raise ChannelDown("Canal de admin inactivo: dayz.profile_dir no configurado")
+    status = adminqueue.channel_status(profile, base=base)
+    if not status["alive"]:
+        raise ChannelDown(f"Canal de admin inactivo: {mod}: {status['reason']}")
+    if not adminqueue.supports(status, action):
+        raise ModUnsupported(
+            f"el mod no soporta {action} (actualízalo): canal v{status.get('version')} "
+            f"sin {action} en m_Actions"
+        )
+    return {**status, "mod": mod, "base": base}
 
 
 # Nombre interno que usaban `start_snapshot` y `start_edit`.
@@ -314,15 +439,29 @@ def _enqueue(
     channel: dict[str, Any],
     args: dict[str, Any],
 ) -> str:
-    """Encola la orden y registra `admin_orders`. Devuelve el id."""
+    """Encola la orden en el canal elegido y registra `admin_orders`. Devuelve el id."""
+    base = channel.get("base")
     try:
-        order_id = adminqueue.enqueue(cfg.dayz.profile_dir, action, "", steam64, actor, args=args)
+        order_id = adminqueue.enqueue(
+            cfg.dayz.profile_dir, action, "", steam64, actor, args=args, base=base
+        )
     except adminqueue.AdminQueueError as exc:
         # Validación = 400; fallo al escribir el inbox = 503 (canal roto).
         code = 503 if str(exc).startswith("no se pudo encolar") else 400
         raise InventoryError(f"no se puede encolar la orden de inventario: {exc}", code) from exc
     created = time.time()
-    audit.create_order(cfg.db_path, order_id, action, "", steam64, actor, created)
+    # La orden recuerda su canal: `resolve_order`/`cancel`/`read_result` miran
+    # el `inbox`/`outbox` de ese mod, no siempre el de SimpleGroup.
+    audit.create_order(
+        cfg.db_path,
+        order_id,
+        action,
+        "",
+        steam64,
+        actor,
+        created,
+        channel=str(channel.get("mod") or adminqueue.MOD_SIMPLEGROUP),
+    )
     orders.remember_poll_seconds(cfg, channel["poll_seconds"])
     return order_id
 
@@ -378,10 +517,13 @@ async def await_result(
     """Espera el `outbox` con los plazos de `orders.py`. Devuelve (fila, resultado).
 
     El documento se captura antes de `resolve_order`, porque cerrar la orden
-    consume `outbox/<id>.json` (salvo con `queued`, que no se consume).
+    consume `outbox/<id>.json` (salvo con `queued`, que no se consume). El
+    `outbox` se lee en el canal que guarda la orden (`channel`).
     """
     profile = cfg.dayz.profile_dir
-    channel = adminqueue.channel_status(profile)
+    row = audit.get_order(cfg.db_path, order_id)
+    base = orders.order_base(profile, row)
+    channel = adminqueue.channel_status(profile, base=base)
     deadline = (
         time.time()
         + adminqueue.result_wait_seconds(orders.poll_seconds(cfg, channel))
@@ -389,7 +531,7 @@ async def await_result(
         + 2.0
     )
     while True:
-        doc = adminqueue.read_result(profile, order_id) if profile else None
+        doc = adminqueue.read_result(profile, order_id, base=base) if profile else None
         captured: dict[str, Any] = {}
         row = orders.resolve_order(cfg, order_id, capture=captured)
         if doc is None:
@@ -732,13 +874,25 @@ def _snapshot_steam(data: Any) -> str:
 def start_cancel(cfg: Config, steam64: str, pending_id: str, actor: str) -> str:
     """Encola `inventory_cancel {"id": pending_id}` (§1.5). Devuelve el id del cancel.
 
+    La cancelación va **al canal de la orden pendiente** (el que guarda su fila),
+    porque es ese mod el que tiene la cola `pending/<steam64>/` y el que
+    reescribirá su `outbox`.
+
     Es una orden sin vuelta atrás propia: el resultado final (`cancelled`) lo
     escribe el mod en el `outbox` de la orden pendiente, y el sondeo la cierra.
     """
-    check_channel(cfg, CANCEL_ACTION)
+    pending = audit.get_order(cfg.db_path, pending_id)
+    mod = str((pending or {}).get("channel") or adminqueue.MOD_SIMPLEGROUP)
+    channel = _channel_of_mod(cfg, mod, CANCEL_ACTION)
     try:
         cancel_id = adminqueue.enqueue(
-            cfg.dayz.profile_dir, CANCEL_ACTION, "", steam64, actor, args={"id": pending_id}
+            cfg.dayz.profile_dir,
+            CANCEL_ACTION,
+            "",
+            steam64,
+            actor,
+            args={"id": pending_id},
+            base=channel.get("base"),
         )
     except adminqueue.AdminQueueError as exc:
         code = 503 if str(exc).startswith("no se pudo encolar") else 400

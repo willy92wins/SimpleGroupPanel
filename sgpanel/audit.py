@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS pending_resets (
 );
 
 -- Órdenes del canal panel -> mod (V1.5, docs/ADMIN-QUEUE.md).
+-- `channel` (V2.1): canal en el que se encoló la orden (`storagelogger` o
+-- `simplegroup`). Las órdenes antiguas, sin canal guardado, son de SimpleGroup.
 CREATE TABLE IF NOT EXISTS admin_orders (
     id         TEXT PRIMARY KEY,
     action     TEXT NOT NULL,
@@ -66,7 +68,8 @@ CREATE TABLE IF NOT EXISTS admin_orders (
     status     TEXT NOT NULL DEFAULT 'pending',
     result     TEXT NOT NULL DEFAULT '',
     detail     TEXT NOT NULL DEFAULT '',
-    updated    REAL NOT NULL
+    updated    REAL NOT NULL,
+    channel    TEXT NOT NULL DEFAULT 'simplegroup'
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_orders_status ON admin_orders(status, created);
@@ -165,10 +168,13 @@ INVENTORY_OP_MIGRATIONS: dict[str, str] = {
 
 # Columnas que la V3 añade a `audit` (docs/SPEC-V3.md §6). Aditivas: las filas de
 # la V2 se quedan como están y reciben la cadena vacía; `actor` se mantiene.
+# `server_id` (Panel 2.0, F1) es NULL en lo global y el id del servidor en lo que
+# hace el central por un servidor concreto.
 AUDIT_MIGRATIONS: dict[str, str] = {
     "steam64": "TEXT NOT NULL DEFAULT ''",
     "session_id": "TEXT NOT NULL DEFAULT ''",
     "ip": "TEXT NOT NULL DEFAULT ''",
+    "server_id": "TEXT",
 }
 
 
@@ -177,6 +183,16 @@ AUDIT_MIGRATIONS: dict[str, str] = {
 INCIDENT_MIGRATIONS: dict[str, str] = {
     "first_event_at": "REAL",
     "last_event_at": "REAL",
+    # Panel 2.0 (F1): servidor de una incidencia propia del central (NULL en el
+    # panel 1.x y en las que no son de ningún servidor).
+    "server_id": "TEXT",
+}
+
+# Columnas que la V2.1 añade a `admin_orders`: el canal en el que se encoló la
+# orden (`storagelogger` o `simplegroup`). En las filas antiguas queda el valor
+# por defecto, que es exactamente cómo se tratan: órdenes de SimpleGroup.
+ADMIN_ORDER_MIGRATIONS: dict[str, str] = {
+    "channel": "TEXT NOT NULL DEFAULT 'simplegroup'",
 }
 
 
@@ -247,6 +263,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_columns(conn, "inventory_ops", INVENTORY_OP_MIGRATIONS)
         _add_columns(conn, "incidents", INCIDENT_MIGRATIONS)
         _add_columns(conn, "audit", AUDIT_MIGRATIONS)
+        _add_columns(conn, "admin_orders", ADMIN_ORDER_MIGRATIONS)
         # Índices de la consulta de la V3 (`query`) y de la purga por retención.
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_steam64_at ON audit(steam64, at)")
@@ -328,7 +345,7 @@ def _iso(ts: float) -> str:
 # escritores de la V3 no hacen commit: escriben con la conexión del llamador
 # (contrato de `sgpanel/auditmodel.py`).
 
-AUDIT_QUERY_COLUMNS = "id, at, action, actor, steam64, session_id, ip, target, result, detail"
+AUDIT_QUERY_COLUMNS = "id, at, action, actor, steam64, session_id, ip, server_id, target, result, detail"
 AUDIT_QUERY_LIMIT_MAX = 500
 
 
@@ -369,21 +386,33 @@ def log_v3(
     result: str = "ok",
     detail: str = "",
     at: float | None = None,
+    server_id: str | None = None,
 ) -> int:
     """Como `log`, pero con las columnas de la V3. Devuelve el `id` de la fila.
 
     `actor` es el texto libre de la V2; `steam64`/`session_id`/`ip` son las
     columnas nuevas. No sustituye a `log`: ese sigue igual para no romper a los
-    llamadores de la V2.
+    llamadores de la V2. `server_id` (Panel 2.0) queda NULL en lo global.
     """
     stamp = time.time() if at is None else float(at)
     init_db(db_path)
     conn = connect(db_path)
     try:
         cursor = conn.execute(
-            "INSERT INTO audit (at, action, actor, steam64, session_id, ip, target, result, detail) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (stamp, action, actor, steam64, session_id, ip, target, result, detail),
+            "INSERT INTO audit (at, action, actor, steam64, session_id, ip, server_id, target, "
+            "result, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                stamp,
+                action,
+                actor,
+                steam64,
+                session_id,
+                ip,
+                None if server_id is None else str(server_id),
+                target,
+                result,
+                detail,
+            ),
         )
         conn.commit()
         return int(cursor.lastrowid or 0)
@@ -753,17 +782,23 @@ def create_order(
     player_uid: str = "",
     actor: str = "",
     created: float | None = None,
+    *,
+    channel: str = "simplegroup",
 ) -> None:
-    """Registra una orden recién encolada en estado `pending`."""
+    """Registra una orden recién encolada en estado `pending`.
+
+    `channel` es el canal en el que se encoló (`storagelogger` o `simplegroup`);
+    las de grupo van siempre a SimpleGroup, que es el valor por defecto.
+    """
     stamp = time.time() if created is None else float(created)
     init_db(db_path)
     conn = connect(db_path)
     try:
         conn.execute(
             "INSERT INTO admin_orders "
-            "(id, action, group_id, player_uid, actor, created, status, result, detail, updated) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'pending', '', '', ?)",
-            (order_id, action, group_id, player_uid, actor, stamp, stamp),
+            "(id, action, group_id, player_uid, actor, created, status, result, detail, updated, channel) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'pending', '', '', ?, ?)",
+            (order_id, action, group_id, player_uid, actor, stamp, stamp, str(channel or "simplegroup")),
         )
         conn.commit()
     finally:
@@ -774,7 +809,7 @@ def get_order(db_path: str | Path, order_id: str) -> dict[str, Any] | None:
     conn = _read_conn(db_path)
     try:
         row = conn.execute(
-            "SELECT id, action, group_id, player_uid, actor, created, status, result, detail, updated "
+            "SELECT id, action, group_id, player_uid, actor, created, status, result, detail, updated, channel "
             "FROM admin_orders WHERE id = ?",
             (order_id,),
         ).fetchone()
@@ -1053,7 +1088,7 @@ def events_of_type(
 
 INCIDENT_COLUMNS = (
     "id, rule, severity, entity_kind, entity_key, title, evidence, state, "
-    "opened_at, updated_at, closed_at, closed_by, note, first_event_at, last_event_at"
+    "opened_at, updated_at, closed_at, closed_by, note, first_event_at, last_event_at, server_id"
 )
 
 

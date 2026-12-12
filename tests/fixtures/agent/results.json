@@ -1,0 +1,20 @@
+{
+ "server_id": "nexo-1",
+ "results": [
+  {
+   "id": "c_0001",
+   "ok": true,
+   "detail": "kicked",
+   "data": {}
+  },
+  {
+   "id": "c_0002",
+   "ok": true,
+   "detail": "",
+   "data": {
+    "guid_bans": [],
+    "ip_bans": []
+   }
+  }
+ ]
+}

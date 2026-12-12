@@ -1,0 +1,999 @@
+{
+ "gsm_list": {
+  "sessions": [],
+  "status": "bool"
+ },
+ "whitelist": {
+  "entries": [
+   {
+    "created_at": "str",
+    "creator": {
+     "cftools_id": "str"
+    },
+    "links": [
+     {
+      "href": "str",
+      "method": "str",
+      "relationship": "str"
+     },
+     "len=1"
+    ],
+    "meta": {
+     "comment": null,
+     "expiration": null,
+     "from_api": "bool"
+    },
+    "updated_at": "str",
+    "user": {
+     "cftools_id": "str"
+    },
+    "uuid": "str"
+   },
+   "len=150"
+  ],
+  "status": "bool"
+ },
+ "queuepriority": {
+  "entries": [
+   {
+    "created_at": "str",
+    "creator": {
+     "cftools_id": "str"
+    },
+    "links": [
+     {
+      "href": "str",
+      "method": "str",
+      "relationship": "str"
+     },
+     "len=1"
+    ],
+    "meta": {
+     "comment": "str",
+     "expiration": null,
+     "from_api": "bool"
+    },
+    "updated_at": "str",
+    "user": {
+     "cftools_id": "str"
+    },
+    "uuid": "str"
+   },
+   "len=83"
+  ],
+  "status": "bool"
+ },
+ "bans": "ERR HTTP Error 500: Internal Server Error",
+ "leaderboard": {
+  "leaderboard": [],
+  "status": "bool"
+ },
+ "leaderboard_server": {
+  "leaderboard": [
+   {
+    "cftools_id": "str",
+    "deaths": "int",
+    "environment_deaths": "int",
+    "explosion_deaths": "int",
+    "hits": "int",
+    "infected_deaths": "int",
+    "kdratio": "float",
+    "kills": "int",
+    "latest_name": "str",
+    "longest_kill": "float",
+    "longest_shot": "float",
+    "playtime": "int",
+    "rank": "int",
+    "suicides": "int"
+   },
+   "len=3"
+  ],
+  "status": "bool"
+ },
+ "player_v2": {
+  "<cftools_id>": {
+   "cleared_at": "str",
+   "created_at": "str",
+   "game": {
+    "dayz": {
+     "deaths": "int",
+     "distance_traveled": "float",
+     "environment_deaths": "int",
+     "explosion_deaths": "int",
+     "hits": "int",
+     "infected_deaths": "int",
+     "items": {
+      "dropped": "int",
+      "grenades_used": "int",
+      "looted_ai": "int",
+      "looted_players": "int",
+      "looted_weapons": "int",
+      "picked_up": "int"
+     },
+     "kdratio": "float",
+     "kills": {
+      "ai": "int",
+      "animals": "int",
+      "infected": "int",
+      "players": "int"
+     },
+     "longest_kill": "float",
+     "longest_shot": "float",
+     "player": {
+      "bleeds_fixed": "int",
+      "drink_consumed": "int",
+      "drink_consumed_volume": "float",
+      "food_consumed": "int",
+      "food_consumed_weight": "float",
+      "respawns": "int"
+     },
+     "shots": {
+      "fired": "int",
+      "hit": "int",
+      "hit_animals": "int",
+      "hit_infected": "int",
+      "hit_players": "int",
+      "hit_vehicles": "int"
+     },
+     "suicides": "int",
+     "weapons": {
+      "ak74": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "aks74u": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "asval": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "aug": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "baseballbat": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "boneknife": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "brassknuckles_dull": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "brassknuckles_shiny": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "bricktrowel": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "broom": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "cleaver": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "colt1911": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "combatknife": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "crossbow_autumn": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "crowbar": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "crudemachete": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "cz527": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "cz527_winter": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "cz61": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "cz75": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "deagle": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "deagle_gold": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "denimjacket": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "derringer_black": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "derringer_grey": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "derringer_pink": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "dogsteakmeat": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "dzn_tool_watch": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "fal": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "fangeknife": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "farminghoe": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "firefighteraxe": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "fryingpan": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "handsaw": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "hatchet": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "heatpack": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "huntingknife": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "iceaxe": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "izh18": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "izh18shotgun": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "izh43shotgun": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "kitchenknife": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "lard": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "leeenfield": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "longhorn": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "longwoodenstick": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "luger": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "m16a2": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "machete": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "magnum": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "makarovij70": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "mkii": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "mosin9130": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "mosin9130_winter": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "mosin_bayonet": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "mp133shotgun": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "mp18": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "mp5k": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "orientalmachete": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "p1": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "p1907_bayonet": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "pate_opened": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "peachescan_opened": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "pickaxe": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "pipe": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "pipewrench": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "pm73rak": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "pot": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "pp19": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "r12": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "rag": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "repeater": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "rice": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "ruger1022": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "saiga": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "scarl_black": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "scout": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "screwdriver": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "sewingkit": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "shovel": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "sickle": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "sks": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "sks_winter": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "sledgehammer": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "ssg82": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "steakknife": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "sv98": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "torch": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "float",
+       "zones": "{...}"
+      },
+      "vikhr": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "winchester70": {
+       "damage": "int",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "int",
+       "longest_shot": "int",
+       "zones": "{...}"
+      },
+      "woodaxe": {
+       "damage": "float",
+       "deaths": "int",
+       "hits": "int",
+       "kills": "int",
+       "longest_kill": "float",
+       "longest_shot": "float",
+       "zones": "{...}"
+      }
+     },
+     "zones": {
+      "": "int",
+      "brain": "int",
+      "head": "int",
+      "leftarm": "int",
+      "lefthand": "int",
+      "leftleg": "int",
+      "rightarm": "int",
+      "rightfoot": "int",
+      "righthand": "int",
+      "rightleg": "int",
+      "torso": "int"
+     }
+    }
+   },
+   "omega": {
+    "name_history": [
+     "str",
+     "len=10"
+    ],
+    "playtime": "int",
+    "sessions": "int"
+   },
+   "updated_at": "str"
+  },
+  "identities": {
+   "battleye": {
+    "guid": "str"
+   },
+   "bohemiainteractive": {
+    "uid": "str"
+   },
+   "steam": {
+    "steam64": "str"
+   }
+  },
+  "status": "bool"
+ },
+ "bans_filtered": "ERR HTTP Error 500: Internal Server Error"
+}

@@ -112,10 +112,24 @@ def test_corrupt_marker_is_reported(tmp_path: Path):
     assert state.corrupt_marker is True
 
 
-def test_missing_file(tmp_path: Path):
+def test_profile_without_simplegroup_is_absent(tmp_path: Path):
+    # Ni carpeta SimpleGroup/ ni groups.json: SimpleGroup no está instalado, así
+    # que no es un fallo (BRIEF §B): ni rojo ni incidencia.
+    state = read_groups(tmp_path)
+    assert state.status == groups.STATUS_ABSENT == "absent"
+    assert not state.readable
+    assert state.red is False
+    assert read_groups(None).status == "absent"
+
+
+def test_simplegroup_folder_without_file_is_missing(tmp_path: Path):
+    # El mod está instalado (existe SimpleGroup/) pero falta groups.json: eso sí
+    # es un problema real y sigue en rojo.
+    (tmp_path / "SimpleGroup").mkdir()
     state = read_groups(tmp_path)
     assert state.status == "missing"
     assert not state.readable
+    assert state.red is True
 
 
 def test_v1_logical_file_is_accepted(tmp_path: Path):
