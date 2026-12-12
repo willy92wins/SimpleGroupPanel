@@ -93,13 +93,17 @@ V3_ROUTER_MODULES: tuple[str, ...] = ("steam_auth", "me", "access", "sessions", 
 # CFTools del BRIEF v2.1) y las del agente. También va congelada la lista: una
 # ruta de más o de menos en el central falla aquí.
 CENTRAL_ROUTES: tuple[tuple[str, str], ...] = (
+    ("DELETE", "/api/cftools/bans/{ban_id}"),
     ("DELETE", "/api/me/alts/{alt}"),
+    ("DELETE", "/api/servers/{server_id}/priority/{steam64}"),
+    ("DELETE", "/api/servers/{server_id}/whitelist/{steam64}"),
     ("DELETE", "/api/users/{steam64}/alts/{alt}"),
     ("DELETE", "/api/users/{steam64}/grants/{perm}"),
     ("GET", "/"),
     ("GET", "/agent/v1/commands"),
     ("GET", "/api/audit"),
     ("GET", "/api/bans"),
+    ("GET", "/api/cftools/bans"),
     ("GET", "/api/cftools/{steam64}"),
     ("GET", "/api/chat/messages"),
     ("GET", "/api/chat/participants"),
@@ -118,14 +122,19 @@ CENTRAL_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/server-events"),
     ("GET", "/api/servers"),
     ("GET", "/api/servers/{server_id}/bans"),
+    ("GET", "/api/servers/{server_id}/cftools/info"),
     ("GET", "/api/servers/{server_id}/commands/{command_id}"),
     ("GET", "/api/servers/{server_id}/incidents"),
+    ("GET", "/api/servers/{server_id}/leaderboard"),
     ("GET", "/api/servers/{server_id}/map"),
     ("GET", "/api/servers/{server_id}/map/image"),
     ("GET", "/api/servers/{server_id}/me/card"),
+    ("GET", "/api/servers/{server_id}/players/{steam64}/cftools"),
     ("GET", "/api/servers/{server_id}/players/{steam64}/inventory"),
+    ("GET", "/api/servers/{server_id}/priority"),
     ("GET", "/api/servers/{server_id}/server-events"),
     ("GET", "/api/servers/{server_id}/state"),
+    ("GET", "/api/servers/{server_id}/whitelist"),
     ("GET", "/api/sessions"),
     ("GET", "/api/state"),
     ("GET", "/api/users"),
@@ -157,6 +166,8 @@ CENTRAL_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/servers/{server_id}/players/{steam64}/ban"),
     ("POST", "/api/servers/{server_id}/players/{steam64}/inventory/snapshot"),
     ("POST", "/api/servers/{server_id}/players/{steam64}/kick"),
+    ("POST", "/api/servers/{server_id}/priority"),
+    ("POST", "/api/servers/{server_id}/whitelist"),
     ("POST", "/api/session/touch"),
     ("POST", "/api/sessions/{session_id}/close"),
     ("POST", "/api/users/{steam64}/alts"),
@@ -199,7 +210,7 @@ def test_the_central_app_registers_exactly_its_routes(tmp_path: Path):
     actual = _route_pairs(app)
 
     assert sorted(actual) == sorted(CENTRAL_ROUTES)
-    assert len(actual) == len(CENTRAL_ROUTES) == 71
+    assert len(actual) == len(CENTRAL_ROUTES) == 82
 
 
 def test_v3_routers_are_registered(tmp_path: Path, monkeypatch):

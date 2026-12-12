@@ -79,11 +79,23 @@ retention_days = 180
 "Cofres" = ["SeaChest", "*Chest*"]
 
 [central.cftools]
-# BRIEF v2.1: atajo al perfil de CFTools desde la ficha del jugador. Solo tiene
-# efecto con [role] mode = "central"; en 1.x la sección se ignora. Las
-# credenciales NO se escriben aquí: la aplicación se crea en
+# BRIEF v2.1: CFTools del central: atajo al perfil del jugador y, además,
+# estadísticas, ranking, información del servidor, whitelist, cola de prioridad
+# y baneos. Solo tiene efecto con [role] mode = "central"; en 1.x la sección se
+# ignora. Las credenciales NO se escriben aquí: la aplicación se crea en
 # developer.cftools.cloud y sus dos valores van a las variables de entorno de la
 # máquina del central (mira docs/INSTALAR-2.0.md).
 enabled = false
 application_id_env = "SGPANEL_CFTOOLS_APPLICATIONID"
 secret_env = "SGPANEL_CFTOOLS_SECRET"
+# UUID de la banlist de CFTools. Vacío = sin baneos por CFTools (todo sigue con
+# el agente). Con él, POST …/ban va primero a CFTools y el agente es el respaldo.
+banlist_id = ""
+
+# [[servers]] del central (varios servidores). Cada uno puede llevar el UUID que
+# CFTools le asigna; sin esa clave, ese servidor no tiene nada de CFTools y sus
+# rutas responden `configured: false`.
+# [[servers]]
+# id = "nexo-1"
+# name = "Nexo Chernarus"
+# cftools_server_api_id = "00000000-0000-4000-8000-000000000001"

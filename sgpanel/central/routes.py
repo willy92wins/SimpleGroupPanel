@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import datetime as dt
+import json
 import math
 from typing import Any
 
@@ -38,7 +40,7 @@ from ..deps import (
 from ..routes.orders import actor_text
 from ..routes.state import me_payload, strip_positions
 from ..sources.serverlog import CATEGORIES
-from .cftools import CftoolsError, profile_url
+from .cftools import BAN_ID_RE, CftoolsError, profile_url
 from .commands import BOT_ONLY_KINDS, INVENTORY_KINDS, InvalidCommand, command_perm
 # El mismo formato ISO 8601 UTC con `Z` que `last_snapshot_at` (una sola regla).
 from .store import _iso as snapshot_iso
@@ -655,6 +657,87 @@ async def api_server_inventory_snapshot(
 # -- perfil de CFTools -------------------------------------------------------
 
 
+@router.get("/api/cftools/bans")
+async def api_cftools_bans(
+    request: Request,
+    steam64: str = "",
+    principal: Principal = Depends(require_perm("players.ban")),
+) -> JSONResponse:
+    """Baneos de esa cuenta en la banlist de CFTools (`players.ban`).
+
+    Va **antes** que `GET /api/cftools/{steam64}`: si no, «bans» entraría por el
+    parámetro de ruta del perfil y todo sería 400 «Steam64 inválido».
+    Si CFTools falla (hoy el GET de bans da 500), la respuesta es
+    `unknown: true` con la lista vacía: nunca «no baneado» sin saberlo.
+    """
+    if not STEAM64_RE.fullmatch(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    client = _central(request).cftools
+    if not client.knows_banlist():
+        return JSONResponse({"configured": False, "bans": [], "unknown": False})
+    try:
+        cftools_id = await _in_thread(client.lookup, steam64)
+        rows, truncated = await _in_thread(
+            client.list_bans, client.config.banlist_id, cftools_id
+        )
+    except CftoolsError as exc:
+        _raise_if_waiting(exc)
+        return JSONResponse(
+            {"configured": True, "bans": [], "unknown": True, "truncated": False}
+        )
+    bans = [
+        _public_ban(row)
+        for row in rows
+        if not row.get("identifier") or row.get("identifier") == cftools_id
+    ]
+    return JSONResponse(
+        {
+            "configured": True,
+            "bans": bans,
+            "unknown": False,
+            "truncated": bool(truncated),
+        }
+    )
+
+
+@router.delete("/api/cftools/bans/{ban_id}")
+async def api_cftools_ban_remove(
+    ban_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("players.ban")),
+) -> Response:
+    """Quita un ban de la banlist (`players.ban` + CSRF), con auditoría."""
+    require_csrf(request)
+    # Alfanumérico, sin `/` ni `..`: un `ban_id` raro no llega a la URL.
+    if not BAN_ID_RE.fullmatch(ban_id):
+        raise HTTPException(400, "ban_id inválido")
+    client = _central(request).cftools
+    if not client.knows_banlist():
+        raise HTTPException(503, "CFTools no está configurado")
+    try:
+        await _in_thread(client.remove_ban, client.config.banlist_id, ban_id)
+    except CftoolsError as exc:
+        _cftools_audit(
+            request,
+            principal,
+            "cftools_ban_remove",
+            server_id=None,
+            target=ban_id,
+            result="failed",
+            detail=exc.detail,
+        )
+        raise _cftools_http(exc) from None
+    _cftools_audit(
+        request,
+        principal,
+        "cftools_ban_remove",
+        server_id=None,
+        target=ban_id,
+        detail="via=cftools",
+    )
+    return Response(status_code=204)
+
+
 @router.get("/api/cftools/{steam64}")
 async def api_cftools_profile(
     steam64: str,
@@ -679,6 +762,595 @@ async def api_cftools_profile(
     except CftoolsError as exc:
         raise HTTPException(exc.status_code, exc.detail) from None
     return JSONResponse({"url": profile_url(cftools_id)})
+
+
+# -- CFTools del servidor (BRIEF v2.1 §1, §3, §4 y §5) -----------------------
+
+#: Texto de `detail` cuando ese servidor no tiene `cftools_server_api_id`.
+CFTOOLS_NOT_CONFIGURED = "CFTools no está configurado para este servidor"
+
+#: Lista cerrada de `stat` del ranking (BRIEF §2).
+LEADERBOARD_STATS: tuple[str, ...] = (
+    "kills",
+    "deaths",
+    "suicides",
+    "playtime",
+    "longest_kill",
+    "longest_shot",
+    "kdratio",
+    "kdratio_pve",
+    "kills_infected",
+)
+
+#: Las dos listas de admins: su permiso y los métodos del cliente.
+LIST_KINDS: dict[str, dict[str, str]] = {
+    "whitelist": {
+        "perm": "whitelist.manage",
+        "get": "list_whitelist",
+        "add": "add_whitelist",
+        "remove": "remove_whitelist",
+    },
+    "priority": {
+        "perm": "priority.manage",
+        "get": "list_priority",
+        "add": "add_priority",
+        "remove": "remove_priority",
+    },
+}
+
+
+def _cftools_api(server: Any) -> str:
+    """`cftools_server_api_id` del servidor (vacío = ese servidor no tiene CFTools)."""
+    return str(getattr(server, "cftools_server_api_id", "") or "").strip()
+
+
+def _cftools_http(exc: CftoolsError) -> HTTPException:
+    """Un `CftoolsError` como respuesta HTTP, con su `detail` ya seguro."""
+    return HTTPException(exc.status_code, exc.detail)
+
+
+def _raise_if_waiting(exc: CftoolsError) -> None:
+    """Un 429 de CFTools sale siempre como 503 «CFTools pide esperar»."""
+    if exc.status_code == 503:
+        raise _cftools_http(exc) from None
+
+
+def _cftools_audit(
+    request: Request,
+    principal: Principal,
+    action: str,
+    *,
+    server_id: str | None,
+    target: str = "",
+    result: str = "ok",
+    detail: str = "",
+) -> None:
+    """Auditoría de una escritura en CFTools: quién, servidor, objetivo y resultado."""
+    cfg = get_config(request)
+    audit.log_v3(
+        cfg.db_path,
+        action,
+        steam64=principal.steam64,
+        session_id=principal.session_id,
+        ip=principal.ip,
+        actor=actor_text(principal),
+        target=target,
+        result=result,
+        detail=detail,
+        server_id=server_id,
+        at=now(request),
+    )
+
+
+def _epoch_of(value: Any) -> float | None:
+    """Instante de un ISO 8601 (con o sin `Z`); `None` si no se puede leer."""
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        return None
+    candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        moment = dt.datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=dt.timezone.utc)
+    try:
+        return moment.timestamp()
+    except (OSError, OverflowError, ValueError):
+        return None
+
+
+def _future_expiry(value: Any, request: Request) -> str | None:
+    """`expires_at` del cuerpo: ISO en el futuro, o `None` (sin caducidad)."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise HTTPException(400, "expires_at debe ser ISO 8601 o null")
+    moment = _epoch_of(value)
+    if moment is None:
+        raise HTTPException(400, "expires_at debe ser ISO 8601 o null")
+    if moment <= float(now(request)):
+        raise HTTPException(400, "expires_at debe estar en el futuro")
+    return snapshot_iso(moment)
+
+
+async def _in_thread(fn: Any, *args: Any) -> Any:
+    """La llamada a CFTools es HTTP: fuera del bucle de eventos."""
+    return await asyncio.to_thread(fn, *args)
+
+
+# -- 1. estadísticas y estado de un jugador ----------------------------------
+
+
+def _known_names(central: Any) -> dict[str, str]:
+    """`steam64 -> nombre` de lo que el panel ya sabe (usuarios y fotos)."""
+    names_by_id: dict[str, str] = {}
+    for steam64, profile in central.steam_profiles().items():
+        name = str(profile.get("name") or "").strip()
+        if steam64 and name:
+            names_by_id[steam64] = name
+    for steam64, name in central.dayz_names().items():
+        text = str(name or "").strip()
+        if steam64 and text:
+            names_by_id.setdefault(steam64, text)
+    return names_by_id
+
+
+def _ban_for(
+    rows: list[dict[str, Any]], cftools_id: str, *, show_id: bool
+) -> dict[str, Any] | None:
+    """El ban activo de esa cuenta (o `None`) con `ban_id` solo si se puede ver."""
+    for row in rows:
+        identifier = str(row.get("identifier") or "")
+        if identifier and identifier != cftools_id:
+            continue
+        if row.get("active") is not True:
+            continue
+        return {
+            "active": True,
+            "reason": str(row.get("reason") or ""),
+            "expires_at": row.get("expires_at"),
+            # Nota interna de los admins: al propio jugador no se le da.
+            "ban_id": str(row.get("ban_id") or "") if show_id else None,
+        }
+    return None
+
+
+def _entry_status(
+    entries: list[dict[str, Any]], cftools_id: str, *, show_comment: bool
+) -> dict[str, Any] | None:
+    """Entrada de whitelist/cola de esa cuenta; el `comment` solo con su permiso."""
+    for entry in entries:
+        if str(entry.get("cftools_id") or "") != cftools_id:
+            continue
+        return {
+            "expires_at": entry.get("expires_at"),
+            "comment": str(entry.get("comment") or "") if show_comment else None,
+        }
+    return None
+
+
+@router.get("/api/servers/{server_id}/players/{steam64}/cftools")
+async def api_server_player_cftools(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Estadísticas y estado de un jugador en CFTools (BRIEF v2.1 §1).
+
+    Política `self` **estricta**: solo el Steam64 de la sesión, sin alternativas
+    (la misma regla que `_inventory_access`). Para cualquier otro hace falta
+    `players.view`. `comment` y `ban_id` son notas internas: cada uno con su
+    permiso (`whitelist.manage`/`priority.manage` y `players.ban`), y el motivo
+    del ban se le enseña también al propio jugador.
+    """
+    if not STEAM64_RE.fullmatch(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    server = _server_or_404(request, server_id)
+    own = str(principal.steam64 or "").strip()
+    is_own = bool(own) and steam64 == own
+    if not is_own and not principal.has("players.view"):
+        raise HTTPException(403, "permiso requerido: players.view")
+
+    central = _central(request)
+    client = central.cftools
+    api_id = _cftools_api(server)
+    empty_status: dict[str, Any] = {"ban": "unknown", "whitelist": None, "priority": None}
+    if not client.knows_server(api_id):
+        return JSONResponse(
+            {
+                "configured": False,
+                "cftools_id": None,
+                "stats": None,
+                "status": None,
+                "detail": CFTOOLS_NOT_CONFIGURED,
+            }
+        )
+
+    try:
+        cftools_id = await _in_thread(client.lookup, steam64)
+    except CftoolsError as exc:
+        if exc.status_code == 404:
+            # CFTools no conoce la cuenta: se dice en `detail`, sin error 500.
+            return JSONResponse(
+                {
+                    "configured": True,
+                    "cftools_id": None,
+                    "stats": None,
+                    "status": empty_status,
+                    "detail": exc.detail,
+                }
+            )
+        raise _cftools_http(exc) from None
+
+    failures: list[str] = []
+    stats: dict[str, Any] | None = None
+    try:
+        stats = await _in_thread(client.player_stats, api_id, cftools_id)
+    except CftoolsError as exc:
+        _raise_if_waiting(exc)
+        failures.append(exc.detail)
+
+    ban: Any = "unknown"
+    if client.knows_banlist():
+        try:
+            rows, _truncated = await _in_thread(
+                client.list_bans, client.config.banlist_id, cftools_id
+            )
+            ban = _ban_for(
+                rows,
+                cftools_id,
+                show_id=not is_own and principal.has("players.ban"),
+            )
+        except CftoolsError as exc:
+            _raise_if_waiting(exc)
+            # No se dice «no baneado» cuando no se sabe (BRIEF §1).
+            failures.append(exc.detail)
+
+    whitelist: dict[str, Any] | None = None
+    priority: dict[str, Any] | None = None
+    try:
+        entries, _truncated = await _in_thread(client.list_whitelist, api_id)
+        whitelist = _entry_status(
+            entries,
+            cftools_id,
+            show_comment=not is_own and principal.has("whitelist.manage"),
+        )
+    except CftoolsError as exc:
+        _raise_if_waiting(exc)
+        failures.append(exc.detail)
+    try:
+        entries, _truncated = await _in_thread(client.list_priority, api_id)
+        priority = _entry_status(
+            entries,
+            cftools_id,
+            show_comment=not is_own and principal.has("priority.manage"),
+        )
+    except CftoolsError as exc:
+        _raise_if_waiting(exc)
+        failures.append(exc.detail)
+
+    return JSONResponse(
+        {
+            "configured": True,
+            "cftools_id": cftools_id,
+            "stats": stats,
+            "status": {"ban": ban, "whitelist": whitelist, "priority": priority},
+            "detail": "; ".join(dict.fromkeys(failures)) or None,
+        }
+    )
+
+
+# -- 2. ranking --------------------------------------------------------------
+
+
+def _ranking_session(principal: Principal) -> None:
+    """El ranking lo ve cualquier sesión con Steam64 o la de emergencia."""
+    if str(principal.steam64 or "").strip():
+        return
+    if principal.kind == "emergency":
+        return
+    raise HTTPException(403, "esta sesión no tiene Steam64")
+
+
+@router.get("/api/servers/{server_id}/leaderboard")
+async def api_server_leaderboard(
+    server_id: str,
+    request: Request,
+    stat: str = "kills",
+    order: str = "-1",
+    limit: str = "25",
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Ranking del servidor por CFTools: sin `cftools_id` ni Steam64 de nadie.
+
+    Parámetros de lista cerrada; `limit` entre 1 y 100; cualquier otra cosa es
+    400. Caché de 5 min por `(servidor, stat, order, limit)` en el cliente.
+    """
+    _ranking_session(principal)
+    server = _server_or_404(request, server_id)
+    if stat not in LEADERBOARD_STATS:
+        raise HTTPException(
+            400, f"stat inválido (usa {', '.join(LEADERBOARD_STATS)})"
+        )
+    try:
+        order_value = int(str(order))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "order debe ser 1 o -1") from None
+    if order_value not in (1, -1):
+        raise HTTPException(400, "order debe ser 1 o -1")
+    try:
+        limit_value = int(str(limit))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "limit debe estar entre 1 y 100") from None
+    if not 1 <= limit_value <= 100:
+        raise HTTPException(400, "limit debe estar entre 1 y 100")
+
+    client = _central(request).cftools
+    api_id = _cftools_api(server)
+    if not client.knows_server(api_id):
+        return JSONResponse(
+            {"configured": False, "stat": stat, "rows": [], "cached_at": None}
+        )
+    try:
+        rows, cached_at = await _in_thread(
+            client.leaderboard, api_id, stat, order_value, limit_value
+        )
+    except CftoolsError as exc:
+        raise _cftools_http(exc) from None
+    return JSONResponse(
+        {"configured": True, "stat": stat, "rows": rows, "cached_at": cached_at}
+    )
+
+
+# -- 3. información del servidor ---------------------------------------------
+
+
+@router.get("/api/servers/{server_id}/cftools/info")
+async def api_server_cftools_info(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """`uptime`, `gametime` y próximo reinicio (caché de 60 s, BRIEF §3)."""
+    server = _server_or_404(request, server_id)
+    client = _central(request).cftools
+    api_id = _cftools_api(server)
+    if not client.knows_server(api_id):
+        return JSONResponse(
+            {
+                "configured": False,
+                "uptime_s": None,
+                "gametime": None,
+                "next_restart_utc": None,
+            }
+        )
+    try:
+        info = await _in_thread(client.server_info, api_id)
+    except CftoolsError as exc:
+        raise _cftools_http(exc) from None
+    return JSONResponse({"configured": True, **info})
+
+
+# -- 4. whitelist y cola de prioridad ---------------------------------------
+
+
+def _list_entries(central: Any, client: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Entradas con `steam64`/`name` solo si el panel ya los conoce (BRIEF §4)."""
+    names_by_id = _known_names(central)
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        cftools_id = str(entry.get("cftools_id") or "")
+        steam64 = client.steam64_of(cftools_id)
+        out.append(
+            {
+                "steam64": steam64 or None,
+                "cftools_id": cftools_id,
+                "name": (names_by_id.get(steam64) or None) if steam64 else None,
+                "comment": str(entry.get("comment") or ""),
+                "expires_at": entry.get("expires_at"),
+                "created_at": entry.get("created_at"),
+                "from_api": entry.get("from_api") is True,
+            }
+        )
+    return out
+
+
+async def _list_response(request: Request, server_id: str, kind: str) -> JSONResponse:
+    """Lista de admins del servidor, con caché de 60 s en el cliente."""
+    server = _server_or_404(request, server_id)
+    central = _central(request)
+    client = central.cftools
+    api_id = _cftools_api(server)
+    if not client.knows_server(api_id):
+        return JSONResponse({"configured": False, "entries": [], "truncated": False})
+    try:
+        entries, truncated = await _in_thread(
+            getattr(client, LIST_KINDS[kind]["get"]), api_id
+        )
+    except CftoolsError as exc:
+        raise _cftools_http(exc) from None
+    return JSONResponse(
+        {
+            "configured": True,
+            "entries": _list_entries(central, client, entries),
+            "truncated": bool(truncated),
+        }
+    )
+
+
+async def _list_add(
+    request: Request, principal: Principal, server_id: str, kind: str, body: dict[str, Any]
+) -> Response:
+    """Alta en una lista de CFTools: validación, escritura y auditoría."""
+    steam64 = str(body.get("steam64") or "").strip()
+    if not STEAM64_RE.fullmatch(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    comment = body.get("comment")
+    comment = "" if comment is None else str(comment).strip()
+    if not 1 <= len(comment) <= 256:
+        raise HTTPException(400, "comment debe tener de 1 a 256 caracteres")
+    expires_at = _future_expiry(body.get("expires_at"), request)
+
+    server = _server_or_404(request, server_id)
+    client = _central(request).cftools
+    api_id = _cftools_api(server)
+    if not client.knows_server(api_id):
+        raise HTTPException(503, CFTOOLS_NOT_CONFIGURED)
+    action = f"cftools_{kind}_add"
+    try:
+        cftools_id = await _in_thread(client.lookup, steam64)
+        await _in_thread(
+            getattr(client, LIST_KINDS[kind]["add"]), api_id, cftools_id, expires_at, comment
+        )
+    except CftoolsError as exc:
+        _cftools_audit(
+            request,
+            principal,
+            action,
+            server_id=server.id,
+            target=steam64,
+            result="failed",
+            detail=exc.detail,
+        )
+        raise _cftools_http(exc) from None
+    _cftools_audit(
+        request, principal, action, server_id=server.id, target=steam64, detail=f"via=cftools"
+    )
+    return Response(status_code=204)
+
+
+async def _list_remove(
+    request: Request, principal: Principal, server_id: str, kind: str, steam64: str
+) -> Response:
+    """Baja de una lista de CFTools: validación, escritura y auditoría."""
+    if not STEAM64_RE.fullmatch(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    server = _server_or_404(request, server_id)
+    client = _central(request).cftools
+    api_id = _cftools_api(server)
+    if not client.knows_server(api_id):
+        raise HTTPException(503, CFTOOLS_NOT_CONFIGURED)
+    action = f"cftools_{kind}_remove"
+    try:
+        cftools_id = await _in_thread(client.lookup, steam64)
+        await _in_thread(
+            getattr(client, LIST_KINDS[kind]["remove"]), api_id, cftools_id
+        )
+    except CftoolsError as exc:
+        _cftools_audit(
+            request,
+            principal,
+            action,
+            server_id=server.id,
+            target=steam64,
+            result="failed",
+            detail=exc.detail,
+        )
+        raise _cftools_http(exc) from None
+    _cftools_audit(
+        request, principal, action, server_id=server.id, target=steam64, detail="via=cftools"
+    )
+    return Response(status_code=204)
+
+
+def _write_audit_extra(*, via: str, fallback_reason: str = "") -> str:
+    """`detail` de auditoría del baneo: con `via` y, si cayó al agente, el motivo."""
+    text = f"via={via}"
+    if fallback_reason:
+        text = f"{text} fallback_reason={fallback_reason}"
+    return text
+
+
+def _ban_expiry(minutes: Any, request: Request) -> str | None:
+    """`minutes` del cuerpo como `expires_at` ISO; `None` = permanente."""
+    if minutes is None:
+        return None
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
+        raise ValueError("minutes inválido")
+    return snapshot_iso(float(now(request)) + float(minutes) * 60.0)
+
+
+@router.get("/api/servers/{server_id}/whitelist")
+async def api_server_whitelist(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("whitelist.manage")),
+) -> JSONResponse:
+    """Whitelist del servidor en CFTools (`whitelist.manage`)."""
+    return await _list_response(request, server_id, "whitelist")
+
+
+@router.post("/api/servers/{server_id}/whitelist")
+async def api_server_whitelist_add(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("whitelist.manage")),
+) -> Response:
+    require_csrf(request)
+    body = await form_or_json(request)
+    return await _list_add(request, principal, server_id, "whitelist", body)
+
+
+@router.delete("/api/servers/{server_id}/whitelist/{steam64}")
+async def api_server_whitelist_remove(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("whitelist.manage")),
+) -> Response:
+    require_csrf(request)
+    return await _list_remove(request, principal, server_id, "whitelist", steam64)
+
+
+@router.get("/api/servers/{server_id}/priority")
+async def api_server_priority(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("priority.manage")),
+) -> JSONResponse:
+    """Cola de prioridad del servidor en CFTools (`priority.manage`)."""
+    return await _list_response(request, server_id, "priority")
+
+
+@router.post("/api/servers/{server_id}/priority")
+async def api_server_priority_add(
+    server_id: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("priority.manage")),
+) -> Response:
+    require_csrf(request)
+    body = await form_or_json(request)
+    return await _list_add(request, principal, server_id, "priority", body)
+
+
+@router.delete("/api/servers/{server_id}/priority/{steam64}")
+async def api_server_priority_remove(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(require_perm("priority.manage")),
+) -> Response:
+    require_csrf(request)
+    return await _list_remove(request, principal, server_id, "priority", steam64)
+
+
+# -- 5. baneos: piezas compartidas ------------------------------------------
+# Las rutas `GET /api/cftools/bans` y `DELETE /api/cftools/bans/{ban_id}` se
+# registran **arriba**, antes de `GET /api/cftools/{steam64}` (si no, «bans»
+# entraría por el parámetro de ruta del perfil).
+
+
+def _public_ban(row: dict[str, Any]) -> dict[str, Any]:
+    """Ban público del contrato: sin el `identifier` interno."""
+    return {
+        "ban_id": row.get("ban_id"),
+        "reason": row.get("reason"),
+        "expires_at": row.get("expires_at"),
+        "created_at": row.get("created_at"),
+        "active": row.get("active") is True,
+    }
 
 
 # -- mapa --------------------------------------------------------------------
@@ -845,10 +1517,22 @@ def _issued_by(principal: Principal) -> str:
     return principal.steam64 or (principal.kind or "")
 
 
-def _audit_order(request: Request, principal: Principal, server_id: str, kind: str, args, cid: str):
+def _audit_order(
+    request: Request,
+    principal: Principal,
+    server_id: str,
+    kind: str,
+    args,
+    cid: str,
+    *,
+    extra: str = "",
+):
     """Auditoría de la emisión de una orden, con el servidor que la recibe."""
     cfg = get_config(request)
     target = str(args.get("steam64") or args.get("guid") or "")
+    detail = f"command_id={cid}"
+    if extra:
+        detail = f"{detail} {extra}"
     audit.log_v3(
         cfg.db_path,
         kind,
@@ -858,7 +1542,7 @@ def _audit_order(request: Request, principal: Principal, server_id: str, kind: s
         actor=actor_text(principal),
         target=target,
         result="queued",
-        detail=f"command_id={cid}",
+        detail=detail,
         server_id=server_id,
         at=now(request),
     )
@@ -870,6 +1554,8 @@ async def _run_command(
     kind: str,
     args: dict[str, Any],
     principal: Principal,
+    *,
+    audit_extra: str = "",
 ) -> JSONResponse:
     """Encuela una orden y espera su resultado hasta `command_wait_seconds`.
 
@@ -886,7 +1572,9 @@ async def _run_command(
     except InvalidCommand as exc:
         raise HTTPException(400, str(exc)) from None
     if kind in ("kick", "ban", "unban"):
-        _audit_order(request, principal, server_id, kind, command.args, command.id)
+        _audit_order(
+            request, principal, server_id, kind, command.args, command.id, extra=audit_extra
+        )
 
     state = await asyncio.to_thread(
         central.commands.wait_result, command.id, central.spec.command_wait_seconds
@@ -964,6 +1652,46 @@ async def api_server_kick(
     )
 
 
+async def _ban_via_cftools(
+    request: Request,
+    principal: Principal,
+    server: Any,
+    client: Any,
+    steam64: str,
+    minutes: Any,
+    reason: str,
+) -> tuple[JSONResponse | None, str]:
+    """Baneo por la banlist de CFTools (BRIEF §5).
+
+    Devuelve `(respuesta, "")` si CFTools lo hizo; `(None, motivo)` si hay que
+    caer al agente (red, 5xx, plazo, o cuenta que CFTools no conoce); y lanza
+    502 cuando CFTools lo rechaza con un 4xx, que **no** cae al agente.
+    """
+    try:
+        expires_at = _ban_expiry(minutes, request)
+    except ValueError:
+        # `minutes` inválido: lo rechaza el validador del agente, como hoy.
+        return None, "minutes inválido"
+    try:
+        cftools_id = await _in_thread(client.lookup, steam64)
+    except CftoolsError as exc:
+        if exc.retryable or exc.status_code == 404:
+            return None, exc.detail
+        raise _cftools_http(exc) from None
+    try:
+        await _in_thread(
+            client.add_ban, client.config.banlist_id, cftools_id, expires_at, reason
+        )
+    except CftoolsError as exc:
+        if exc.retryable:
+            return None, exc.detail
+        raise _cftools_http(exc) from None
+    _cftools_audit(
+        request, principal, "ban", server_id=server.id, target=steam64, detail="via=cftools"
+    )
+    return JSONResponse({"ok": True, "via": "cftools"}), ""
+
+
 @router.post("/api/servers/{server_id}/players/{steam64}/ban")
 async def api_server_ban(
     server_id: str,
@@ -971,20 +1699,41 @@ async def api_server_ban(
     request: Request,
     principal: Principal = Depends(require_perm("players.ban")),
 ) -> JSONResponse:
-    _server_or_404(request, server_id)
+    """Baneo: NexoBans manda, el agente es el respaldo (BRIEF v2.1 §5).
+
+    Con `banlist_id` y el servidor en CFTools, primero la banlist (expulsa en el
+    juego); si CFTools falla por red/5xx/plazo se usa el camino del agente y se
+    añade `fallback_reason`. Un 4xx de CFTools es 502 y **no** cae al agente.
+    Sin `banlist_id` todo sigue exactamente como hoy.
+    """
+    server = _server_or_404(request, server_id)
     require_csrf(request)
     body = await form_or_json(request)
-    return await _run_command(
-        request,
-        server_id,
-        "ban",
-        {
-            "steam64": steam64,
-            "minutes": body.get("minutes"),
-            "reason": "" if body.get("reason") is None else str(body.get("reason")),
-        },
-        principal,
-    )
+    reason = "" if body.get("reason") is None else str(body.get("reason"))
+    minutes = body.get("minutes")
+    args = {"steam64": steam64, "minutes": minutes, "reason": reason}
+
+    client = _central(request).cftools
+    if STEAM64_RE.fullmatch(steam64) and client.knows_banlist() and _cftools_api(server):
+        answer, fallback_reason = await _ban_via_cftools(
+            request, principal, server, client, steam64, minutes, reason
+        )
+        if answer is not None:
+            return answer
+        response = await _run_command(
+            request,
+            server.id,
+            "ban",
+            args,
+            principal,
+            audit_extra=_write_audit_extra(via="agent", fallback_reason=fallback_reason),
+        )
+        payload = json.loads(bytes(response.body).decode("utf-8") or "{}")
+        payload["via"] = "agent"
+        payload["fallback_reason"] = fallback_reason
+        return JSONResponse(payload, status_code=response.status_code)
+
+    return await _run_command(request, server.id, "ban", args, principal)
 
 
 @router.post("/api/servers/{server_id}/bans/guid/{guid}/remove")

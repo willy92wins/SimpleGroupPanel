@@ -39,6 +39,9 @@ PERMISSIONS: tuple[str, ...] = (
     "users.view",
     # BRIEF v2.1 §2: chat de administración (solo en el central).
     "chat.use",
+    # BRIEF v2.1 §4: listas de CFTools del servidor (solo en el central).
+    "whitelist.manage",
+    "priority.manage",
     PERM_GRANT,
 )
 
@@ -69,6 +72,10 @@ ROLE_TEMPLATES: dict[str, tuple[str, ...]] = {
         "users.view",
         # BRIEF v2.1 §2: chat de administración (solo en el central).
         "chat.use",
+        # BRIEF v2.1 §4: whitelist y cola de prioridad de CFTools (`Admin`, no
+        # `Moderador`).
+        "whitelist.manage",
+        "priority.manage",
     ),
 }
 

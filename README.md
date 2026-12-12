@@ -37,6 +37,37 @@ Pega el hash argon2 que imprime en `panel.toml`, sección `[auth]`, clave `passw
 
 Abre `https://<IP-del-servidor>:<port>/login` desde cualquier admin.
 
+## Central 2.0 — CFTools del servidor
+
+El central puede leer los datos de CFTools de cada servidor. Son **dos claves opcionales**, además de las
+credenciales de `[central.cftools]` (que viven solo en variables de entorno, nunca en el TOML):
+
+```toml
+[central.cftools]
+enabled = true
+banlist_id = "00000000-0000-4000-8000-000000000001"   # UUID de la banlist; vacío = sin baneos por CFTools
+
+[[servers]]
+id = "nexo-1"
+name = "Nexo Chernarus"
+cftools_server_api_id = "00000000-0000-4000-8000-000000000002"   # UUID del servidor en CFTools
+```
+
+- `banlist_id` (`[central.cftools]`, UUID opcional): habilita los baneos por la banlist de CFTools. Sin él,
+  `POST /api/servers/{id}/players/{steam64}/ban` funciona exactamente como antes (solo el agente).
+- `cftools_server_api_id` (`[[servers]]`, UUID opcional): ata un servidor del panel a su servidor en CFTools.
+  Sin él, las rutas de CFTools de ese servidor responden `configured: false`; la comprobación es por servidor.
+- Los dos se validan como UUID al arrancar (`check-config` rechaza cualquier otra cosa) y se aceptan en
+  mayúsculas o minúsculas.
+
+Con ellos, el central sirve estadísticas y estado de un jugador (`GET …/players/{steam64}/cftools`), el ranking
+(`GET …/leaderboard`), la información del servidor (`GET …/cftools/info`), la whitelist y la cola de prioridad
+(`…/whitelist` y `…/priority`, permisos `whitelist.manage` y `priority.manage`, solo en la plantilla «Admin») y
+los baneos de la banlist (`GET|DELETE /api/cftools/bans…`, `players.ban`). El Steam64 se traduce a `cftools_id`
+con el lookup cacheado que ya existía. Un 429 de CFTools no se reintenta: esa ruta responde 503 («CFTools pide
+esperar») durante `Retry-After` o 60 s. El GET de bans de CFTools devuelve hoy 500 en su API: cuando eso pasa,
+la respuesta dice `unknown: true` y nunca «no baneado».
+
 ## V1.5 — órdenes de admin sobre grupos
 
 El mod SimpleGroup no permite que un admin saque a alguien de un grupo ni lo disuelva (sus RPC exigen ser líder o miembro). V1.5 añade un **canal por ficheros** entre el panel y el mod: el panel deja la orden en la carpeta de perfil del servidor, el mod la ejecuta en el juego y deja el resultado. El contrato completo (rutas, JSON, códigos y plazos) está en [`docs/ADMIN-QUEUE.md`](docs/ADMIN-QUEUE.md); panel y mod se implementan contra ese documento.

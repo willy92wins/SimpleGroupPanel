@@ -39,6 +39,9 @@ def test_catalog_is_the_spec_table_in_order():
         "users.view",
         # BRIEF v2.1 §2: permiso nuevo del chat del central.
         "chat.use",
+        # BRIEF v2.1 §4: listas de CFTools del servidor.
+        "whitelist.manage",
+        "priority.manage",
         "perms.grant",
     )
 

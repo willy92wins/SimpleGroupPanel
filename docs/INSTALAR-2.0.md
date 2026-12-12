@@ -110,12 +110,28 @@ enabled = true
 ```
 
 Si son otras variables las que tienen los valores, se cambian con `application_id_env` y
-`secret_env`; esas tres claves son las únicas que admite la sección (`check-config` rechaza
-cualquier otra). Con la función lista, `GET /api/me` del central devuelve `"cftools": true` y la
-ficha enseña el botón; si falta cualquiera de las dos variables, queda apagada (la ruta responde
-503 y el botón no aparece). Las credenciales no se escriben nunca en el TOML, en el log ni en una
-respuesta; las consultas se cachean (24 h si CFTools conoce la cuenta, 1 h si no) y el token se
-renueva solo cuando CFTools lo da por vencido.
+`secret_env`. La sección admite además `banlist_id`, el UUID opcional de la banlist con la que el
+central puede banear por CFTools (vacío = sin baneos por CFTools); `check-config` rechaza cualquier
+otra clave. Con la función lista, `GET /api/me` del central devuelve `"cftools": true` y la ficha
+enseña el botón; si falta cualquiera de las dos variables, queda apagada (la ruta responde 503 y el
+botón no aparece). Las credenciales no se escriben nunca en el TOML, en el log ni en una respuesta;
+las consultas se cachean (24 h si CFTools conoce la cuenta, 1 h si no) y el token se renueva solo
+cuando CFTools lo da por vencido.
+
+Para atar cada servidor del panel con su servidor de CFTools, cada `[[servers]]` admite
+`cftools_server_api_id` (UUID opcional):
+
+```toml
+[[servers]]
+id = "nexo-1"
+name = "Nexo Chernarus"
+cftools_server_api_id = "00000000-0000-4000-8000-000000000002"
+```
+
+Sin esa clave, las rutas de CFTools de ese servidor responden `configured: false` (estadísticas,
+ranking, información, whitelist y cola de prioridad). Los baneos necesitan además `banlist_id`: con
+él, `POST …/players/{steam64}/ban` va primero a CFTools y, si CFTools falla por red o 5xx, cae al
+agente con `fallback_reason`.
 
 En modo central no hace falta `[dayz]` ni `[rcon]`. Comprueba la configuración antes de arrancar:
 

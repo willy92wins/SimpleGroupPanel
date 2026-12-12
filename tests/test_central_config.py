@@ -268,6 +268,56 @@ def test_cftools_empty_env_names_fall_back_to_the_defaults(tmp_path: Path):
     assert spec.cftools.secret_env == "SGPANEL_CFTOOLS_SECRET"
 
 
+# -- CFTools del servidor (BRIEF v2.1 §5) -----------------------------------
+
+
+def test_cftools_banlist_id_is_optional_and_validated(tmp_path: Path):
+    """`banlist_id` es un UUID opcional; sin él no hay baneos por CFTools."""
+    spec = central_config.load(_cfg(tmp_path, central={"cftools": {"enabled": True}}))
+    assert spec.cftools.banlist_id == ""
+    spec = central_config.load(
+        _cfg(
+            tmp_path,
+            central={
+                "cftools": {
+                    "enabled": True,
+                    "banlist_id": "00000000-0000-4000-8000-0000000000B1",
+                }
+            },
+        )
+    )
+    assert spec.cftools.banlist_id == "00000000-0000-4000-8000-0000000000b1"
+    message = _error(_cfg(tmp_path, central={"cftools": {"banlist_id": "no-es-un-uuid"}}))
+    assert "central.cftools.banlist_id debe ser un UUID" in message
+
+
+def test_server_cftools_id_is_optional_and_validated(tmp_path: Path):
+    """`cftools_server_api_id` es un UUID opcional en cada `[[servers]]`."""
+    spec = central_config.load(_cfg(tmp_path))
+    assert [item.cftools_server_api_id for item in spec.servers] == ["", ""]
+    spec = central_config.load(
+        _cfg(
+            tmp_path,
+            servers=[
+                {
+                    "id": "nexo-1",
+                    "cftools_server_api_id": "00000000-0000-4000-8000-000000000001",
+                }
+            ],
+            agents=[{"id": "machine-a", "token_sha256": HASH_A, "servers": ["nexo-1"]}],
+        )
+    )
+    assert spec.servers[0].cftools_server_api_id == "00000000-0000-4000-8000-000000000001"
+    message = _error(
+        _cfg(
+            tmp_path,
+            servers=[{"id": "nexo-1", "cftools_server_api_id": "1234"}],
+            agents=[{"id": "machine-a", "token_sha256": HASH_A, "servers": ["nexo-1"]}],
+        )
+    )
+    assert "servers[1].cftools_server_api_id debe ser un UUID" in message
+
+
 def test_check_config_validates_the_central_section(tmp_path):
     """`check-config` avisa de lo mismo que impediría arrancar al central."""
     from sgpanel.__main__ import main
