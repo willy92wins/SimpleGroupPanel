@@ -33,6 +33,28 @@ router = APIRouter()
 
 CHAT_PERM = "chat.use"
 
+#: Mayor entero que SQLite guarda en una columna INTEGER (64 bits con signo).
+MAX_CHAT_ID = 2**63 - 1
+
+
+def _chat_id(value: Any, label: str) -> int:
+    """Id de mensaje: entero ASCII de `0` a `MAX_CHAT_ID`; si no, 400.
+
+    `str.isdigit()` acepta superíndices (`²`) y `int()` revienta con un
+    `ValueError` (500); un entero de más de 64 bits revienta en SQLite con
+    `OverflowError` (500). Los dos casos son un 400 del cliente (BRIEF §A11).
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if not (text.isascii() and text.isdigit()):
+            raise HTTPException(400, f"{label} inválido (entero >= 0)")
+        value = int(text)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise HTTPException(400, f"{label} inválido (entero >= 0)")
+    if value > MAX_CHAT_ID:
+        raise HTTPException(400, f"{label} fuera del rango de 64 bits")
+    return int(value)
+
 
 def _central(request: Request) -> Any:
     return request.app.state.central
@@ -51,15 +73,19 @@ def _pairs(participants: list[dict[str, Any]]) -> list[tuple[str, str]]:
 async def api_chat_messages(
     request: Request,
     principal: Principal = Depends(require_perm(CHAT_PERM)),
-    after_id: int | None = Query(None, ge=0),
-    before_id: int | None = Query(None, ge=0),
+    after_id: str | None = Query(None),
+    before_id: str | None = Query(None),
     limit: int = Query(50),
 ) -> JSONResponse:
     """Página de mensajes en orden ascendente (`after_id` sondeo, `before_id` historial)."""
     size = max(1, min(int(limit), MAX_LIMIT))
+    # Se validan como texto: un `²` o un entero de más de 64 bits es un 400 del
+    # cliente, no un 500 del servidor (BRIEF §A11).
+    after = None if after_id is None else _chat_id(after_id, "after_id")
+    before = None if before_id is None else _chat_id(before_id, "before_id")
     central = _central(request)
     messages, has_more = central.chat.messages(
-        after_id=after_id, before_id=before_id, limit=size
+        after_id=after, before_id=before, limit=size
     )
     return JSONResponse(
         {
@@ -141,11 +167,7 @@ async def api_chat_read(
     """Marca hasta `last_id`; solo avanza, nunca retrocede."""
     require_csrf(request)
     body = await form_or_json(request)
-    value = body.get("last_id")
-    if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise HTTPException(400, "last_id inválido (entero >= 0)")
+    value = _chat_id(body.get("last_id"), "last_id")
     central = _central(request)
     # Nunca por delante del último mensaje: si no, una cuenta se perdería menciones futuras.
     central.chat.mark_read(_account(principal), min(value, central.chat.latest_id()))

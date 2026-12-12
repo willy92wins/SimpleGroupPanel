@@ -608,6 +608,10 @@ async def api_server_command(
     command = central.commands.get(command_id)
     if command is None or command.get("server_id") != server_id:
         raise HTTPException(404, "orden desconocida")
+    # Defensa en profundidad: las órdenes `fs_*` son solo de NexoBot y su
+    # resultado (contenido de ficheros del servidor) no se sirve por aquí.
+    if str(command.get("kind") or "") in BOT_ONLY_KINDS:
+        raise HTTPException(404, "orden desconocida")
     perm = command_perm(str(command.get("kind") or ""))
     if not principal.has(perm):
         raise HTTPException(403, f"permiso requerido: {perm}")

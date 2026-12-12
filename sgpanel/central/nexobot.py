@@ -20,6 +20,7 @@ el log ni el mensaje de error) y no se manda cabecera si está vacía.
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import os
@@ -39,6 +40,22 @@ MAX_REPLY_CHARS = 4000
 
 #: Prefijo de la línea de error publicada en el chat (BRIEF §4).
 ERROR_PREFIX = "No he podido contestar: "
+
+#: Tope de `tool_calls` que se ejecutan en una sola ronda (BRIEF §A4).
+MAX_TOOL_CALLS_PER_ROUND = 8
+
+#: Presupuesto total de llamadas por respuesta: `max_tool_rounds * 4` (BRIEF §A4).
+TOOL_CALLS_PER_ROUND_BUDGET = 4
+
+#: Tope de bytes de resultados de herramientas acumulados en `messages` (BRIEF §A4).
+MAX_TOOL_RESULTS_BYTES = 512 * 1024
+
+#: Tope de bytes que se aceptan de la respuesta HTTP del modelo (BRIEF §A9).
+MAX_HTTP_BYTES = 4 * 1024 * 1024
+
+#: `error` con el que se contestan al modelo las llamadas que no se ejecutan.
+TOOL_LIMIT_ERROR = "límite de llamadas de herramientas"
+
 
 #: Texto base del fichero de agente, en castellano (BRIEF §4).
 DEFAULT_AGENT_TEXT = """Eres NexoBot, el agente de los servidores Nexo de DayZ.
@@ -180,12 +197,16 @@ class UrllibNexoBotTransport:
         request = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
             with self._opener.open(request, timeout=timeout) as response:
-                raw = response.read()
+                raw = response.read(MAX_HTTP_BYTES + 1)
         except urllib.error.HTTPError as exc:
             # Un 3xx también cae aquí: no se sigue ni se reenvía el Bearer.
             raise NexoBotError(f"el modelo respondió HTTP {int(exc.code)}") from None
-        except (urllib.error.URLError, OSError, TimeoutError):
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException):
+            # `HTTPException` (BadStatusLine, IncompleteRead…) no es OSError:
+            # sin capturarla, el hilo de NexoBot moriría (BRIEF §A9).
             raise NexoBotError("no se pudo conectar con el modelo") from None
+        if len(raw) > MAX_HTTP_BYTES:
+            raise NexoBotError("el modelo devolvió una respuesta demasiado grande")
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -254,7 +275,10 @@ class NexoBot:
             return DEFAULT_AGENT_TEXT
         try:
             text = path.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError) as exc:
+            # Un fichero de agente guardado en Windows-1252 no puede dejar sin
+            # respuesta a todo el mundo: se usa el texto base y se avisa (BRIEF §A9).
+            logger.warning("fichero de agente ilegible (%s): %s", path, exc)
             return DEFAULT_AGENT_TEXT
         return text or DEFAULT_AGENT_TEXT
 
@@ -289,18 +313,24 @@ class NexoBot:
             with self._lock:
                 self._busy = True
             try:
-                text = self.answer(message)
-            except NexoBotError as exc:
-                text = ERROR_PREFIX + str(exc)
-            except Exception:  # noqa: BLE001 - el hilo no puede morir por una respuesta rara
-                logger.exception("NexoBot falló al responder")
-                text = ERROR_PREFIX + "error inesperado"
+                try:
+                    text = self.answer(message)
+                except NexoBotError as exc:
+                    text = ERROR_PREFIX + str(exc)
+                except Exception:  # noqa: BLE001 - el hilo no puede morir por una respuesta rara
+                    logger.exception("NexoBot falló al responder")
+                    text = ERROR_PREFIX + "error inesperado"
+                if text:
+                    # Dentro del `try`: si SQLite está bloqueado al publicar, el
+                    # hilo sigue vivo y `bot_busy` vuelve a false (BRIEF §A9).
+                    try:
+                        self.publish(text)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("NexoBot no pudo publicar la respuesta")
             finally:
                 with self._lock:
                     self._busy = False
                 self._queue.task_done()
-            if text:
-                self.publish(text)
 
     # -- publicación ------------------------------------------------------
     def publish(self, text: str) -> dict[str, Any]:
@@ -340,6 +370,9 @@ class NexoBot:
 
         messages = self._context(trigger)
         rounds = 0
+        executed = 0
+        result_bytes = 0
+        budget = max(1, int(self.config.max_tool_rounds)) * TOOL_CALLS_PER_ROUND_BUDGET
         while True:
             body = self._request(messages)
             message = self._message_of(body)
@@ -358,8 +391,20 @@ class NexoBot:
                     "tool_calls": tool_calls,
                 }
             )
-            for call in tool_calls:
-                messages.append(self._tool_message(call))
+            # P1-4: como mucho `MAX_TOOL_CALLS_PER_ROUND` por ronda y un
+            # presupuesto total por respuesta. Las sobrantes no se ejecutan: se
+            # contestan al modelo con un error para que sepa que no hubo efecto.
+            allowed = max(0, min(MAX_TOOL_CALLS_PER_ROUND, budget - executed))
+            for index, call in enumerate(tool_calls):
+                if index < allowed and executed < budget:
+                    executed += 1
+                    tool_message = self._tool_message(call)
+                else:
+                    tool_message = self._limit_message(call)
+                result_bytes += len(tool_message["content"].encode("utf-8"))
+                if result_bytes > MAX_TOOL_RESULTS_BYTES:
+                    raise NexoBotError("demasiado resultado de herramientas en la respuesta")
+                messages.append(tool_message)
             rounds += 1
 
     def _context(self, trigger: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -430,16 +475,31 @@ class NexoBot:
         return message
 
     # -- herramientas -----------------------------------------------------
-    def _tool_message(self, call: Any) -> dict[str, Any]:
-        """Ejecuta un tool call y arma el mensaje `tool` para el modelo."""
+    @staticmethod
+    def _call_parts(call: Any) -> tuple[str, str, Any]:
+        """`(id, nombre, argumentos en crudo)` de un tool call."""
         call_id = ""
         name = ""
-        raw_args = "{}"
+        raw_args: Any = "{}"
         if isinstance(call, dict):
             call_id = str(call.get("id") or "")
             function = call.get("function") if isinstance(call.get("function"), dict) else {}
             name = str(function.get("name") or "")
             raw_args = function.get("arguments") or "{}"
+        return call_id, name, raw_args
+
+    def _limit_message(self, call: Any) -> dict[str, Any]:
+        """Respuesta `tool` para una llamada que no se ejecuta (P1-4)."""
+        call_id, _name, _args = self._call_parts(call)
+        return {
+            "role": "tool",
+            "tool_call_id": call_id,
+            "content": json.dumps({"error": TOOL_LIMIT_ERROR}, ensure_ascii=False),
+        }
+
+    def _tool_message(self, call: Any) -> dict[str, Any]:
+        """Ejecuta un tool call y arma el mensaje `tool` para el modelo."""
+        call_id, name, raw_args = self._call_parts(call)
         if isinstance(raw_args, dict):
             args = raw_args
         else:

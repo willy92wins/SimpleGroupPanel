@@ -101,6 +101,13 @@ POLL_INTERVAL_SECONDS = 30.0
 
 FLAG_UNKNOWN_REASON = "el mod no informa de la caducidad de las banderas (m_FlagExpiresAt)"
 
+#: Nota con la que se cierran las incidencias de grupos cuando el mod no está
+#: instalado (BRIEF §B).
+ABSENT_NOTE = groups_source.ABSENT_ERROR
+
+#: `reason` de la regla de banderas cuando SimpleGroup no está instalado.
+FLAG_ABSENT_REASON = "SimpleGroup no está instalado: la regla no se evalúa"
+
 CLOSED_BY_SYSTEM = "system"
 
 
@@ -487,7 +494,7 @@ class Engine:
             read_opened, read_closed = self._rule_read_only(gstate, now)
             opened += read_opened
             closed += read_closed
-            opened += self._rule_save_failed(now)[0]
+            opened += self._rule_save_failed(gstate, now)[0]
             opened += self._rule_build_blocked(now)[0]
             opened += self._rule_drop_blocked(now)[0]
             flag_opened, flag_closed = self._rule_flag_expiring(gstate, now)
@@ -577,7 +584,11 @@ class Engine:
 
     def _rule_read_only(self, gstate: groups_source.GroupsState, now: float) -> tuple[int, int]:
         """Estado: se cierra sola. Devuelve (abiertas, cerradas)."""
-        red = gstate.status in ("unreadable", "missing") or gstate.corrupt_marker
+        if gstate.absent:
+            # SimpleGroup no está instalado: no es un fallo, así que no se abre
+            # nada y se cierra lo que hubiera quedado abierto (BRIEF §B).
+            return (0, self._close_active(RULE_MOD_READ_ONLY, now, note=ABSENT_NOTE))
+        red = gstate.red
         latest = None
         if self.cfg.db_path.exists():
             history = audit.events_of_type(self.cfg.db_path, EVENT_READ_ONLY, limit=1000)
@@ -620,8 +631,14 @@ class Engine:
             return (1 if opened else 0, 0)
         return (0, self._close_active(RULE_MOD_READ_ONLY, now))
 
-    def _rule_save_failed(self, now: float) -> tuple[int, int]:
+    def _rule_save_failed(
+        self, gstate: groups_source.GroupsState, now: float
+    ) -> tuple[int, int]:
         """Evento: agrega en la incidencia abierta; solo la cierra un admin."""
+        if gstate.absent:
+            # Los eventos `save_failed` los escribe el mod: sin SimpleGroup no
+            # hay nada que vigilar y no se abre nada (BRIEF §B).
+            return (0, 0)
         if not self.cfg.db_path.exists():
             return (0, 0)
         try:
@@ -783,6 +800,10 @@ class Engine:
         self, gstate: groups_source.GroupsState, now: float
     ) -> tuple[int, int]:
         """Estado: se cierra sola; no se evalúa si RCon falla."""
+        if gstate.absent:
+            # Sin SimpleGroup no hay banderas que vigilar (BRIEF §B).
+            self._set_rule(RULE_FLAG_EXPIRING, available=False, reason=FLAG_ABSENT_REASON)
+            return (0, self._close_active(RULE_FLAG_EXPIRING, now, note=ABSENT_NOTE))
         players, rcon_error = self._rcon()
         if rcon_error:
             self._set_rule(

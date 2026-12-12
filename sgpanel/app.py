@@ -715,7 +715,9 @@ class Panel:
                 "source": gstate.source,
                 "error": gstate.error,
                 "corrupt_marker": gstate.corrupt_marker,
-                "red": gstate.status in ("unreadable", "missing") or gstate.corrupt_marker,
+                # `absent` (SimpleGroup no instalado) nunca es rojo: la
+                # interfaz esconde la pestaña y no hay incidencia (BRIEF §B).
+                "red": gstate.red,
             },
             "vehicles": {"status": vstate.status, "error": vstate.error},
             "rcon": {"ok": not rcon_error, "error": rcon_error, "players": len(rcon_players)},
