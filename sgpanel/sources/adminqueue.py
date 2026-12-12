@@ -467,10 +467,13 @@ def read_result(
     que salga de la carpeta del mod (P1 #5, #7).
     """
     try:
-        path = outbox_dir(profile_dir, base) / f"{_check_id(order_id)}.json"
+        admin = base_dir(profile_dir, base)
+        name = f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return None
-    target = confined_path(path.parent, path.name)
+    # Se confina desde `admin/`: así también se rechaza un junction en la
+    # propia `admin/` (revisión de Neon, ronda 2, P1 #1).
+    target = confined_path(admin, "outbox", name)
     if target is None:
         return None
     try:
@@ -519,10 +522,11 @@ def consume_result(
 ) -> bool:
     """Borra `outbox/<id>.json` una vez registrado el resultado."""
     try:
-        path = outbox_dir(profile_dir, base) / f"{_check_id(order_id)}.json"
+        admin = base_dir(profile_dir, base)
+        name = f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return False
-    target = confined_path(path.parent, path.name)
+    target = confined_path(admin, "outbox", name)
     if target is None:
         return False
     try:
@@ -540,8 +544,13 @@ def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: f
     """
     stamp = time.time() if now is None else float(now)
     try:
-        directory = outbox_dir(profile_dir)
+        admin = admin_dir(profile_dir)
     except AdminQueueError:
+        return 0
+    # Ni `admin/` ni `outbox/` pueden ser un enlace que salga del mod: si lo
+    # son, no se borra nada (revisión de Neon, ronda 2, P1 #1).
+    directory = confined_path(admin, "outbox")
+    if directory is None:
         return 0
     with_age_limit = stamp - float(max_age_days) * 86400
     removed = 0
@@ -550,25 +559,31 @@ def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: f
     except OSError:
         return 0
     for entry in entries:
-        if not entry.name.endswith(".json") or not entry.is_file():
+        if not entry.name.endswith(".json"):
+            continue
+        target = confined_path(admin, "outbox", entry.name)
+        if target is None or not target.is_file():
             continue
         try:
-            if entry.stat().st_mtime >= with_age_limit:
+            if target.stat().st_mtime >= with_age_limit:
                 continue
-            if _is_queued_result(entry):
+            if _is_queued_result(admin, entry.name):
                 continue
-            entry.unlink()
+            target.unlink()
             removed += 1
         except OSError:
             continue
     return removed
 
 
-def _is_queued_result(path: Path) -> bool:
-    """True si `outbox/<id>.json` contiene el resultado no final `queued`."""
-    target = confined_path(path.parent, path.name)
+def _is_queued_result(admin: Path, name: str) -> bool:
+    """True si `outbox/<name>` contiene el resultado no final `queued`.
+
+    Ante la duda (enlace, ilegible) responde True: quien lo llama no borra.
+    """
+    target = confined_path(admin, "outbox", name)
     if target is None:
-        return False
+        return True
     try:
         with target.open("rb") as handle:
             raw = handle.read(MAX_RESULT_BYTES + 1)

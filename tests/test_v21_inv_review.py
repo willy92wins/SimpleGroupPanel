@@ -650,3 +650,64 @@ def test_a_stale_refresh_photo_does_not_overwrite_a_newer_saved_one(tmp_path: Pa
     body = response.json()
     assert body["photo"]["hands"]["type"] == "NEW_M4A1"
     assert body["taken_at"] == "2026-12-12T18:05:00Z"
+
+
+# -- Ronda 2 de Neon ----------------------------------------------------------
+
+
+def test_the_author_loses_a_third_party_command_once_the_permission_is_gone(tmp_path: Path):
+    """R2 P1 #2: haber lanzado la orden no basta; sin el permiso, 403."""
+    cfg = make_central_config(tmp_path, central={"command_wait_seconds": 0.05})
+    photo = realistic_inventory(OTHER)
+    with central_client(cfg, principal(steam64=PLAYER)) as ui:
+        cid = _seed_command(ui, kind="inventory_snapshot", steam64=OTHER, issued_by=PLAYER, photo=photo)
+        response = ui.get(f"/api/servers/nexo-1/commands/{cid}")
+
+    assert response.status_code == 403, response.text
+
+
+def test_the_author_loses_a_bans_list_once_the_permission_is_gone(tmp_path: Path):
+    cfg = make_central_config(tmp_path, central={"command_wait_seconds": 0.05})
+    with central_client(cfg, principal(steam64=PLAYER)) as ui:
+        cid = ui.app.state.central.commands.submit("nexo-1", "bans_list", {}, issued_by=PLAYER).id
+        response = ui.get(f"/api/servers/nexo-1/commands/{cid}")
+
+    assert response.status_code == 403, response.text
+
+
+def _outbox_result(folder: Path, order_id: str, result: str = "ok") -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{order_id}.json"
+    path.write_text(json.dumps({"m_Id": order_id, "m_Result": result, "m_Detail": "fuera"}), encoding="utf-8")
+    old = time.time() - 30 * 86400
+    os.utime(path, (old, old))
+    return path
+
+
+def test_an_admin_junction_does_not_let_the_outbox_be_read_or_deleted(tmp_path: Path):
+    """R2 P1 #1: el confinamiento empieza en `admin/`, no en `outbox/`."""
+    profile = tmp_path / "profile"
+    (profile / "StorageLogger").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    victim = _outbox_result(outside / "outbox", "a" * 32)
+    base = profile / "StorageLogger" / "admin"
+    if not _junction(base, outside):
+        pytest.skip("junctions no disponibles en este entorno")
+
+    assert adminqueue.read_result(profile, "a" * 32, base=base) is None
+    assert adminqueue.consume_result(profile, "a" * 32, base=base) is False
+    assert victim.exists()
+
+
+def test_an_outbox_junction_is_never_pruned(tmp_path: Path):
+    profile = tmp_path / "profile"
+    admin = adminqueue.admin_dir(profile)
+    admin.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    plain = _outbox_result(outside, "b" * 32)
+    queued = _outbox_result(outside, "c" * 32, result="queued")
+    if not _junction(admin / "outbox", outside):
+        pytest.skip("junctions no disponibles en este entorno")
+
+    assert adminqueue.prune_outbox(profile) == 0
+    assert plain.exists() and queued.exists()

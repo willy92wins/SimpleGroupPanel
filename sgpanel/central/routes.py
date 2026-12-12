@@ -1043,7 +1043,12 @@ async def api_server_command(
     perm = command_perm(kind)
     own = str(principal.steam64 or "").strip()
     author = str(command.get("issued_by") or "")
-    if not principal.has(perm) and not (own and author == own):
+    target = str((command.get("args") or {}).get("steam64") or "")
+    # Sin el permiso, solo la orden de inventario que esta misma sesión pidió
+    # sobre su propia cuenta (revisión de Neon, ronda 2, P1 #2): el permiso se
+    # mira al leer, así que revocarlo corta también las órdenes ya lanzadas.
+    own_inventory = bool(own) and author == own and kind in INVENTORY_KINDS and target == own
+    if not principal.has(perm) and not own_inventory:
         raise HTTPException(403, f"permiso requerido: {perm}")
     if kind in INVENTORY_KINDS and not principal.has("map.view"):
         target = str((command.get("args") or {}).get("steam64") or "")
