@@ -1,6 +1,7 @@
 "use strict";
 
 const POLL_MS = 15000;
+const CF_POLL_MS = 60000;
 const CHAT_POLL_MS = 3000;
 const SERVER_POLL_MS = 5000;
 const $ = (selector) => document.querySelector(selector);
@@ -86,6 +87,8 @@ async function pollServers() {
   } finally { pollingServers = false; }
 }
 function renderServerAge() {
+  renderGameClock();
+  renderRankingAge();
   const elapsed = (performance.now() - receivedAt) / 1000;
   $$("#server-list .snapshot-age").forEach((node, i) => {
     const seconds = servers[i].age_seconds;
@@ -127,12 +130,13 @@ function selectServer(id) {
   server = selected;
   try { localStorage.setItem("sgp-server", id); } catch { /* La selección sigue activa en esta página. */ }
   // Invalidar también las respuestas e imágenes que estén en vuelo, incluso entre mapas iguales.
-  for (const name of ["self", "map", "incidents", "bans"]) {
+  for (const name of ["self", "map", "incidents", "bans", "ranking", "lists"]) {
     viewRequests[name]++;
     $("#tab-" + name).removeAttribute("aria-busy");
   }
   state.data = state.health = state.bans = state.bansRcon = state.selected = null;
-  clearLoadouts(document);
+  clearProfiles(document);
+  resetServerViews();
   put($("#self-updated"), "");
   put($("#self-mount"), "");
   syncGroupsTab();
@@ -168,19 +172,23 @@ const views = [
   ["players", "Jugadores", "users", "players.view", "Servidor"],
   ["groups", "Grupos", "layers", "players.view", "Servidor"],
   ["map", "Mapa", "map", "map.view", "Servidor"],
+  ["ranking", "Ranking", "ranking", "", "Servidor"],
   ["incidents", "Incidencias", "alert", "incidents.view", "Administración"],
   ["bans", "Bans", "ban", "players.ban", "Administración"],
+  ["lists", "Whitelist y prioridad", "listCheck", "", "Administración"],
   ["chat", "Chat", "chat", "chat.use", "Administración"],
   ["access", "Accesos", "key", "users.view", "Administración"],
   ["sessions", "Sesiones", "clock", "audit.view", "Administración"],
   ["audit", "Auditoría", "log", "audit.view", "Administración"],
 ];
-const viewKeys = { self: "p", players: "j", groups: "g", map: "m", incidents: "i", bans: "b", chat: "c", access: "a", sessions: "s", audit: "u" };
+const viewKeys = { self: "p", players: "j", groups: "g", map: "m", ranking: "r", incidents: "i", bans: "b", lists: "w", chat: "c", access: "a", sessions: "s", audit: "u" };
 const has = (perm) => state.me?.perms.includes(perm) === true;
 const isPassword = () => !state.me.steam64 && state.me.session.idle_minutes === 0;
 function allowedView(name) {
   const view = views.find(([id]) => id === name);
   if (!state.me || !view) return false;
+  if (name === "ranking") return !!server;
+  if (name === "lists") return !!server && entryLists.some((list) => has(list.perm));
   if (name === "chat" && !server) return false;
   if (name === "self") return !!state.me.steam64;
   if (name === "groups" && state.health?.groups?.status === "absent") return false;
@@ -213,6 +221,7 @@ function configureAccount(me) {
     $("#server-picker").hidden = $("#server-toggle").hidden = $("#server-panel").hidden = false;
     $("#storage-column").hidden = $("#incident-sources").hidden = true;
     $("#player-tab-inventory").hidden = true;
+    setupServerViews();
     setInterval(renderServerAge, 1000);
     setInterval(pollServers, SERVER_POLL_MS);
   }
@@ -224,6 +233,7 @@ function configureAccount(me) {
   // En el central, Accesos es global: va al final, dentro de «Panel central».
   const navViews = server ? [...views.filter(([id]) => id !== "access"), ...views.filter(([id]) => id === "access")] : views;
   const nav = navViews.filter(([id]) => allowedView(id)).map(([id, label, glyph, , category]) => {
+    if (id === "lists") label = listTitle();
     if (server && ["sessions", "audit", "access"].includes(id)) category = "Panel central";
     const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
     section = category;
@@ -236,7 +246,7 @@ function configureAccount(me) {
   if (allowedView("chat")) setupChat();
   $("#quick-search").hidden = !allowedView("players");
   put($("#shortcut-list"), views.filter(([id]) => allowedView(id)).map(([id, label]) =>
-    `<div data-shortcut="${id}"><dt>${label}</dt><dd><kbd>g</kbd> <kbd>${viewKeys[id]}</kbd></dd></div>`).join("") +
+    `<div data-shortcut="${id}"><dt>${id === "lists" ? listTitle() : label}</dt><dd><kbd>g</kbd> <kbd>${viewKeys[id]}</kbd></dd></div>`).join("") +
     (allowedView("players") ? "<div><dt>Buscar jugador</dt><dd><kbd>/</kbd></dd></div>" : "") +
     "<div><dt>Mostrar atajos</dt><dd><kbd>?</kbd></dd></div>");
   $(".account").hidden = false;
@@ -257,6 +267,10 @@ function configureAccount(me) {
   }
 }
 const icons = {
+  ranking: '<path d="M3 21h18M4 17v-6h5v6M9 17V4h6v13m0-9h5v9"/>',
+  listCheck: '<path d="m3 6 2 2 4-4M12 6h9M3 13l2 2 4-4m3 2h9M3 20h18"/>',
+  chart: '<path d="M3 3v18h18M7 16l4-6 4 3 6-9"/>',
+  priority: '<path d="m5 12 7-7 7 7m-14 7 7-7 7 7"/>',
   external: '<path d="M14 4h6v6m0-6L10 14m0-9H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   terminal: '<path d="m4 6 6 6-6 6m8 0h8"/>',
@@ -390,7 +404,13 @@ async function request(path, body, method = body === undefined ? "GET" : "POST",
     expiredSession();
     throw Object.assign(new Error("La sesión ha caducado."), { status: 401 });
   }
+  // Solo estas operaciones confirman el cambio sin devolver un recibo JSON.
+  if (response.status === 204 && (
+    (method === "POST" && /^\/api\/servers\/[^/]+\/(?:whitelist|priority)$/.test(path)) ||
+    (method === "DELETE" && /^\/api\/(?:servers\/[^/]+\/(?:whitelist|priority)|cftools\/bans)\/[^/]+$/.test(path))
+  )) return;
   const payload = await response.json().catch(() => null);
+  const optionalProfile = method === "GET" && /^\/api\/servers\/[^/]+\/players\/\d+\/cftools$/.test(path);
   const centralInventory = server && /^\/api\/servers\/[^/]+\/players\/\d+\/inventory(?:\/snapshot)?$/.test(path);
   if (centralInventory && method === "POST" && response.status === 202 && payload?.order_id && payload.ok !== false) return payload;
   // El POST puede contestar 202 solo con command_id, o 200 con el resultado del agente.
@@ -403,7 +423,7 @@ async function request(path, body, method = body === undefined ? "GET" : "POST",
     if (response.status === 429 && detail === "demasiadas peticiones") detail = "El panel ha recibido demasiadas peticiones (429).";
     if (response.status === 408) detail = "El panel agotó el tiempo de espera al recibir la petición (408).";
     const error = new Error(response.status === 403 ? permissionMessage(detail) : detail || `Respuesta inesperada del panel (HTTP ${response.status}).`);
-    if (response.status === 403 && !centralInventory) {
+    if (response.status === 403 && !centralInventory && !optionalProfile) {
       lastDenial = { message: error.message, at: performance.now() };
       toast(error.message, true);
     }
@@ -1094,6 +1114,272 @@ function characterOverview(card, account) {
   return characterHero(account?.steam64 || card.steam64, card.name, alive + online, account) +
     '<p class="uid-line">UID de DayZ <span class="mono">' + esc(card.uid || unavailable) + "</span></p>";
 }
+// Estadísticas del servidor. Una cifra ausente y un cero se presentan de forma distinta.
+const cfDate = new Intl.DateTimeFormat("es-ES", {
+  day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC",
+});
+function cfTimestamp(value) {
+  if (typeof value === "number") return value * 1000;
+  if (typeof value !== "string" || !value) return NaN;
+  // El servidor también puede devolver la hora UTC sin el sufijo Z.
+  return Date.parse(/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?$/.test(value) ? value + "Z" : value);
+}
+function cfTime(value) {
+  const date = new Date(cfTimestamp(value));
+  if (!Number.isFinite(date.getTime())) return "—";
+  return `<time datetime="${date.toISOString()}">${esc(cfDate.format(date))} UTC</time>`;
+}
+function expiry(value) { return value == null ? "Permanente" : "Hasta " + cfTime(value); }
+function played(seconds) {
+  return reading(seconds, (s) => {
+    const minutes = Math.floor(s % 3600 / 60);
+    return s < 3600 ? age(s) : number.format(Math.floor(s / 3600)) + " h" + (minutes ? " " + minutes + " min" : "");
+  });
+}
+function metres(value) { return reading(value, (m) => number.format(m) + " m"); }
+const unknownBan = "Estado de baneo desconocido (CFTools no responde)";
+function banLine(ban, canRevoke) {
+  const id = ban.ban_id;
+  const revoke = canRevoke && ban.active === true && typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ?
+    `<button type="button" class="button small danger" data-revoke="${esc(id)}" data-focus="revoke:${esc(id)}" aria-haspopup="dialog">Revocar</button>` : "";
+  return `<span><b>${esc(ban.reason || "Sin motivo indicado")}</b> · ${expiry(ban.expires_at)}</span>${revoke}`;
+}
+function showPlayerStatus(view, overview, history) {
+  const { status, bans, steam } = view;
+  const unknown = view.bansUnknown || view.statusUnknown || status?.ban === "unknown";
+  const active = status?.ban?.active ? status.ban : bans.find((ban) => ban.active);
+  // Solo cruzar por ID o por coincidencia inequívoca de motivo y fecha si la ficha oculta el ID.
+  const matches = active ? bans.filter((ban) => ban.active && (active.ban_id ? ban.ban_id === active.ban_id :
+    ban.reason === active.reason && ban.expires_at === active.expires_at)) : [];
+  const primary = matches.length === 1 ? matches[0] : active;
+  const canRevoke = !unknown && overview.id === "detail-overview" && has("players.ban");
+  const rows = [];
+  if (unknown) {
+    const previous = primary || view.lastBan;
+    rows.push(`<div class="notice warn cf-unknown">${icon("alert")}<span>${unknownBan}${previous ?
+      `<small>Sin actualizar · Último baneo conocido · ${banLine(previous, false)}</small>` : ""}</span></div>`);
+  } else {
+    // Una lectura vacía no invalida el último baneo mientras quede otra respuesta pendiente.
+    if (primary || (!view.loadingStatus && !view.loadingBans)) view.lastBan = primary;
+    if (primary) rows.push(`<div class="notice error cf-banned">${badge("Baneado", "bad")}${banLine(primary, canRevoke)}</div>`);
+  }
+  for (const list of entryLists) {
+    const item = status?.[list.key];
+    if (item) rows.push(`<div class="cf-access">${badge(list.label, "good")}<span>${expiry(item.expires_at)}${item.comment && has(list.perm) ? " · " + esc(item.comment) : ""}</span></div>`);
+    const button = overview.querySelector(`[data-list="${list.key}"]`);
+    if (!button) continue;
+    button.disabled = !status || !Object.hasOwn(status, list.key) || (!item && !!view.partial);
+    button.title = view.disabled ? "CFTools no está configurado en este servidor." :
+      button.disabled && view.partial ? "Datos parciales. Comprueba el acceso en la lista." :
+      button.disabled ? "Acceso pendiente de confirmar en CFTools." : "";
+    button.removeAttribute(item ? "data-add-entry" : "data-remove-entry");
+    button.setAttribute(item ? "data-remove-entry" : "data-add-entry", list.key);
+    put(button, icon(list.glyph) + (item ? list.remove : list.add));
+  }
+  put(overview.querySelector(".cf-status"), rows.join(""));
+  const others = bans.filter((ban) => ban !== primary);
+  const expanded = history.querySelector("details")?.open;
+  put(history, others.length ? `<details class="cf-history"><summary data-focus="history:${esc(steam)}">Historial de baneos en CFTools (${others.length})</summary>
+    <ul>${others.map((ban) => `<li>${badge(ban.active ? "Activo" : "Inactivo", ban.active ? "bad" : "")}${banLine(ban, canRevoke)}</li>`).join("")}</ul></details>` : "");
+  if (expanded && history.firstElementChild) history.firstElementChild.open = true;
+}
+const zoneLabels = {
+  head: "Cabeza", brain: "Cerebro", torso: "Torso", leftarm: "Brazo izq.", rightarm: "Brazo der.",
+  lefthand: "Mano izq.", righthand: "Mano der.", leftleg: "Pierna izq.", rightleg: "Pierna der.",
+  leftfoot: "Pie izq.", rightfoot: "Pie der.", "": "Sin zona",
+};
+function zoneFigure(zones, total) {
+  // Dibujo propio. Las extremidades incluyen manos y pies, el torso no incluye impactos sin zona.
+  const shade = (...keys) => {
+    const n = keys.reduce((sum, key) => sum + (zones.get(key) || 0), 0);
+    return (.1 + .9 * Math.sqrt(n / total)).toFixed(3);
+  };
+  return `<svg class="zone-figure" viewBox="0 0 56 120" fill="currentColor" aria-hidden="true">
+    <ellipse cx="28" cy="10" rx="8" ry="9" fill-opacity="${shade("head", "brain")}"/>
+    <path d="M22 20h12l7 4-2 17-2 10 2 10H17l2-10-2-10-2-17Z" fill-opacity="${shade("torso")}"/>
+    <path d="M13 25 8 29 5 48 1 66l5 2 7-20 2-9Z" fill-opacity="${shade("rightarm", "righthand")}"/>
+    <path d="m43 25 5 4 3 19 4 18-5 2-7-20-2-9Z" fill-opacity="${shade("leftarm", "lefthand")}"/>
+    <path d="M17 63h10l-1 24-4 26v5H12l4-7V89Z" fill-opacity="${shade("rightleg", "rightfoot")}"/>
+    <path d="M39 63H29l1 24 4 26v5h10l-4-7V89Z" fill-opacity="${shade("leftleg", "leftfoot")}"/>
+  </svg>`;
+}
+function zoneBars(zones, total) {
+  if (!total) return '<p class="muted">Sin impactos registrados.</p>';
+  const ordered = [...zones].sort(([a, x], [b, y]) => Number(!a) - Number(!b) || y - x);
+  const bars = ordered.map(([key, count]) => {
+    const label = Object.hasOwn(zoneLabels, key) ? zoneLabels[key] : key;
+    const attr = !key ? ' class="no-zone" title="Impactos sin zona anatómica registrada"' :
+      ["head", "brain"].includes(key) ? ' class="zone-head"' : "";
+    return `<div${attr}><dt>${esc(label)}</dt><dd><meter aria-hidden="true" min="0" max="${total}" value="${count}"></meter>
+      <b>${reading(count)}</b><span>${Math.round(100 * count / total)} %</span></dd></div>`;
+  }).join("");
+  return `<div class="zone-summary">${zoneFigure(zones, total)}<dl class="zone-bars">${bars}</dl></div>`;
+}
+const weaponColumns = [
+  ["kills", "Bajas", "bajas"], ["hits", "Impactos", "imp."], ["damage", "Daño", "daño"], ["longest_kill_m", "Baja más larga", "máx."],
+];
+function weaponStats(items, { steam, order, expanded }) {
+  const title = '<h3 class="profile-label">Armas más usadas</h3>';
+  if (!items.length) return title + '<p class="muted">Sin armas registradas.</p>';
+  // El servidor elige las primeras 15 por bajas. El orden local nunca modifica ese conjunto.
+  const top = items.slice(0, 15).sort((a, b) => (b[order] ?? -1) - (a[order] ?? -1));
+  const options = weaponColumns.map(([key, label]) => `<option value="${key}"${key === order ? " selected" : ""}>${label}</option>`);
+  const headers = weaponColumns.map(([key, label]) => `<th scope="col"${key === order ? ' aria-sort="descending"' : ""}>
+    <button type="button" data-weapon-order="${key}" data-focus="weapon:${esc(steam)}:${key}">${label}</button></th>`);
+  const rows = top.map((w) => {
+    const cells = weaponColumns.map(([key, , unit]) => {
+      const metric = key === "longest_kill_m" ? `<span>máx. </span>${metres(w[key])}` :
+        `${reading(w[key])}<span> ${w[key] === 1 && key === "kills" ? "baja" : unit}</span>`;
+      return `<td${key === order ? ' class="weapon-score"' : ""}>${metric}</td>`;
+    });
+    return `<tr><td>${esc(w.name)}</td>${cells.join("")}</tr>`;
+  });
+  return `<div class="weapon-title">${title}<select aria-label="Ordenar armas de mayor a menor" data-focus="weapon-order:${esc(steam)}">${options.join("")}</select></div>
+    <table aria-label="Armas más usadas"><thead><tr><th scope="col">Arma</th>${headers.join("")}</tr></thead>
+    <tbody>${rows.join("")}</tbody></table>` +
+    (top.length > 5 ? `<button type="button" class="more-weapons" aria-expanded="${expanded}" data-focus="weapons:${esc(steam)}">${expanded ? "Ver menos" : "Ver las " + top.length + " armas"}${icon("chevron")}</button>` : "");
+}
+function playerStats(s, view, detail) {
+  const deaths = s.deaths || {}, kills = s.kills || {}, shots = s.shots || {};
+  const zones = new Map(Object.entries(s.zones || {}).filter(([, n]) => Number.isFinite(n) && n > 0));
+  const total = [...zones.values()].reduce((sum, n) => sum + n, 0);
+  const head = total ? Math.round(100 * (zones.get("head") || 0) / total) + " %" : "—";
+  const accuracy = shots.fired > 0 && Number.isFinite(shots.hit) ? 100 * shots.hit / shots.fired : null;
+  const precision = accuracy == null ? "—" : `<meter min="0" max="100" aria-hidden="true" value="${accuracy}"></meter>${reading(accuracy)} %`;
+  const distance = s.distance_m >= 1000 ? reading(s.distance_m, (m) => number.format(m / 1000) + " km") : metres(s.distance_m);
+  const items = (pairs) => pairs.map(([label, text, hint]) =>
+    `<div><dt>${label}</dt><dd>${text}${hint ? "<small>" + hint + "</small>" : ""}</dd></div>`).join("");
+  const names = (s.names || []).map((name) => `<bdi>${esc(name)}</bdi>`).join(" · ") || "—";
+  const parts = [deaths.environment, deaths.explosion, deaths.infected, s.suicides];
+  const rest = parts.every(Number.isFinite) ? deaths.total - parts.reduce((sum, n) => sum + n, 0) : 0;
+  const pve = [kills.infected, kills.animals, kills.ai];
+  const average = s.sessions > 0 && Number.isFinite(s.playtime_s) ? "≈ " + played(Math.round(s.playtime_s / s.sessions)) + " / sesión" : "";
+  const perSession = s.sessions > 0 && Number.isFinite(kills.players) ? reading(kills.players / s.sessions) + " bajas / sesión" : "";
+  const record = s.longest_kill_m > 0 && s.weapons?.find((w) => w.longest_kill_m === s.longest_kill_m);
+  const rank = cachedKillRank(view.steam);
+  return `<section class="cf-stats" aria-label="Estadísticas">
+    <div class="cf-heading"><h2>${icon("chart")}Estadísticas</h2><span class="meta">${esc(server.name || server.id)}</span>
+      ${rank ? badge("#" + rank + " en bajas") : ""}
+      <button type="button" class="row-link" data-ranking data-focus="ranking:${esc(view.steam)}">Ver ranking ${icon("arrow")}</button></div>
+    ${detail ? `<p class="meta cf-loading">${esc(detail)}</p>` : ""}
+    <div class="stat-sheet">
+      <dl class="stat-highlights">${items([
+        ["Tiempo jugado", played(s.playtime_s), average], ["Sesiones", reading(s.sessions), perSession],
+        ["K/D", reading(s.kdratio), Number.isFinite(kills.players) && Number.isFinite(deaths.total) ? reading(kills.players) + " bajas · " + reading(deaths.total) + " muertes" : ""],
+        ["Bajas de jugadores", reading(kills.players), pve.every(Number.isFinite) ? "+ " + reading(pve.reduce((sum, n) => sum + n, 0)) + " PvE" : ""],
+        ["Baja más larga", metres(s.longest_kill_m), record ? esc(record.name) : ""],
+      ])}</dl>
+      <div class="stat-breakdown">
+        <section><h3 class="profile-label">Muertes</h3><dl>${items([
+          ["Total", reading(deaths.total)], ["Entorno", reading(deaths.environment)], ["Explosiones", reading(deaths.explosion)],
+          ["Infectados", reading(deaths.infected)], ["Suicidios", reading(s.suicides)],
+          ...(rest > 0 ? [["Jugadores / otras", reading(rest)]] : []),
+        ])}</dl></section>
+        <section><h3 class="profile-label">Disparos</h3><dl>${items([
+          ["Precisión", precision], ["Impactos / disparos", reading(shots.hit) + " / " + reading(shots.fired)],
+          ["A la cabeza", head], ["A jugadores", reading(shots.hit_players)], ["A infectados", reading(shots.hit_infected)],
+          ["A animales", reading(shots.hit_animals)], ["A vehículos", reading(shots.hit_vehicles)],
+        ])}</dl></section>
+        <section><h3 class="profile-label">Otras bajas</h3><dl>${items([
+          ["Infectados", reading(kills.infected)], ["Animales", reading(kills.animals)], ["IA", reading(kills.ai)],
+        ])}</dl><h3 class="profile-label">Distancia</h3><dl>${items([
+          ["Recorrida", distance], ["Disparo más largo", metres(s.longest_shot_m)],
+        ])}</dl></section>
+      </div>
+      <div class="stat-activity">
+        <section><h3 class="profile-label">Zonas de impacto</h3>${zoneBars(zones, total)}</section>
+        <section class="weapon-stats">${weaponStats(s.weapons || [], view)}</section>
+      </div>
+      <dl class="stat-connections">${items([["Primera conexión", cfTime(s.first_seen)], ["Última conexión", cfTime(s.last_seen)], ["Alias", names]])}</dl>
+    </div>
+  </section>`;
+}
+function clearCftools(node) {
+  node.profile?.controller.abort();
+  node.profile = null;
+  put(node, "");
+}
+// La foto cambia cada 15 s. Conservar los controles y cancelar ambas lecturas al cambiar de ficha.
+function mountCftools(node, overview, steam) {
+  if (!validSteam(steam) || !node.isConnected) return;
+  const path = playerPath(steam, "cftools");
+  if (node.profile?.path !== path) {
+    clearCftools(node);
+    put(node, '<div class="cf-bans"></div><div class="cf-results"><p class="cf-loading meta" role="status">Cargando estadísticas…</p></div>');
+    node.profile = { path, steam, nextRead: 0, bans: [], order: "kills", expanded: false };
+  }
+  const view = node.profile, history = node.querySelector(".cf-bans"), results = node.querySelector(".cf-results");
+  const showStatus = () => showPlayerStatus(view, overview, history);
+  showStatus();
+  if (performance.now() < view.nextRead) return;
+  view.loadingStatus = true;
+  view.loadingBans = overview.id === "detail-overview" && has("players.ban");
+  view.controller?.abort();
+  view.controller = new AbortController();
+  const { signal } = view.controller;
+  view.nextRead = performance.now() + CF_POLL_MS;
+  request(path, undefined, "GET", signal).then((data) => {
+    if (signal.aborted) return;
+    view.disabled = !data.configured;
+    view.loadingStatus = false;
+    view.status = data.configured ? data.status : null;
+    view.partial = data.detail;
+    view.statusUnknown = false;
+    showStatus();
+    const note = data.detail || "Sin estadísticas registradas en CFTools para este servidor.";
+    if (!data.configured || !data.stats) {
+      put(results, data.configured ? `<p role="status" class="cf-loading meta">${esc(note)}</p>` : "");
+      return;
+    }
+    const weapons = data.stats.weapons || [];
+    put(results, playerStats(data.stats, view, data.detail));
+    const section = results.querySelector(".weapon-stats");
+    function orderWeapons(key) {
+      view.order = key;
+      put(section, weaponStats(weapons, view));
+    }
+    section.onclick = (event) => {
+      const key = event.target.closest("[data-weapon-order]")?.dataset.weaponOrder;
+      if (key) orderWeapons(key);
+      if (event.target.closest(".more-weapons")) {
+        view.expanded = !view.expanded;
+        orderWeapons(view.order);
+      }
+    };
+    section.onchange = (event) => orderWeapons(event.target.value);
+  }).catch((error) => {
+    if (signal.aborted) return;
+    view.status = null;
+    view.disabled = view.loadingStatus = false;
+    view.partial = null;
+    view.statusUnknown = transientCfError(error);
+    showStatus();
+    put(results, [403, 404].includes(error.status) ? "" : `<p role="status" class="cf-loading meta">${esc(cfError(error))}</p>`);
+  });
+  if (!view.loadingBans) return;
+  request("/api/cftools/bans?steam64=" + encodeURIComponent(steam), undefined, "GET", signal).then((data) => {
+    if (signal.aborted) return;
+    view.loadingBans = false;
+    view.bansUnknown = data.configured && (data.unknown || !Array.isArray(data.bans));
+    view.bans = data.configured && !view.bansUnknown ? data.bans : [];
+    showStatus();
+  }).catch((error) => {
+    if (signal.aborted) return;
+    view.bans = [];
+    view.loadingBans = false;
+    view.bansUnknown = transientCfError(error);
+    showStatus();
+    if (!view.bansUnknown && ![403, 404].includes(error.status)) put(history, `<p class="notice warn">${esc(cfError(error))}</p>`);
+  });
+}
+function refreshCftools(steam) {
+  for (const node of $$(".profile-cftools")) {
+    if (node.profile?.steam !== steam) continue;
+    node.profile.controller.abort();
+    node.profile.nextRead = 0;
+  }
+}
+
 // El ADM entrega «other» y el texto literal. La vida del personaje no fecha una muerte.
 function snapshotEvent(event) {
   const kind = event?.kind;
@@ -1156,7 +1442,7 @@ function snapshotProfile(player, account) {
       (Number.isFinite(altitude) ? `<p>Altura · ${number.format(altitude)} m</p>` : "") :
     "<h3>No disponible</h3>" + (steam !== state.me.steam64 && !has("map.view") ? "<p>Se necesita permiso para ver el mapa.</p>" : "");
   const shortcut = cftoolsButton(steam);
-  const actions = account ? "" : actionButton("ban", "Banear", steam) + actionButton("kick", "Echar del servidor", steam);
+  const actions = account ? "" : entryShortcuts(steam) + actionButton("ban", "Banear", steam) + actionButton("kick", "Echar del servidor", steam);
   return `<div class="profile-card">
     <header class="profile-portrait${name.length > 9 ? " long-name" : ""}">
       <svg viewBox="0 0 1000 260" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><use href="#woodland"/></svg>
@@ -1170,6 +1456,7 @@ function snapshotProfile(player, account) {
         ${activity.detail ? `<p>${esc(activity.detail)}</p>` : ""}${event?.at ? `<p>${snapshotTime(event.at)}</p>` : ""}</section>
       <section><span class="profile-label">${icon("map")}Posición del evento</span>${positionText}</section>
     </div>
+    <div class="cf-status" role="status"></div>
     <div class="profile-footer"><div>${icon("user")}<span>${player.steam_name ? `Nombre en Steam · <b>${esc(player.steam_name)}</b>` :
       `Steam64 · ${steamProfileLink(steam, focus + "-link")}`}</span>${shortcut}</div>${profileData(player, steam, focus)}</div>
   </div>${shortcut ? '<p class="notice error cftools-error" role="alert" hidden></p>' : ""}
@@ -1188,34 +1475,40 @@ function emptyProfile(account) {
   const note = account.hidden ? "Datos ocultos: " + esc(account.hidden) : "Sin personaje en este servidor";
   return `<div class="profile-strip"><span>${icon("user")}</span><div>
     <h2>${account.alt ? "Cuenta alternativa" : "Cuenta principal"}</h2><p>${note}</p></div>
-    ${steamProfileLink(account.steam64, "card-steam:" + account.steam64)}${shortcut}</div>` +
+    ${steamProfileLink(account.steam64, "card-steam:" + account.steam64)}${shortcut}</div><div class="cf-status" role="status"></div>` +
     (shortcut ? '<p class="notice error cftools-error" role="alert" hidden></p>' : "");
 }
 function renderOwnSnapshot(data) {
   if (data.server_id !== server.id || data.steam64 !== state.me.steam64 || !data.accounts?.length) {
     throw new Error("La foto no corresponde a esta cuenta y servidor.");
   }
+  rememberOwnName(data);
   put($("#self-updated"), esc(server.name || server.id) + (data.updated_at ? " · Foto del " + snapshotTime(data.updated_at) : ""));
   // Mantener las secciones de inventario y los desplegables entre fotos del servidor.
   const mount = $("#self-mount");
   const layout = data.accounts.map(({ steam64, alt, player }) => {
-    const body = '<div class="profile-overview"></div><div class="profile-inventory"></div>';
+    const body = '<div class="profile-overview"></div><div class="profile-cftools"></div><div class="profile-inventory"></div>';
     return `<article class="self-account" data-steam="${esc(steam64)}">${alt && player ?
       `<details class="profile-alt"><summary class="profile-strip">${icon("user")}Cuenta alternativa <b></b>${icon("chevron")}</summary>${body}</details>` : body}</article>`;
   }).join("");
-  if (mount.renderedHTML !== layout) clearLoadouts(mount);
+  if (mount.renderedHTML !== layout) clearProfiles(mount);
   put(mount, layout);
   data.accounts.forEach((account, index) => {
     const article = mount.children[index], overview = article.querySelector(".profile-overview");
     const slot = article.querySelector(".profile-inventory"), alt = article.querySelector(".profile-alt");
     if (account.player) renderProfile(overview, account.player, account);
     else put(overview, emptyProfile(account));
+    function showAccount() {
+      if (account.hidden || (account.alt && !account.player)) return;
+      mountCftools(article.querySelector(".profile-cftools"), overview, account.steam64);
+      mountLoadout(slot, account.steam64);
+    }
     if (alt) {
       put(alt.querySelector("b"), esc(account.player.name || account.steam64));
-      alt.ontoggle = () => alt.open ? mountLoadout(slot, account.steam64) : clearLoadouts(article);
+      alt.ontoggle = () => alt.open ? showAccount() : clearProfiles(article);
       if (!alt.open) return;
     }
-    if (account.player || !account.alt) mountLoadout(slot, account.steam64);
+    showAccount();
   });
 }
 function renderDetail() {
@@ -1230,20 +1523,24 @@ function renderDetail() {
   if (centralPlayer) {
     if (card) renderProfile($("#detail-overview"), card);
     else {
-      // Historial y chat pueden sobrevivir a la foto. Sin foto no hay acciones de moderación.
+      // Historial y chat pueden sobrevivir a la foto. Las listas usan el Steam64,
+      // pero se sigue necesitando la foto para las acciones del agente.
       const entry = selected.entry;
+      const shortcuts = entryShortcuts(id);
       put($("#detail-overview"), characterHero(id, entry?.name || selected.name, "") +
-        '<p class="notice">No hay una ficha actual para este Steam64 en este servidor.</p>' +
+        '<p class="notice">No hay una ficha actual para este Steam64 en este servidor.</p><div class="cf-status" role="status"></div>' +
         (entry ? facts([["UID de DayZ", entry.uid || unavailable, true], ["Evento", entry.text],
-          ["Fecha", cardDate(entry.t)], ["Posición", position(entry.pos), true]]) : ""));
+          ["Fecha", cardDate(entry.t)], ["Posición", position(entry.pos), true]]) : "") +
+        (shortcuts ? `<div class="actions character-actions">${shortcuts}</div>` : ""));
     }
     $("#player-tabs").hidden = true;
-    put($("#player-summary"), '<div class="profile-inventory"></div>');
+    put($("#player-summary"), '<div class="profile-cftools"></div><div class="profile-inventory"></div>');
+    mountCftools($("#player-summary .profile-cftools"), $("#detail-overview"), id);
     mountLoadout($("#player-summary .profile-inventory"), id);
     return;
   }
   if (!card) {
-    if (server) clearLoadouts($("#detail"));
+    if (server) clearProfiles($("#detail"));
     $("#detail").classList.remove("inventory-open");
     const g = kind === "group" && state.data?.groups.find((item) => item.id === id);
     const flag = kind === "group" && state.map?.flags.find((item) => item.group_id === id);
@@ -1824,7 +2121,8 @@ function disposeLoadout(node) {
   node.loadout = null;
   put(node, "");
 }
-function clearLoadouts(root) {
+function clearProfiles(root) {
+  for (const node of $$(".profile-cftools", root)) clearCftools(node);
   for (const node of $$(".profile-inventory", root)) disposeLoadout(node);
 }
 function mountLoadout(node, steam) {
@@ -2415,7 +2713,7 @@ function openAction(spec, opener) {
   submit.disabled = false;
   notice($("#action-status"), "");
   showDialog($("#action-dialog"), opener);
-  ($("#action-fields").querySelector("input:not(:disabled), textarea") || $("#action-cancel")).focus();
+  ($("#action-fields").querySelector("input:enabled:not([readonly]), textarea:enabled:not([readonly])") || $("#action-cancel")).focus();
 }
 function receipt(spec, message, tone, consult = false) {
   if (action !== spec || !$("#action-dialog").open) {
@@ -2425,12 +2723,17 @@ function receipt(spec, message, tone, consult = false) {
   }
   const status = $("#action-status");
   status.className = "notice " + tone;
-  notice(status, message);
+  if (spec.banSteam && tone === "warn") {
+    const [headline, ...details] = message.split("\n");
+    put(status, `<strong>${esc(headline)}</strong>\n${esc(details.join("\n"))}`);
+    status.hidden = false;
+  } else notice(status, message);
   $("#action-fields").hidden = true;
   $("#action-submit").hidden = true;
   $("#action-consult").hidden = !consult || !!inventoryGate(spec.view, "inventory_snapshot");
   if (spec.verb === "inventory_cancel") $("#action-dialog").opener = $("#inventory-orders-title");
   if (spec.verb === "inventory_remove") $("#action-dialog").opener = $("#inventory-load");
+  if (spec.returnFocus && tone === "success") $("#action-dialog").opener = spec.returnFocus;
   $("#action-cancel").textContent = "Cerrar";
   $("#action-cancel").focus();
 }
@@ -2464,25 +2767,41 @@ async function submitAction(event) {
   $("#action-submit").disabled = true;
   for (const field of form.querySelectorAll("input, textarea")) field.disabled = true;
   $("#action-status").className = "notice";
-  notice($("#action-status"), spec.server ? "En cola · Esperando la respuesta del agente…" : "Enviando la orden…");
+  notice($("#action-status"), spec.server && !spec.direct && !spec.banSteam ? "En cola · Esperando la respuesta del agente…" : "Enviando la orden…");
   try {
     if (spec.server && server.id !== spec.server.id) throw new Error("Ha cambiado el servidor. Vuelve a abrir la acción.");
     let result = await spec.run(values);
-    if (spec.server) {
+    if (spec.banSteam && result.via === "agent") {
+      // El respaldo puede seguir en cola (202). Esperar la confirmación antes de anunciar el baneo.
+      if (result.command_id) await commandResult(spec.server, result);
+      const reason = result.fallback_reason ? "\nMotivo del respaldo: " + result.fallback_reason : "";
+      result = { message: "CFTools no respondía: baneado solo en el servidor" + reason +
+        "\nNo se ha registrado en CFTools ni en otros servidores de la red.", tone: "warn" };
+    } else if (spec.banSteam && result.ok === true && result.via === "cftools") {
+      result = { message: "Baneo confirmado en CFTools." };
+    } else if (spec.server && !spec.direct) {
       const completed = await commandResult(spec.server, result);
       result = { message: "Orden completada" + (completed.detail ? " · " + completed.detail : "") };
     }
+    if (spec.banSteam) refreshCftools(spec.banSteam);
     receipt(spec, result.message, result.tone || (result.order ? "" : "success"), result.consult);
     if (result.order) watchOrder(spec, result.order);
   } catch (error) {
-    if (spec.incidentId && spec === action && $("#action-dialog").open && ![404, 409].includes(error.status)) {
+    if (spec.direct && spec.positive && spec === action && $("#action-dialog").open && [409, 429, 503].includes(error.status)) {
+      $("#action-status").className = "notice error";
+      notice($("#action-status"), cfError(error));
+      for (const field of form.querySelectorAll("input, textarea")) field.disabled = false;
+      $("#action-submit").disabled = false;
+      updateEntryExpiry(form);
+      (form.elements.steam64.readOnly ? form.elements.comment : form.elements.steam64).focus();
+    } else if (spec.incidentId && spec === action && $("#action-dialog").open && ![404, 409].includes(error.status)) {
       $("#action-status").className = "notice error";
       notice($("#action-status"), error.message);
       form.elements.note.disabled = false;
       $("#action-submit").disabled = false;
       form.elements.note.focus();
     } else {
-      receipt(spec, spec.verb ? inventoryEditFailure(error, spec.verb) : error.message, "error");
+      receipt(spec, spec.verb ? inventoryEditFailure(error, spec.verb) : spec.direct || spec.banSteam ? cfError(error) : error.message, "error");
     }
   } finally {
     sending = false;
@@ -2501,15 +2820,117 @@ function cleanReason(values) { return String(values.get("reason") || "").replace
 function validateReason(form, values) {
   return !!cleanReason(values) || invalid(form.elements.reason, "Escribe un motivo.");
 }
+function entryShortcuts(steam) {
+  return entryLists.filter((list) => has(list.perm)).map(({ key, add, glyph }) =>
+    `<button type="button" class="button small" aria-haspopup="dialog" data-list="${key}" data-steam="${esc(steam)}"
+      data-focus="${key}:action:${esc(steam)}" disabled>${icon(glyph)}${add}</button>`).join("");
+}
+const localExpiry = new Intl.DateTimeFormat("es-ES", {
+  day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short",
+});
+function updateEntryExpiry(form) {
+  const preset = form.elements.expiry.value, field = form.elements.expires_at;
+  const exact = preset === "custom";
+  field.closest("label").hidden = field.disabled = !exact;
+  field.setCustomValidity("");
+  const end = exact ? new Date(field.value) : new Date();
+  if (!exact) end.setDate(end.getDate() + Number(preset));
+  const preview = $("#entry-preview");
+  preview.dataset.end = preset !== "0" && Number.isFinite(end.getTime()) ? end.toISOString() : "";
+  preview.textContent = preset === "0" ? "Acceso permanente, sin fecha de fin." :
+    preview.dataset.end ? "Hasta el " + localExpiry.format(end) + " (hora local)." : "Elige la fecha y hora locales.";
+}
+function entryChanged(steam) {
+  refreshCftools(steam);
+  cfPolling.lists.dirty = true;
+}
+function addEntry(list, opener) {
+  const steam = opener.dataset.steam || "";
+  if (steam && !validSteam(steam)) return;
+  const presets = [["0", "Permanente"], ["7", "7 días"], ["30", "30 días"], ["90", "90 días"], ["custom", "Fecha exacta"]];
+  openAction({
+    server, direct: true, positive: true, title: list.add, submit: list.add,
+    description: "La entrada se aplicará en este servidor.",
+    fields: `<label class="field">Steam64<input name="steam64" inputmode="numeric" autocomplete="off"
+      value="${esc(steam)}" required${steam ? " readonly" : ""}></label>
+      <label class="field">Comentario<textarea name="comment" required rows="2"></textarea>
+        <small>Obligatorio · Máximo 256 caracteres</small></label>
+      <fieldset class="presets"><legend>Caducidad</legend>${presets.map(([value, name]) =>
+        `<label class="preset"><input class="sr-only" type="radio" name="expiry" value="${value}"${value === "0" ? " checked" : ""}><span>${name}</span></label>`).join("")}</fieldset>
+      <label class="field" hidden>Fecha y hora locales<input type="datetime-local" name="expires_at" required disabled></label>
+      <p class="meta" role="status" id="entry-preview">Acceso permanente, sin fecha de fin.</p>`,
+    validate(form, values) {
+      const steam64 = values.get("steam64").trim();
+      if (!validSteam(steam64)) return invalid(form.elements.steam64, "Introduce un Steam64 válido de 17 cifras.");
+      values.set("steam64", steam64);
+      const length = [...values.get("comment").trim()].length;
+      if (!length || length > 256) return invalid(form.elements.comment, "Escribe un comentario de 1 a 256 caracteres.");
+      const end = $("#entry-preview").dataset.end;
+      if (values.get("expiry") !== "0" && !(Date.parse(end) > Date.now())) return invalid(form.elements.expires_at, "Elige una fecha futura.");
+      values.set("expires_at", end || "");
+      return true;
+    },
+    run: async (values) => {
+      const steam64 = values.get("steam64");
+      await request(serverPath(list.key), {
+        steam64, comment: values.get("comment").trim(), expires_at: values.get("expires_at") || null,
+      });
+      entryChanged(steam64);
+      return { message: list.label + " · Entrada añadida para " + steam64 + "." };
+    },
+  }, opener);
+}
+function removeEntry(list, opener) {
+  const steam = opener.dataset.steam, fromCard = opener.closest("#detail");
+  const entry = fromCard ? fromCard.querySelector(".profile-cftools")?.profile?.status?.[list.key] :
+    list.entries?.find((item) => item.steam64 === steam);
+  if (!entry || !validSteam(steam) || (fromCard && steam !== state.selected?.id)) return;
+  const name = fromCard ? $("#detail-title").textContent : entry.name;
+  openAction({
+    server, direct: true, title: list.remove, submit: "Quitar",
+    returnFocus: fromCard ? opener : $("#" + list.key + " input"),
+    description: "Se quitará la siguiente cuenta de esta lista.",
+    fields: `<p>${esc(name || "Sin nombre")} · ${esc(steam)}</p>`,
+    run: async () => {
+      await request(serverPath(list.key + "/" + encodeURIComponent(steam)), undefined, "DELETE");
+      entryChanged(steam);
+      return { message: "Entrada eliminada de " + list.label + "." };
+    },
+  }, opener);
+}
+function revokeBan(opener) {
+  const steam = state.selected?.id, id = opener.dataset.revoke;
+  if (!has("players.ban") || !validSteam(steam) || !id) return;
+  openAction({
+    direct: true, title: "Revocar baneo de CFTools", submit: "Revocar",
+    description: `Se revocará el baneo de la cuenta ${steam} en CFTools.`,
+    fields: `<p>${esc(opener.closest("li, .cf-banned").querySelector("b").textContent)}</p><p class="meta">ID · ${esc(id)}</p>`,
+    run: async () => {
+      await request("/api/cftools/bans/" + encodeURIComponent(id), undefined, "DELETE");
+      refreshCftools(steam);
+      return { message: "Baneo revocado en CFTools." };
+    },
+  }, opener);
+}
+function cftoolsAction(event) {
+  if (!server) return;
+  const button = event.target.closest("button[data-add-entry], button[data-remove-entry], button[data-revoke]");
+  if (!button || button.disabled) return;
+  const { addEntry: add, removeEntry: remove, revoke } = button.dataset;
+  if (revoke) return revokeBan(button);
+  const list = entryLists.find(({ key, perm }) => key === (add || remove) && has(perm));
+  if (list) (add ? addEntry : removeEntry)(list, button);
+}
 function banPlayer(target, opener) {
   const presets = [["60", "1 h"], ["1440", "1 día"], ["10080", "7 días"], ["43200", "30 días"], ["0", "Permanente"], ["custom", "A medida"]];
   const durationFields = '<fieldset class="presets"><legend>Duración</legend>' + presets.map(([value, name], i) =>
     `<label class="preset"><input class="sr-only" type="radio" name="duration" value="${value}"${i === 0 ? " checked" : ""}><span>${name}</span></label>`).join("") + "</fieldset>" +
     '<label id="custom-duration" class="field" hidden>Minutos<input type="number" name="minutes" min="0" max="5256000" step="1" inputmode="numeric" required disabled><small>De 0 a 5 256 000 minutos. Cero indica un ban permanente.</small></label>';
   openAction({
-    server,
+    server, banSteam: server && target.steam64,
     title: "Banear jugador", description: `${target.name || "Sin nombre"} · Steam64 ${target.steam64}`, submit: "Aplicar ban",
-    fields: '<p class="guid-note">El GUID de BattlEye es calculado a partir del Steam64. Comprueba la identidad antes de aplicar el ban.</p>' + durationFields + reasonField(120),
+    fields: (server ? '<p class="guid-note">Comprueba la cuenta y la duración. Si CFTools no responde, el baneo solo se aplicará en este servidor.</p>' :
+      '<p class="guid-note">El GUID de BattlEye es calculado a partir del Steam64. Comprueba la identidad antes de aplicar el ban.</p>') + durationFields + reasonField(120),
     validate: validateReason,
     run: async (values) => {
       const minutes = Number(values.get("duration") === "custom" ? values.get("minutes") : values.get("duration"));
@@ -3143,7 +3564,6 @@ async function checkChatMentions(session) {
 function startChatPolling(open) {
   clearInterval(chatTimer);
   const session = chatSession = { open, first: null, last: null, people: null };
-  $("#poll-label").textContent = "Cada " + age((open ? CHAT_POLL_MS : POLL_MS) / 1000);
   if (open) {
     if ($("#toast button")) put($("#toast"), "");
     $("#tab-chat").setAttribute("aria-busy", "true");
@@ -3475,14 +3895,18 @@ function setupChat() {
 const permissionNames = {
   "players.view": "Ver jugadores y grupos", "map.view": "Ver el mapa", "inventory.view": "Consultar inventarios",
   "inventory.edit": "Editar inventarios", "players.kick": "Expulsar jugadores", "players.ban": "Gestionar bans",
+  "whitelist.manage": "Gestionar la whitelist", "priority.manage": "Gestionar la cola de prioridad",
   "players.reset": "Resetear personajes", "groups.manage": "Gestionar grupos", "incidents.view": "Ver incidencias",
   "incidents.manage": "Resolver incidencias", "audit.view": "Ver sesiones y auditoría", "users.view": "Ver cuentas", "chat.use": "Usar el chat de administración",
   "perms.grant": "Gestionar permisos",
 };
+function panelPermissions() {
+  return Object.keys(permissionNames).filter((perm) => server || !entryLists.some((list) => list.perm === perm));
+}
 const roleTemplates = {
   User: [],
   Moderador: ["players.view", "map.view", "inventory.view", "incidents.view", "players.kick"],
-  Admin: Object.keys(permissionNames).filter((perm) => perm !== "perms.grant"),
+  get Admin() { return panelPermissions().filter((perm) => perm !== "perms.grant"); },
 };
 let accessRows = [];
 let altView = null;
@@ -3564,7 +3988,7 @@ async function changeAlt(alt, remove = false) {
 }
 function editablePerms(user) {
   if (!has("perms.grant") || user.owner || user.steam64 === state.me.steam64) return [];
-  return Object.keys(permissionNames).filter((perm) => has(perm) && (perm !== "perms.grant" || state.me.owner));
+  return panelPermissions().filter((perm) => has(perm) && (perm !== "perms.grant" || state.me.owner));
 }
 function renderAccess(users) {
   accessRows = users;
@@ -3593,9 +4017,9 @@ function editPermissions(user, opener) {
   const templates = Object.entries(roleTemplates).filter(([, perms]) => perms.every((perm) => allowed.includes(perm)));
   const shortcuts = '<fieldset class="template-tools"><legend>Plantillas</legend>' +
     templates.map(([name]) => `<button class="button small" type="button" data-template="${name}">${name}</button>`).join(" ") + "</fieldset>";
-  const checks = Object.entries(permissionNames).map(([perm, label]) => `<label class="permission-choice">
+  const checks = panelPermissions().map((perm) => `<label class="permission-choice">
     <input type="checkbox" name="perm" value="${perm}"${user.perms.includes(perm) ? " checked" : ""}${allowed.includes(perm) ? "" : " disabled"}>
-    <span>${label}<small class="mono">${perm}</small></span></label>`).join("");
+    <span>${permissionNames[perm]}<small class="mono">${perm}</small></span></label>`).join("");
   openAction({
     title: "Editar permisos", description: (user.name || "Sin nombre") + " · " + user.steam64,
     submit: "Guardar cambios", positive: true, fields: shortcuts + '<fieldset class="permissions-grid"><legend>Permisos de la cuenta</legend>' + checks + "</fieldset>",
@@ -3722,18 +4146,348 @@ function applyFilters(key) {
   else put($("#sessions-list"), '<p class="empty" role="status">Buscando sesiones…</p>');
   loadView(key);
 }
-const viewRequests = { self: 0, audit: 0, map: 0, bans: 0, incidents: 0, access: 0, sessions: 0 };
-async function loadView(name, retryImage = false) {
+// Las rutas opcionales son del central. El acceso al perfil externo de /api/me
+// es independiente de la configuración que devuelve cada una de estas rutas.
+const entryLists = [
+  { key: "whitelist", perm: "whitelist.manage", label: "Whitelist", add: "Añadir a whitelist", remove: "Quitar de whitelist", glyph: "listCheck" },
+  { key: "priority", perm: "priority.manage", label: "Cola de prioridad", add: "Dar prioridad", remove: "Quitar prioridad", glyph: "priority" },
+];
+function listTitle() {
+  const allowed = entryLists.filter((list) => has(list.perm));
+  return allowed.length === 1 ? allowed[0].label : "Whitelist y prioridad";
+}
+const rankColumns = [
+  ["kills", "Bajas de jugadores", "kills"], ["deaths", "Muertes", "deaths"], ["suicides", "Suicidios", "suicides"],
+  ["playtime", "Tiempo jugado", "playtime_s", played], ["longest_kill", "Baja más larga", "longest_kill_m", metres],
+  ["longest_shot", "Disparo más largo", "longest_shot_m", metres], ["kdratio", "K/D", "kdratio"],
+  ["kdratio_pve", "K/D contra el entorno"], ["kills_infected", "Bajas de infectados"],
+];
+function transientCfError(error) {
+  return !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
+}
+function cfError(error) {
+  if (error.status === 409) return "La entrada ya existe o ha cambiado (409). Revisa el estado actual antes de reintentar.";
+  if (error.status === 429) return "Demasiadas peticiones (429). Espera un momento y vuelve a intentarlo.";
+  if (error.status === 503) return "CFTools no está disponible (503). Inténtalo más tarde.";
+  return error.message;
+}
+let gameInfo = null;
+function renderGameClock() {
+  const node = $("#game-clock"), data = gameInfo?.data;
+  const parts = [];
+  if (data?.configured) {
+    const left = Math.ceil((gameInfo.restart - Date.now()) / 1000);
+    if (left > 0) parts.push(`<span title="Próximo reinicio · ${new Date(gameInfo.restart).toISOString().replace("T", " ").slice(0, 19)} UTC">${icon("refresh")}<span>Reinicio<span class="clock-wide"> en</span> ${age(left)}</span></span>`);
+    if (data.gametime) parts.push(`<span title="Hora dentro del juego, independiente del reloj del servidor">${icon("clock")}<span><span class="clock-wide">Hora del juego ·</span><span class="clock-short">Juego</span> ${esc(data.gametime)}</span></span>`);
+  }
+  put(node, parts.join(""));
+  node.hidden = !parts.length;
+}
+async function loadGameClock(force) {
+  if (!force && gameInfo && performance.now() < gameInfo.nextRead) return;
+  const info = gameInfo = { nextRead: performance.now() + CF_POLL_MS, data: gameInfo?.data, restart: gameInfo?.restart };
+  try {
+    info.data = await request(serverPath("cftools/info"));
+    info.restart = cfTimestamp(info.data.next_restart_utc);
+  } catch { info.data = null; }
+  if (gameInfo === info) renderGameClock();
+}
+// Solo los sondeos automáticos comparten el límite. Cambiar el criterio cancela la lectura anterior.
+const cfPolling = { lists: {}, ranking: {} };
+let currentRanking, killRanking, ownName;
+function resetServerViews() {
+  gameInfo = currentRanking = killRanking = ownName = null;
+  for (const poll of Object.values(cfPolling)) {
+    poll.controller?.abort();
+    poll.nextRead = 0;
+    poll.dirty = false;
+  }
+  renderGameClock();
+  $("#ranking-server").textContent = $("#lists-server").textContent = server.name || server.id;
+  $("#ranking-search").value = "";
+  $(".ranking-tools").hidden = $("#ranking-empty").hidden = true;
+  notice($("#ranking-warning"), "");
+  put($("#ranking-position"), "");
+  put($("#ranking-cache"), "");
+  put($("#ranking-results"), "");
+  for (const list of entryLists) {
+    if (!has(list.perm)) continue;
+    list.entries = null;
+    list.filter = "all";
+    const root = $("#" + list.key);
+    root.querySelector("input").value = "";
+    root.querySelector("[data-add-entry]").disabled = true;
+    root.querySelector(".entry-filters").hidden = true;
+    notice(root.querySelector(".entry-warning"), "");
+    put(root.querySelector(".entry-body"), "");
+    setCount("#" + list.key + "-count", null);
+  }
+}
+function setupServerViews() {
+  const stat = $("#ranking-stat");
+  put(stat, rankColumns.map(([key, label]) => `<option value="${key}">${label}</option>`).join(""));
+  stat.onchange = () => loadView("ranking", true);
+  $("#ranking-results").onclick = (event) => {
+    const key = event.target.closest("[data-stat]")?.dataset.stat;
+    if (!key || stat.value === key) return;
+    stat.value = key;
+    loadView("ranking", true);
+  };
+  $("#ranking-search").oninput = filterRanking;
+  $("#ranking-position").onclick = (event) => {
+    if (!event.target.closest("[data-my-row]")) return;
+    $("#ranking-search").value = "";
+    filterRanking();
+    const row = $(".ranking-table .rank-self");
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  };
+  $("#tab-lists h1").textContent = listTitle();
+  put($("#entry-lists"), entryLists.filter((list) => has(list.perm)).map(({ key, label, add, glyph }) => `
+    <article id="${key}" class="card" aria-labelledby="${key}-title">
+      <div class="card-bar"><h2 id="${key}-title">${icon(glyph)}${label}<span id="${key}-count" class="count"></span></h2>
+        <button type="button" class="button accent" data-add-entry="${key}" aria-haspopup="dialog">${icon("plus")}${add}</button></div>
+      <label class="search">${icon("search")}<span class="sr-only">Buscar en ${label}</span>
+        <input type="search" placeholder="Nombre, identificador o comentario"></label>
+      <div class="entry-filters" role="group" aria-label="Filtrar por caducidad" hidden>
+        <button type="button" data-filter="all">Todas</button><button type="button" data-filter="temporary">Temporales</button>
+        <button type="button" data-filter="permanent">Permanentes</button>
+      </div>
+      <p class="notice warn entry-warning" role="status" hidden></p>
+      <div class="entry-body" aria-live="polite"></div>
+    </article>`).join(""));
+  for (const list of entryLists) {
+    if (!has(list.perm)) continue;
+    const root = $("#" + list.key);
+    root.querySelector("input").oninput = () => renderEntries(list);
+    root.querySelector(".entry-filters").onclick = (event) => {
+      if (!event.target.dataset.filter) return;
+      list.filter = event.target.dataset.filter;
+      renderEntries(list);
+    };
+  }
+  resetServerViews();
+}
+function renderRankingAge() {
+  const stamp = cfTimestamp(currentRanking?.cached_at);
+  if (!Number.isFinite(stamp)) return put($("#ranking-cache"), "");
+  const date = new Date(stamp), minutes = Math.max(0, Math.floor((Date.now() - stamp) / 60000));
+  const relative = minutes ? "hace " + duration(minutes) : "hace menos de 1 min";
+  put($("#ranking-cache"), `Actualizado ${relative} · <time title="${esc(cfDate.format(date))} UTC" datetime="${date.toISOString()}">${date.toISOString().slice(11, 16)} UTC</time>`);
+}
+function rememberOwnName(data) {
+  if (data.server_id !== server.id || data.steam64 !== state.me.steam64) return;
+  const player = data.accounts?.find((a) => !a.alt && a.steam64 === state.me.steam64)?.player;
+  ownName = player?.name || player?.dayz_name || "";
+}
+function rankName(steam) {
+  if (!validSteam(steam)) return "";
+  const player = snapshotPlayers.get(steam);
+  return player?.name || player?.dayz_name || (steam === state.me.steam64 && !has("players.view") ? ownName : "");
+}
+function uniqueSteam(name) {
+  if (!name || !has("players.view")) return null;
+  let found = null;
+  for (const [steam, player] of snapshotPlayers) {
+    if ((player.name || player.dayz_name) !== name) continue;
+    if (found) return null;
+    found = steam;
+  }
+  return found;
+}
+function matchedRank(rows, steam) {
+  const name = rankName(steam);
+  if (!name || (has("players.view") && uniqueSteam(name) !== steam)) return null;
+  const matches = rows.filter((row) => row.name === name);
+  return matches.length === 1 && Number.isInteger(matches[0].rank) && matches[0].rank > 0 ? matches[0] : null;
+}
+function cachedKillRank(steam) {
+  return killRanking && matchedRank(killRanking.rows, steam)?.rank;
+}
+function rankScore(row, stat) {
+  const [, label, field, format] = rankColumns.find(([key]) => key === stat);
+  if (!field || !Number.isFinite(row[field])) return "";
+  const value = reading(row[field], format);
+  if (stat === "kills") return " · " + value + (row.kills === 1 ? " baja" : " bajas");
+  return " · " + label + " " + value;
+}
+function rankingPosition(rows, stat, mine) {
+  if (!validSteam(state.me.steam64) || !rows.length) return "";
+  if (mine) return `<span>Tu puesto por nombre <b>#${mine.rank}${rankScore(mine, stat)}</b></span>
+    <button class="row-link" type="button" data-my-row>Ir a mi fila</button>`;
+  const name = rankName(state.me.steam64), cutoff = rows.find((row) => row.rank === 25);
+  const known = name && !rows.some((row) => row.name === name);
+  const message = !known ? "Tu posición no se puede identificar por nombre" :
+    cutoff ? "Tu nombre no figura en el top 25" : "Tu nombre no figura en los resultados";
+  return `<span>${message}${cutoff ? ` · <b>Corte #25${rankScore(cutoff, stat) || " · valor no disponible"}</b>` : ""}</span>`;
+}
+function filterRanking() {
+  const term = $("#ranking-search").value.trim().toLocaleLowerCase();
+  const rows = $$(".ranking-table tbody tr");
+  for (const row of rows) row.hidden = !row.dataset.name.toLocaleLowerCase().includes(term);
+  $("#ranking-empty").hidden = !rows.length || rows.some((row) => !row.hidden);
+}
+function rankingTable(rows, stat, mine) {
+  if (!rows.length) return '<p class="empty">Todavía no hay resultados para esta estadística.</p>';
+  const columns = rankColumns.filter(([, , field]) => field);
+  const sorted = columns.some(([key]) => key === stat);
+  const heading = columns.map(([key, label]) => `<th scope="col"${key === stat ? ' aria-sort="descending"' : ""}>
+    <button type="button" data-stat="${key}" data-focus="stat:${key}">${label}</button></th>`).join("");
+  const body = rows.map((row) => {
+    const name = row.name || "Sin nombre";
+    const steam = rows.filter((r) => r.name === row.name).length === 1 && uniqueSteam(row.name);
+    const link = steam ? playerLink(steam, name, "rank:" + steam) : esc(name);
+    const values = columns.map(([key, label, field, format]) => ({ key, label, value: reading(row[field], format) }));
+    const cells = values.map(({ key, value }) => `<td${key === stat ? ' class="rank-score"' : ""}>${value}</td>`).join("");
+    const detail = values.filter(({ key }) => key !== stat).map(({ label, value }) =>
+      `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("");
+    return `<tr data-name="${esc(row.name)}"${row === mine ? ' class="rank-self" tabindex="-1"' : ""}>
+      <td><span class="rank-number" data-rank="${reading(row.rank)}">${reading(row.rank)}</span></td>
+      <td><bdi>${link}</bdi>${row === mine ? '<span class="rank-you">Tú</span>' : ""}
+        <details class="rank-details"><summary data-focus="rank-detail:${esc(row.rank)}">Ver cifras<span class="sr-only"> de ${esc(name)}</span></summary><dl>${detail}</dl></details></td>${cells}</tr>`;
+  }).join("");
+  const note = sorted ? "" : '<p class="card-note">El servidor devuelve las posiciones para esta estadística sin incluir su valor.</p>';
+  return `${note}<table class="ranking-table" aria-label="Clasificación del servidor">
+    <colgroup><col class="rank-pos"><col class="rank-name"><col><col class="rank-short"><col class="rank-count">
+      <col class="rank-time"><col><col><col class="rank-short"></colgroup>
+    <thead><tr><th scope="col">Pos.</th><th scope="col">Jugador</th>${heading}</tr></thead><tbody>${body}</tbody></table>`;
+}
+async function loadRanking(sequence, signal) {
+  const stat = $("#ranking-stat").value, results = $("#ranking-results"), warning = $("#ranking-warning");
+  if (!results.childElementCount) put(results, '<p class="empty">Cargando ranking…</p>');
+  try {
+    // Sin directorio, consultar la foto del propio servidor solo si aún no llegó desde «Mi personaje».
+    if (validSteam(state.me.steam64) && !has("players.view") && ownName == null) {
+      const account = await request(serverPath("me/card"), undefined, "GET", signal).catch(() => null);
+      if (sequence !== viewRequests.ranking) return;
+      if (account) rememberOwnName(account);
+    }
+    const data = await request(serverPath("leaderboard?stat=" + encodeURIComponent(stat) + "&order=-1&limit=25"), undefined, "GET", signal);
+    if (sequence !== viewRequests.ranking) return;
+    if (data.configured && (stat !== data.stat || !Array.isArray(data.rows))) throw new Error("No se recibió el ranking solicitado.");
+    const opened = new Set($$(".rank-details[open]", results).map((el) => el.closest("tr").dataset.name));
+    currentRanking = data.configured ? data : null;
+    if (!data.configured || stat === "kills") killRanking = currentRanking;
+    const rows = currentRanking?.rows || [], mine = matchedRank(rows, state.me.steam64);
+    notice(warning, "");
+    $(".ranking-tools").hidden = !rows.length;
+    put($("#ranking-position"), rankingPosition(rows, stat, mine));
+    put(results, data.configured ? rankingTable(rows, stat, mine) : '<p class="empty">CFTools no está configurado en este servidor.</p>');
+    for (const row of $$("tbody tr", results)) {
+      if (opened.has(row.dataset.name) && rows.filter((r) => r.name === row.dataset.name).length === 1) row.querySelector("details").open = true;
+    }
+    filterRanking();
+    renderRankingAge();
+  } catch (error) {
+    if (sequence !== viewRequests.ranking) return;
+    if (currentRanking && transientCfError(error)) {
+      $("#ranking-stat").value = currentRanking.stat;
+      notice(warning, "Sin actualizar · " + cfError(error));
+      return;
+    }
+    currentRanking = killRanking = null;
+    notice(warning, "");
+    $(".ranking-tools").hidden = $("#ranking-empty").hidden = true;
+    put($("#ranking-cache"), "");
+    put(results, `<p class="notice error">${esc(cfError(error))}</p>`);
+  }
+}
+const entryDate = new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "short", year: "numeric" });
+const addedDate = new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "short" });
+function entryExpiry(value) {
+  if (value == null) return '<span class="entry-expiry">Permanente</span>';
+  const when = new Date(cfTimestamp(value)), now = new Date(), left = when - now;
+  if (!Number.isFinite(left)) return '<span class="entry-expiry">Fecha desconocida</span>';
+  const day = (date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const days = (day(when) - day(now)) / 86400000;
+  const relative = left <= 0 ? "Caducada" : days === 0 ? "Caduca hoy" : days === 1 ? "Mañana" : "En " + days + " d";
+  return `<time class="entry-expiry${left < 72 * 3600000 ? " soon" : ""}" datetime="${when.toISOString()}" title="${esc(localExpiry.format(when))}">
+    ${relative} · ${esc(entryDate.format(when))}</time>`;
+}
+function renderEntries(list) {
+  if (!list.entries) return;
+  const root = $("#" + list.key), term = root.querySelector("input").value.toLocaleLowerCase().trim();
+  const filters = root.querySelector(".entry-filters");
+  filters.hidden = list.entries.length <= 10;
+  if (filters.hidden) list.filter = "all";
+  for (const button of $$("[data-filter]", filters)) button.setAttribute("aria-pressed", String(list.filter === button.dataset.filter));
+  const matches = list.entries.filter((item) =>
+    (list.filter === "all" || (item.expires_at == null ? "permanent" : "temporary") === list.filter) &&
+    [item.name, item.steam64, item.cftools_id, item.comment].some((value) => String(value ?? "").toLocaleLowerCase().includes(term)));
+  setCount("#" + list.key + "-count", matches.length);
+  const rows = matches.map((item) => {
+    const known = validSteam(item.steam64), id = known ? item.steam64 : item.cftools_id;
+    const name = item.name || "Sin nombre", focus = list.key + ":" + id;
+    const label = known ? playerLink(id, name, focus + ":card") : esc(name);
+    const action = known ? `<button type="button" class="button small danger" aria-haspopup="dialog" data-remove-entry="${list.key}"
+      data-steam="${esc(id)}" data-focus="${esc(focus)}" aria-label="Quitar a ${esc(name)} de ${list.label}">Quitar</button>` :
+      id ? `<button type="button" class="button small" data-copy-id="${esc(id)}" data-focus="${esc(focus)}" aria-label="Copiar ID de CFTools de ${esc(name)}">Copiar ID</button>` : "";
+    const created = new Date(cfTimestamp(item.created_at));
+    const added = Number.isFinite(created.getTime()) ? `<time datetime="${created.toISOString()}" title="${esc(localExpiry.format(created))}">Añadida ${esc(addedDate.format(created))}</time>` : "";
+    return `<li><div class="entry-main"><bdi>${label}</bdi>${id ? `<span class="mono">${known ? "" : "CFTools · "}${esc(id)}</span>` : ""}${entryExpiry(item.expires_at)}</div>
+      ${action}<div class="entry-meta"><span>${esc(item.comment || (known ? "" : "Se necesita Steam64 para quitar esta entrada."))}</span>
+      ${added}${item.from_api === false ? '<span class="entry-origin">CFTools</span>' : ""}</div></li>`;
+  }).join("");
+  put(root.querySelector(".entry-body"), rows ? `<ul>${rows}</ul>` : `<p class="empty">${term || list.filter !== "all" ? "Sin coincidencias." : "Todavía no hay entradas."}</p>`);
+}
+async function loadEntries(list, sequence, signal) {
+  const root = $("#" + list.key), body = root.querySelector(".entry-body"), add = root.querySelector("[data-add-entry]");
+  const warning = root.querySelector(".entry-warning");
+  if (!body.childElementCount) put(body, '<p class="empty">Cargando lista…</p>');
+  try {
+    const data = await request(serverPath(list.key), undefined, "GET", signal);
+    if (sequence !== viewRequests.lists) return;
+    if (!data.configured) {
+      list.entries = null;
+      throw new Error("CFTools no está configurado en este servidor.");
+    }
+    if (!Array.isArray(data.entries)) throw new Error("No se recibió la lista solicitada.");
+    notice(warning, "");
+    list.entries = data.entries;
+    add.disabled = false;
+    renderEntries(list);
+  } catch (error) {
+    if (sequence !== viewRequests.lists) return;
+    if (list.entries && transientCfError(error)) {
+      notice(warning, "Sin actualizar · " + cfError(error));
+      return;
+    }
+    notice(warning, "");
+    root.querySelector(".entry-filters").hidden = true;
+    list.entries = null;
+    add.disabled = true;
+    setCount("#" + list.key + "-count", null);
+    put(body, `<p class="notice ${error.status ? "error" : ""}">${esc(cfError(error))}</p>`);
+  }
+}
+
+const viewRequests = { self: 0, audit: 0, map: 0, bans: 0, incidents: 0, access: 0, sessions: 0, ranking: 0, lists: 0 };
+async function loadView(name, force = false) {
   if (!allowedView(name) || !Object.hasOwn(viewRequests, name)) return;
   if (name === "self" && !server) return;
   const panel = $("#tab-" + name);
   if (server?.status === "unknown" && name === "map") return;
   // GET bans envía una orden en el central. Una actualización no debe duplicarla.
   if (server && name === "bans" && panel.hasAttribute("aria-busy")) return;
+  const poll = cfPolling[name];
+  if (poll) {
+    const stat = name === "ranking" ? $("#ranking-stat").value : null;
+    if (panel.hasAttribute("aria-busy")) {
+      if (stat === poll.stat) return;
+      poll.controller.abort();
+    }
+    if (!force && !poll.dirty && performance.now() < poll.nextRead) return;
+    poll.stat = stat;
+    poll.dirty = false;
+    poll.nextRead = performance.now() + CF_POLL_MS;
+    poll.controller = new AbortController();
+  }
   const sequence = ++viewRequests[name];
   panel.setAttribute("aria-busy", "true");
   const eventsLoad = name === "map" ? loadServerEvents(sequence) : null;
   try {
+    if (name === "ranking") return await loadRanking(sequence, poll.controller.signal);
+    if (name === "lists") return await Promise.all(entryLists.filter((list) => has(list.perm)).map((list) => loadEntries(list, sequence, poll.controller.signal)));
     let path = name === "audit" || name === "sessions" ? historyPath(name) : serverPath(name);
     if (name === "self") {
       path = serverPath("me/card");
@@ -3761,7 +4515,7 @@ async function loadView(name, retryImage = false) {
       if (!Array.isArray(data?.guid_bans) || !Array.isArray(data?.ip_bans)) throw new Error("Respuesta de bans incompleta.");
       renderBans(data);
     }
-    if (name === "map") updateMap(data, null, retryImage);
+    if (name === "map") updateMap(data, null, force);
     if (name === "incidents") {
       inbox.counts = data.counts;
       renderIncidentCounts();
@@ -3772,7 +4526,7 @@ async function loadView(name, retryImage = false) {
   } catch (error) {
     if (sequence !== viewRequests[name]) return;
     if (name === "self") {
-      clearLoadouts($("#self-mount"));
+      clearProfiles($("#self-mount"));
       put($("#self-updated"), "");
       const message = error.status === 503 ? "Todavía no hay una foto de este servidor." :
         error.status === 404 ? "Esta sesión no tiene una cuenta de Steam asociada." : error.message;
@@ -3801,7 +4555,10 @@ async function loadView(name, retryImage = false) {
     }
   } finally {
     if (eventsLoad) await eventsLoad;
-    if (sequence === viewRequests[name]) panel.removeAttribute("aria-busy");
+    if (sequence === viewRequests[name]) {
+      panel.removeAttribute("aria-busy");
+      if (poll?.dirty && state.tab === name) loadView(name);
+    }
   }
 }
 let refreshing = false, refreshAgain = false, retryBackground = false;
@@ -3855,12 +4612,13 @@ async function refresh(retryImage = false) {
         sampleFps(server?.id ?? null, live ? heartbeat.fps_avg : null, POLL_MS);
       }
       syncGroupsTab();
+      if (server) loadGameClock(retryMissingImage);
       renderHealth();
       if (has("players.view")) { indexPlayers(); renderPlayers(); renderGroups(); }
       renderIncidentCounts(); renderDetail();
       if (!server) await refreshInventoryOrders();
       const loading = loadView(state.tab, retryMissingImage);
-      if (!server || state.tab !== "bans") await loading;
+      if (!server || !["bans", "ranking", "lists"].includes(state.tab)) await loading;
       if (!server) await loadCard(state.selected);
       if ($("#my-sessions-dialog").open) await loadMySessions();
       if (altView && !$("#alt-controls").disabled) await loadAltList(altView);
@@ -3875,7 +4633,7 @@ function switchTab(name, load = true) {
   if (server && state.tab === "self" && name !== "self") {
     viewRequests.self++;
     $("#tab-self").removeAttribute("aria-busy");
-    clearLoadouts($("#self-mount"));
+    clearProfiles($("#self-mount"));
     put($("#self-mount"), "");
     put($("#self-updated"), "");
   }
@@ -3885,6 +4643,8 @@ function switchTab(name, load = true) {
     $("#detail").append($("#detail-body"));
   }
   state.tab = name;
+  const interval = cfPolling[name] ? CF_POLL_MS : name === "chat" ? CHAT_POLL_MS : POLL_MS;
+  $("#poll-label").textContent = "Cada " + age(interval / 1000);
   renderServerNote();
   if (has("players.view")) renderHealth();
   for (const button of $$(".tab")) {
@@ -3983,6 +4743,8 @@ function setupConsole() {
   });
 }
 function setup() {
+  $("#entry-lists").addEventListener("click", cftoolsAction);
+  $("#detail-body").addEventListener("click", cftoolsAction);
   $("#server-select").addEventListener("change", (event) => selectServer(event.target.value));
   const toggle = $("#server-toggle");
   toggle.addEventListener("click", () => {
@@ -4149,6 +4911,17 @@ function setup() {
     openIncident(item, link);
   });
   document.addEventListener("click", (event) => {
+    if (event.target.closest("[data-ranking]")) {
+      if ($("#detail").open) {
+        $("#detail").opener = $("#ranking-stat");
+        $("#detail").close();
+      }
+      $("#ranking-stat").value = "kills";
+      $("#ranking-search").value = "";
+      switchTab("ranking");
+      $("#ranking-stat").focus({ preventScroll: true });
+      return;
+    }
     const copy = event.target.closest("[data-copy-id]");
     if (copy) {
       if (navigator.clipboard) navigator.clipboard.writeText(copy.dataset.copyId)
@@ -4177,7 +4950,7 @@ function setup() {
     dialog.addEventListener("close", () => {
       if (dialog.open) return; // Un cierre anterior puede llegar después de reabrir la ficha.
       if (dialog === $("#detail")) {
-        if (server) clearLoadouts(dialog);
+        if (server) clearProfiles(dialog);
         state.selected = null;
         put($("#detail-overview"), "");
         if (!server && state.tab === "self") { selectOwnCard(); loadCard(state.selected); }
@@ -4220,6 +4993,8 @@ function setup() {
   form.addEventListener("input", (event) => {
     const field = event.target;
     field.setCustomValidity("");
+    if (field.name === "steam64" && action?.direct && action.positive) field.value = field.value.trim();
+    if (field.name === "expiry" || field.name === "expires_at") updateEntryExpiry(form);
     if (field.name === "perm") updatePermissionSubmit();
     if (action?.incidentId && field.name === "note") {
       const length = [...field.value.trim()].length;
@@ -4234,6 +5009,7 @@ function setup() {
     form.elements.minutes.disabled = !custom;
   });
   $("#refresh").addEventListener("click", () => {
+    for (const node of $$(".profile-cftools")) if (node.profile) node.profile.nextRead = 0;
     if (chatSession?.open) loadChat(chatSession);
     refresh(true);
   });

@@ -92,6 +92,7 @@
     <div class="header-health" hidden>
       <span id="server-heartbeat" class="badge heartbeat" hidden><span role="status"><span class="sr-only">Servidor </span><span id="heartbeat-status"></span></span><span id="heartbeat-metrics" title="FPS medios y tiempo activo" hidden></span></span>
     </div>
+    <div id="game-clock" hidden></div>
   </div>
   <div class="top-actions">
     <button id="open-health" class="button" aria-label="Salud del servidor" aria-haspopup="dialog" aria-controls="health-dialog"><span data-icon="pulse"></span>Salud<i id="health-dot" class="signal" aria-hidden="true"></i></button>
@@ -216,6 +217,24 @@
       </div>
     </section>
 
+    <section id="tab-ranking" class="view" role="tabpanel" aria-labelledby="nav-ranking" hidden>
+      <div class="view-title"><h1>Ranking</h1><span id="ranking-cache" class="meta"></span></div>
+      <article class="card">
+        <div class="card-bar">
+          <h2><span data-icon="ranking"></span><span id="ranking-server"></span></h2>
+          <label class="ranking-filter">Estadística <select id="ranking-stat"></select></label>
+        </div>
+        <div class="ranking-tools" hidden>
+          <div id="ranking-position" role="status"></div>
+          <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar en el ranking cargado</span>
+            <input id="ranking-search" type="search" placeholder="Filtrar por nombre"></label>
+        </div>
+        <p id="ranking-warning" class="notice warn" role="status" hidden></p>
+        <div id="ranking-results" aria-live="polite"></div>
+        <p id="ranking-empty" class="empty" role="status" hidden>Sin coincidencias en este ranking.</p>
+      </article>
+    </section>
+
     <section id="tab-incidents" class="view" role="tabpanel" aria-labelledby="nav-incidents" hidden>
       <div class="view-title"><h1>Incidencias</h1><span id="incidents-evaluated" class="meta"></span></div>
       <article class="card">
@@ -250,6 +269,11 @@
         <div class="table-wrap"><table aria-label="Bans por IP"><thead><tr><th>Dirección IP</th><th>Tiempo restante</th><th>Motivo</th></tr></thead>
           <tbody id="ip-body"><tr><td class="empty" colspan="3">Cargando bans…</td></tr></tbody></table></div>
       </article>
+    </section>
+
+    <section id="tab-lists" class="view" role="tabpanel" aria-labelledby="nav-lists" hidden>
+      <div class="view-title"><h1>Whitelist y prioridad</h1><span id="lists-server" class="meta"></span></div>
+      <div id="entry-lists"></div>
     </section>
 
     <section id="tab-chat" class="view" role="tabpanel" aria-labelledby="nav-chat" hidden>
