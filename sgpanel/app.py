@@ -48,8 +48,9 @@ from .sources import events as events_source
 from .sources import groups as groups_source
 from .sources import heartbeat
 from .sources import serverlog as serverlog_source
+from .sources import slplayers
 from .sources import storagecounts
-from .sources import adminqueue, modconfig, playersdb, vehicles
+from .sources import adminqueue, mapdata, modconfig, playersdb, vehicles
 
 
 # Única lista blanca: login (sin sesión posible) y su CSS. Todo lo demás exige sesión.
@@ -419,6 +420,28 @@ class Panel:
             self._rcon_cache = (now, players, error)
             return players, error
 
+    def online_guids(self) -> set[str] | None:
+        """GUIDs BattlEye de los conectados; `None` si no se puede saber.
+
+        RCon manda; si falla y el mod escribe `players.json` fresco, se calculan
+        los GUID desde su Steam64 (misma hipótesis Steam64→GUID que el resto del
+        panel). Sin ninguna de las dos fuentes, `None` («sin confirmar»).
+        """
+        players, error = self.rcon_snapshot()
+        if not error:
+            return {player.guid.lower() for player in players}
+        hstate = heartbeat.read_heartbeat(self.cfg.dayz.profile_dir)
+        slstate = slplayers.read_slplayers(self.cfg.dayz.profile_dir, interval_s=hstate.interval_s)
+        if not slstate.ok:
+            return None
+        guids: set[str] = set()
+        for steam in slstate.connected_steam64():
+            try:
+                guids.add(identity.steam64_to_guid(steam))
+            except identity.IdentityError:
+                continue
+        return guids
+
     def evaluate_incidents(self, now: float | None = None) -> dict[str, Any]:
         """Un ciclo de ingesta + reglas (lo llama el lifespan y los tests)."""
         return self.incidents.evaluate(now)
@@ -538,6 +561,10 @@ class Panel:
         vstate = vehicles.read_vehicles(cfg.vehicles_path)
         modcfg = modconfig.read_mod_config(cfg.mod_config_path)
         hstate = heartbeat.read_heartbeat(cfg.dayz.profile_dir)
+        # Jugadores e identidades del mod (BRIEF §2): sin los ficheros (mod viejo)
+        # el estado queda `missing` y todo sigue por RCon/latido.
+        slstate = slplayers.read_slplayers(cfg.dayz.profile_dir, interval_s=hstate.interval_s)
+        world_size, world_warning = mapdata.resolve_world_size(cfg, hstate.world)
         sstate = storagecounts.read_storage_counts(
             cfg.dayz.profile_dir,
             known_groups={group.id: group.name for group in gstate.groups},
@@ -565,16 +592,58 @@ class Panel:
                 continue
 
         online_guids = {player.guid.lower() for player in rcon_players}
+        # Fuentes de «conectados» (contrato del mod): `players.json` fresco manda
+        # sobre RCon; sin él, RCon; y si RCon tampoco da datos, el latido
+        # (`identities`) solo para el total.
+        connected = slstate.ok
+        connected_steam = slstate.connected_steam64() if connected else set()
+        connected_uids = slstate.connected_uids() if connected else set()
+        identity_steam = slstate.steam_by_uid()
+        identity_names = slstate.name_by_uid()
+        if connected:
+            online_count = len(slstate.players)
+            online_source = "slplayers"
+        elif not rcon_error and rcon_players:
+            online_count = len(rcon_players)
+            online_source = "rcon"
+        elif hstate.identities:
+            # RCon caído **o** diciendo «0 jugadores» con gente en el latido: el
+            # total sale del latido y la lista queda «sin confirmar» (BRIEF §2).
+            online_count = hstate.identities
+            online_source = "heartbeat"
+        elif not rcon_error:
+            online_count = 0
+            online_source = "rcon"
+        else:
+            online_count = 0
+            online_source = ""
+
         matched = sum(1 for player in rcon_players if player.guid.lower() in guid_to_steam)
-        if rcon_error:
-            identity_text = "RCon caído: no se pueden cruzar identidades"
+        if rcon_error and not connected:
+            identity_text = (
+                "sin confirmar: RCon caído y sin players.json fresco "
+                f"(en línea según el latido: {online_count})"
+                if online_source == "heartbeat"
+                else "RCon caído: no se pueden cruzar identidades"
+            )
             identity_ok: bool | None = None
+        elif rcon_error:
+            identity_ok = None
+            identity_text = f"conectados de players.json: {online_count} (RCon caído)"
         elif rcon_players:
             identity_ok = matched == len(rcon_players)
             identity_text = f"identidades BE: {matched}/{len(rcon_players)} cuadran"
+        elif online_source == "heartbeat":
+            identity_ok = None
+            identity_text = (
+                "sin confirmar: RCon no da jugadores "
+                f"(en línea según el latido: {online_count})"
+            )
         else:
             identity_ok = None
             identity_text = "identidades BE: sin jugadores online"
+            if connected:
+                identity_text += f" (players.json: {online_count})"
 
         entries: dict[str, dict[str, Any]] = {}
         for steam, (group, member) in membership.items():
@@ -596,7 +665,10 @@ class Panel:
                 uid,
                 {
                     "uid": uid,
-                    "steam64": self._steam_for_uid(uid, membership),
+                    # El Steam64 del UID sale de `identities.json` (mod) si
+                    # SimpleGroup no lo conoce: así un servidor sin SimpleGroup
+                    # deja de tener personajes sin identificar (BRIEF §2).
+                    "steam64": self._steam_for_uid(uid, membership) or identity_steam.get(uid, ""),
                     "name": "",
                     "group_id": "",
                     "group_name": "",
@@ -613,7 +685,7 @@ class Panel:
                 uid,
                 {
                     "uid": uid,
-                    "steam64": self._steam_for_uid(uid, membership),
+                    "steam64": self._steam_for_uid(uid, membership) or identity_steam.get(uid, ""),
                     "name": "",
                     "group_id": "",
                     "group_name": "",
@@ -623,9 +695,18 @@ class Panel:
                     "in_players_db": False,
                 },
             )
+            # Prioridad del contrato: grupo, después `identities.json`, después ADM.
+            if not entry["name"] and entry["uid"]:
+                entry["name"] = identity_names.get(entry["uid"], "")
             if not entry["name"]:
                 entry["name"] = event.name
             entry["adm_name"] = event.name
+        # Un personaje que solo aparece en `identities.json` (todavía sin fila en
+        # `players.db` ni evento ADM) también tiene nombre.
+        if identity_names:
+            for uid, entry in entries.items():
+                if not entry["name"] and uid:
+                    entry["name"] = identity_names.get(uid, "")
 
         # BRIEF H1: `name` = nombre DayZ (grupo, si no ADM), si no el de Steam
         # (`users.name`); `dayz_name` y `steam_name` van siempre. Se reutiliza lo
@@ -637,14 +718,67 @@ class Panel:
         candidates.update(steam_by_steam)
         dayz_by_steam = self.dayz_by_steam(gstate, adm_state, candidates)
 
+        # Un conectado que aún no tiene fila en `players.db` ni evento ADM (por
+        # ejemplo, mientras carga) también es una persona del estado.
+        if connected:
+            for sp in slstate.players:
+                if not (sp.uid or sp.steam64):
+                    continue
+                key = sp.uid or f"steam:{sp.steam64}"
+                entry = entries.setdefault(
+                    key,
+                    {
+                        "uid": sp.uid,
+                        "steam64": sp.steam64 or identity_steam.get(sp.uid, ""),
+                        "name": "",
+                        "group_id": "",
+                        "group_name": "",
+                        "role": "",
+                        "join_uptime_ms": None,
+                        "alive": None,
+                        "in_players_db": False,
+                    },
+                )
+                if not entry["name"]:
+                    entry["name"] = sp.name or identity_names.get(sp.uid, "")
+                if entry["alive"] is None and sp.alive is not None:
+                    entry["alive"] = 1 if sp.alive else 0
+
         players_json: list[dict[str, Any]] = []
+        sl_by_steam = {sp.steam64: sp for sp in slstate.players if sp.steam64} if connected else {}
+        sl_by_uid = {sp.uid: sp for sp in slstate.players if sp.uid} if connected else {}
         for entry in entries.values():
             steam = entry["steam64"]
-            event = adm_state.latest.get(entry["uid"]) if entry["uid"] else None
-            online = bool(steam) and identity.steam64_to_guid(steam) in online_guids if steam else False
+            uid = entry["uid"]
+            event = adm_state.latest.get(uid) if uid else None
+            if connected:
+                # `players.json` fresco manda para «conectado» (contrato del mod).
+                online = bool(
+                    (steam and steam in connected_steam) or (uid and uid in connected_uids)
+                )
+            else:
+                online = False
+                if steam:
+                    try:
+                        online = identity.steam64_to_guid(steam) in online_guids
+                    except identity.IdentityError:
+                        online = False
+            sl_player = sl_by_steam.get(steam) or sl_by_uid.get(uid)
+            # Posición: la del mod si está conectado; si no, la del último ADM.
+            if sl_player is not None and sl_player.pos is not None:
+                position: list[float] | None = list(sl_player.pos)
+            elif event is not None and event.position:
+                position = list(event.position)
+            else:
+                position = None
+            # `alive` del mod manda para un conectado (`players.db` puede ir por
+            # detrás): es el mismo dato del contrato que `dead`.
+            if sl_player is not None and sl_player.alive is not None:
+                entry["alive"] = 1 if sl_player.alive else 0
             entry.update(
                 {
                     "online": online,
+                    "position": position,
                     "last_event": self._event_json(event),
                     "dead": entry["alive"] == 0 if entry["alive"] is not None else None,
                 }
@@ -669,10 +803,14 @@ class Panel:
             members_json = []
             online_members = 0
             for member in group.members:
-                try:
-                    is_online = identity.steam64_to_guid(member.uid) in online_guids
-                except identity.IdentityError:
-                    is_online = False
+                if connected:
+                    # Con `players.json` fresco, el Steam64 del miembro basta.
+                    is_online = member.uid in connected_steam
+                else:
+                    try:
+                        is_online = identity.steam64_to_guid(member.uid) in online_guids
+                    except identity.IdentityError:
+                        is_online = False
                 online_members += 1 if is_online else 0
                 members_json.append(
                     {
@@ -726,6 +864,10 @@ class Panel:
                 "error": adm_state.error,
             },
             "identities": {"ok": identity_ok, "matched": matched, "checked": len(rcon_players), "text": identity_text},
+            # De dónde salen los conectados: `players.json` (mod), RCon o el latido.
+            "online_source": online_source,
+            "slplayers": slstate.to_health(),
+            "map": {"world_size": world_size, "world": hstate.world, "warning": world_warning},
             "server": hstate.to_json(),
             "reset_mode": cfg.reset.mode,
             "server_time": dt.datetime.now().isoformat(timespec="seconds"),
@@ -742,7 +884,7 @@ class Panel:
             "counts": {
                 "players": len(players_json),
                 "groups": len(groups_json),
-                "online": len(rcon_players),
+                "online": online_count,
             },
         }
 

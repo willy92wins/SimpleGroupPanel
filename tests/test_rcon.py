@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import socket
+import threading
 import time
 import zlib
 
@@ -74,3 +76,139 @@ def test_server_message_is_acked():
                 time.sleep(0.02)
     assert server.acks and server.acks[0][:1] == b"\x07"
     assert zlib.crc32(b"") == 0  # el CRC del protocolo es zlib.crc32 (ver build_packet)
+
+
+# -- respuestas troceadas y silencio (BRIEF §1) -----------------------------
+
+
+class ScriptedRconServer:
+    """UDP mínimo: acepta el login y contesta a la orden con los cuerpos dados.
+
+    `bodies` son los cuerpos de las respuestas (sin secuencia ni CRC), tal cual
+    los manda BattlEye; `bodies=None` simula un servidor que no contesta nada.
+    """
+
+    PASSWORD = "test-rcon-not-real"
+
+    def __init__(self, bodies: list[bytes] | None = None, gap: float = 0.02) -> None:
+        self.bodies = bodies
+        self.gap = gap
+        self.commands: list[str] = []
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.settimeout(0.05)
+        self.port = self._sock.getsockname()[1]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def __enter__(self) -> "ScriptedRconServer":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+        self._sock.close()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data, addr = self._sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            packet = rcon.parse_packet(data)
+            if packet is None:
+                continue
+            packet_type, payload = packet
+            if packet_type == rcon.type_login:
+                ok = payload == self.PASSWORD.encode()
+                self._sock.sendto(rcon.build_packet(rcon.type_login, b"\x01" if ok else b"\x00"), addr)
+            elif packet_type == rcon.type_command and payload:
+                self.commands.append(payload[1:].decode("utf-8", errors="replace"))
+                if self.bodies is None:
+                    continue  # silencio: ni una respuesta
+                seq = payload[:1]
+                for body in self.bodies:
+                    self._sock.sendto(rcon.build_packet(rcon.type_command, seq + body), addr)
+                    time.sleep(self.gap)
+
+
+def _client(server: ScriptedRconServer, timeout: float = 1.0) -> RconClient:
+    return RconClient("127.0.0.1", server.port, ScriptedRconServer.PASSWORD, timeout=timeout)
+
+
+def test_no_response_at_all_is_an_rcon_error():
+    """Antes devolvía `""` y el agente publicaba «RCon correcto, 0 jugadores»."""
+    with ScriptedRconServer(bodies=None) as server:
+        with _client(server, timeout=0.3) as client:
+            with pytest.raises(RconError, match="no respondió"):
+                client.players()
+    assert server.commands == ["players"]
+
+
+def test_empty_response_that_arrives_is_still_valid():
+    with ScriptedRconServer(bodies=[b""]) as server:
+        with _client(server) as client:
+            assert client.command("players") == ""
+            assert client.players() == []
+
+
+def test_single_packet_without_header_is_unchanged():
+    text = players_text((BE_GUID, "Dev")).encode()
+    with ScriptedRconServer(bodies=[text]) as server:
+        with _client(server) as client:
+            players = client.players()
+    assert [(p.num, p.guid, p.name) for p in players] == [(1, BE_GUID, "Dev")]
+
+
+def test_chunked_response_is_reassembled_in_order():
+    bodies = [
+        b"\x00\x03\x00Players on server:\n",
+        b"\x00\x03\x01" + f"1 10.0.0.1:2304 42 {BE_GUID} Dev\n".encode(),
+        b"\x00\x03\x02" + f"2 10.0.0.2:2304 {('ab' * 16)} Otro\n".encode(),
+    ]
+    with ScriptedRconServer(bodies=bodies) as server:
+        with _client(server) as client:
+            players = client.players()
+    assert [p.name for p in players] == ["Dev", "Otro"]
+    assert players[0].guid == BE_GUID
+
+
+def test_chunked_response_arriving_out_of_order_is_sorted_by_index():
+    bodies = [
+        b"\x00\x03\x02TERCERO",
+        b"\x00\x03\x00PRIMERO-",
+        b"\x00\x03\x01SEGUNDO-",
+    ]
+    with ScriptedRconServer(bodies=bodies) as server:
+        with _client(server) as client:
+            assert client.command("bans") == "PRIMERO-SEGUNDO-TERCERO"
+
+
+def test_chunk_without_its_header_leaks_into_the_text():
+    """La cabecera (`00`, total, índice) no puede acabar dentro del texto."""
+    bodies = [b"\x00\x02\x00primera ", b"\x00\x02\x01segunda"]
+    with ScriptedRconServer(bodies=bodies) as server:
+        with _client(server) as client:
+            text = client.command("players")
+    assert text == "primera segunda"
+    assert "\x00" not in text
+
+
+def test_missing_chunk_at_the_deadline_is_an_rcon_error():
+    bodies = [b"\x00\x03\x00uno", b"\x00\x03\x02tres"]  # falta el índice 1
+    with ScriptedRconServer(bodies=bodies) as server:
+        with _client(server, timeout=0.6) as client:
+            with pytest.raises(RconError, match="incompleta"):
+                client.command("players")
+
+
+def test_chunk_header_detection():
+    assert rcon.split_chunk_header(b"\x00\x02\x01datos") == (2, 1, b"datos")
+    assert rcon.split_chunk_header(b"Players on server:") is None
+    assert rcon.split_chunk_header(b"\x00\x00") is None  # demasiado corta
+    assert rcon.split_chunk_header(b"\x00\x02\x02") is None  # índice fuera de total
+    assert rcon.split_chunk_header(b"\x00\x00\x00") is None  # total 0 no existe
+

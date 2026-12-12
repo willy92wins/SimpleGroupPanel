@@ -471,6 +471,41 @@ def test_login_no_espera_al_nombre_de_steam(tmp_path: Path) -> None:
     assert users.get(cfg.db_path, STEAM64)["name"] == "DevEnSteam"
 
 
+def test_central_login_saves_the_steam_name_and_serves_it(tmp_path: Path) -> None:
+    """BRIEF §5: en modo central el nombre no se pierde por el camino.
+
+    Flujo real (lifespan incluido, que es quien crea `users` y el almacén de
+    nonces): login con Steam, `users.name` escrito y `/api/me` sin tener que
+    caer al «Cuenta de Steam» de la interfaz. Era la sospecha del despliegue
+    real: que en el central el refresher no llegara a guardar el nombre.
+    """
+    from .central_helpers import make_central_config
+
+    cfg = make_central_config(tmp_path)
+    cfg.server.public_url = PUBLIC
+    get = FakeNameGet("NombreCentral")
+    app = create_app(cfg, queued_poll_interval=None, incidents_interval=0, clock=lambda: NOW)
+    app.state.now = lambda: NOW
+    app.state.steam_post = FakePost()
+    app.state.steam_get = get
+    app.state.name_spawn = lambda job: job()
+    with TestClient(
+        app,
+        base_url="https://testserver.local",
+        client=(CLIENT_IP, 12345),
+        follow_redirects=False,
+    ) as client:
+        response = request_return(client, idle_params())
+        assert response.status_code == 200, response.text
+        me = client.get("/api/me")
+        assert me.status_code == 200, me.text
+        assert me.json()["steam_name"] == "NombreCentral"
+        assert me.json()["name"] == "NombreCentral"
+
+    assert get.calls == [f"https://steamcommunity.com/profiles/{STEAM64}/?xml=1"]
+    assert users.get(cfg.db_path, STEAM64)["name"] == "NombreCentral"
+
+
 # -- fallos (puerta 4) -----------------------------------------------------
 
 

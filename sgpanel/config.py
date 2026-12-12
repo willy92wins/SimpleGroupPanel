@@ -159,6 +159,9 @@ class IncidentsConfig:
 class MapConfig:
     # §2 V1.6: tamaño del mundo en metros (Chernarus = 15360).
     world_size: int = 15360
+    #: `True` si el `panel.toml` fija `[map] world_size`: entonces manda la
+    #: config. Si no, se toma el del mundo del latido (BRIEF §3).
+    world_size_set: bool = False
     # Imagen del mapa (PNG/JPG/WebP) que cubre el mundo entero; None = solo rejilla.
     image: Path | None = None
 
@@ -655,6 +658,7 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     cfg.reset = ResetConfig(mode=(_as_str(reset.get("mode"), "reset.mode", "delete") or "delete").strip().lower())
     cfg.map = MapConfig(
         world_size=_as_int(map_section.get("world_size"), "map.world_size", 15360),
+        world_size_set=map_section.get("world_size") is not None,
         image=_resolve(map_section.get("image"), "map.image", base),
     )
     cfg.incidents = IncidentsConfig(
