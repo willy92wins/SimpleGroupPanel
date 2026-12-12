@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS agent_command_results (
 _PROCESS_RESULTS: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
 _PROCESS_LOCK = threading.Lock()
 
-_GUID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_GUID_RE = re.compile(r"\A[0-9a-fA-F]{32}\Z")
 
 #: `detail` de los rechazos del contrato.
 DETAIL_EXPIRED = "expired"
@@ -111,7 +111,7 @@ def _bad() -> ValueError:
 
 
 def _arg_steam64(value: object) -> str:
-    if not isinstance(value, str) or not STEAM64_RE.match(value.strip()):
+    if not isinstance(value, str) or not STEAM64_RE.fullmatch(value.strip()):
         raise _bad()
     return value.strip()
 
@@ -477,27 +477,27 @@ class CommandExecutor:
         `inventory_photo` lee (no escribe) el perfil. `inventory_snapshot` encola
         `inventory_snapshot` en el canal elegido y espera el `outbox` del mod con
         el plazo del contrato; ver `inventorysource.request_snapshot`. Nunca lanza:
-        un fallo del perfil vuelve como `ok:false` con su `detail` en castellano.
+        un perfil raro (`status.json` u `outbox` manipulados, JSON anidado) vuelve
+        como `ok:false` con su `detail` en castellano y el bucle de órdenes sigue
+        vivo (revisión de Neon, P1 #5).
         """
         profile = getattr(getattr(self.cfg, "dayz", None), "profile_dir", None)
-        steam64 = _arg_steam64(args["steam64"])
-        if kind == "inventory_photo":
-            try:
-                photo, mod = inventorysource.read_photo(profile, steam64)
-            except (OSError, ValueError) as exc:  # blindaje: nada tumba el bucle
-                return _result(cid, ok=False, detail=f"inventario: {exc}")
-            channel = inventorysource.snapshot_channel(profile)
-            data = {
-                "photo": photo,
-                "source_mod": mod,
-                "taken_at": inventorysource.photo_taken_at(photo),
-                "can_refresh": channel is not None,
-            }
-            return _result(cid, ok=True, detail="", data=data)
         try:
+            steam64 = _arg_steam64(args["steam64"])
+            if kind == "inventory_photo":
+                photo, mod = inventorysource.read_photo(profile, steam64)
+                channel = inventorysource.snapshot_channel(profile)
+                data = {
+                    "photo": photo,
+                    "source_mod": mod,
+                    "taken_at": inventorysource.photo_taken_at(photo),
+                    "can_refresh": channel is not None,
+                }
+                return _result(cid, ok=True, detail="", data=data)
             ok, detail, data = inventorysource.request_snapshot(profile, steam64)
-        except (OSError, ValueError) as exc:  # blindaje: nada tumba el bucle
-            return _result(cid, ok=False, detail=f"inventario: {exc}")
+        except (OSError, ValueError, RecursionError) as exc:
+            # Blindaje: nada tumba el bucle (RecursionError es un RuntimeError).
+            return _result(cid, ok=False, detail=f"inventario: {type(exc).__name__}")
         return _result(cid, ok=ok, detail=detail, data=data)
 
     def _execute_fs(self, kind: str, args: dict[str, Any], cid: str) -> dict[str, Any]:

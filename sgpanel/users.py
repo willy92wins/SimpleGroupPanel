@@ -165,7 +165,8 @@ def canonical_steam64(value: str | int) -> str:
 
 #: Forma de una cuenta de Steam individual: 17 dígitos y el prefijo de las
 #: cuentas de usuario (el mismo patrón que §2 usa para ``owner_steam64``).
-ALT_STEAM64_RE = re.compile(r"^7656119[0-9]{10}$")
+#: `\A…\Z`: `$` aceptaría un `\n` final (revisión de Neon, P1 #4).
+ALT_STEAM64_RE = re.compile(r"\A7656119[0-9]{10}\Z")
 
 #: Re-evaluación de «quién puede tocar a quién» con la transacción del llamador
 #: abierta: ``authorize(conn) -> (ok, motivo)``. Igual que ``Authorizer`` pero sin
@@ -180,7 +181,7 @@ def check_alt_steam64(value: str | int, own: str = "") -> str:
     puede ser la propia cuenta del panel. ``AltInvalid`` (400) en otro caso.
     """
     text = str(value if value is not None else "").strip()
-    if not ALT_STEAM64_RE.match(text):
+    if not ALT_STEAM64_RE.fullmatch(text):
         raise AltInvalid("Steam64 inválido")
     try:
         canonical = canonical_steam64(text)
@@ -674,7 +675,7 @@ def add_alt(
     ``AltTaken``.
     """
     own = str(steam64 or "").strip()
-    if not ALT_STEAM64_RE.match(own):
+    if not ALT_STEAM64_RE.fullmatch(own):
         raise AltInvalid("cuenta del panel inválida")
     alt = check_alt_steam64(alt_steam64, own)
     conn = audit.connect(db)

@@ -28,7 +28,9 @@ AUTH_MODES = ("steam", "password")
 TLS_MODES = ("proxy", "self")
 CONFLICT_SCOPES = ("privileged", "all")
 # V3 §2 y §3: Steam64 sintáctico (sin la parte de cuenta individual de Steam).
-STEAM64_RE = re.compile(r"^7656119[0-9]{10}$")
+# `\A…\Z` y no `^…$`: `$` acepta un `\n` final (`…%0A`), que colaba un Steam64
+# con salto de línea por todas las rutas (revisión de Neon, P1 #4).
+STEAM64_RE = re.compile(r"\A7656119[0-9]{10}\Z")
 
 
 #: Papeles del panel 2.0 (SPEC-F1).
@@ -346,11 +348,11 @@ class Config:
                     'auth.mode = "steam" exige al menos un auth.owner_steam64 '
                     "(Steam64 de los dueños irrevocables)"
                 )
-            invalid = [o for o in owners if not STEAM64_RE.match(o)]
+            invalid = [o for o in owners if not STEAM64_RE.fullmatch(o)]
             if invalid:
                 problems.append(
                     "auth.owner_steam64 contiene Steam64 no válidos "
-                    f"(^7656119[0-9]{{10}}$): {', '.join(invalid)}"
+                    f"(17 cifras, \\A7656119[0-9]{{10}}\\Z): {', '.join(invalid)}"
                 )
 
         if self.auth.max_failures < 1:

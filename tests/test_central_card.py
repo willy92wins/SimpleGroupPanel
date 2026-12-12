@@ -105,7 +105,7 @@ def test_card_has_no_parameter_for_another_player(tmp_path: Path):
 def test_card_lists_the_declared_alts_after_the_own_account(tmp_path: Path):
     cfg = make_central_config(tmp_path)
     _declare_alt(cfg, PLAYER, OTHER)
-    with central_client(cfg, principal(steam64=PLAYER)) as client:
+    with central_client(cfg, principal("players.view", steam64=PLAYER)) as client:
         _send(
             client,
             players=[
@@ -120,16 +120,42 @@ def test_card_lists_the_declared_alts_after_the_own_account(tmp_path: Path):
     assert [item["alt"] for item in accounts] == [False, True]
     assert accounts[0]["player"]["name"] == "Dev"
     assert accounts[1]["player"]["name"] == "Alt"
+    assert "hidden" not in accounts[1]
+
+
+def test_an_alt_without_players_view_is_listed_but_hidden(tmp_path: Path):
+    """La alternativa se lista por su Steam64; sus datos de juego, con `players.view`.
+
+    `POST /api/me/alts` es una declaración sin verificar (decisión del dueño de
+    producto tras la revisión de Neon, P0): sin permiso la entrada sale con
+    `player: null` y `hidden: "sin permiso"`, para que la interfaz lo diga.
+    """
+    cfg = make_central_config(tmp_path)
+    _declare_alt(cfg, PLAYER, OTHER)
+    with central_client(cfg, principal(steam64=PLAYER)) as client:
+        _send(
+            client,
+            players=[
+                online_player(PLAYER, name="Dev"),
+                online_player(OTHER, name="Alt", position=[4.0, 5.0, 6.0]),
+            ],
+        )
+        body = client.get(CARD).json()
+
+    own, alt = body["accounts"]
+    assert own["player"]["name"] == "Dev"
+    assert alt == {"steam64": OTHER, "alt": True, "player": None, "hidden": "sin permiso"}
 
 
 def test_an_alt_that_is_not_in_the_photo_is_null(tmp_path: Path):
     cfg = make_central_config(tmp_path)
     _declare_alt(cfg, PLAYER, OTHER)
-    with central_client(cfg, principal(steam64=PLAYER)) as client:
+    with central_client(cfg, principal("players.view", steam64=PLAYER)) as client:
         _send(client, players=[online_player(PLAYER, name="Dev")])
         body = client.get(CARD).json()
 
     assert [item["player"] for item in body["accounts"]][1] is None
+    assert "hidden" not in body["accounts"][1]
 
 
 def test_a_third_party_is_never_listed_even_if_it_declared_this_account(tmp_path: Path):
@@ -158,7 +184,7 @@ def test_own_position_comes_but_the_alt_position_needs_map_view(tmp_path: Path):
         online_player(PLAYER, name="Dev", position=[1.0, 2.0, 3.0]),
         online_player(OTHER, name="Alt", position=[4.0, 5.0, 6.0]),
     ]
-    with central_client(cfg, principal(steam64=PLAYER)) as client:
+    with central_client(cfg, principal("players.view", steam64=PLAYER)) as client:
         _send(client, players=players)
         without = client.get(CARD).json()
 
@@ -166,7 +192,7 @@ def test_own_position_comes_but_the_alt_position_needs_map_view(tmp_path: Path):
     assert own["player"]["last_event"]["position"] == [1.0, 2.0, 3.0]
     assert "position" not in alt["player"]["last_event"]
 
-    with central_client(cfg, principal("map.view", steam64=PLAYER)) as client:
+    with central_client(cfg, principal("players.view", "map.view", steam64=PLAYER)) as client:
         with_map = client.get(CARD).json()
     assert with_map["accounts"][1]["player"]["last_event"]["position"] == [4.0, 5.0, 6.0]
 

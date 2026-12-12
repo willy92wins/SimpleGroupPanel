@@ -82,7 +82,7 @@ def _online_from_rcon(panel: Any, steam64: str) -> bool | None:
 def _card_response(request: Request, principal: Principal, steam64: str) -> JSONResponse:
     cfg = get_config(request)
     panel = get_panel(request)
-    if not STEAM64_RE.match(steam64):
+    if not STEAM64_RE.fullmatch(steam64):
         raise HTTPException(400, "Steam64 inválido")
     now = time.time()
     body = card.build(
@@ -111,7 +111,7 @@ async def api_me_card(request: Request, principal: Principal = Depends(current_p
 async def api_player_card(
     steam64: str, request: Request, principal: Principal = Depends(current_principal)
 ):
-    if not STEAM64_RE.match(steam64):
+    if not STEAM64_RE.fullmatch(steam64):
         raise HTTPException(400, "Steam64 inválido")
     own = str(principal.steam64 or "").strip()
     if not (own and steam64 == own) and not principal.has("players.view"):

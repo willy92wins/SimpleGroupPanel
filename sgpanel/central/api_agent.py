@@ -108,7 +108,11 @@ async def _json_object(request: Request) -> dict[str, Any]:
         raise HTTPException(400, "cuerpo vacío")
     try:
         doc = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # `JSONDecodeError` es `ValueError`; `ValueError` también cubre enteros
+        # de más de 4300 dígitos y `RecursionError` un JSON muy anidado. Los
+        # tres son un cuerpo inválido (400), no un 500 del central
+        # (sospecha 2 de la revisión de Neon).
         raise HTTPException(400, "JSON inválido") from None
     if not isinstance(doc, dict):
         raise HTTPException(400, "el cuerpo debe ser un objeto JSON")

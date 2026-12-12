@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import time
 import uuid
 from pathlib import Path
@@ -52,15 +53,22 @@ PLAYER_ONLY_ACTIONS = (SNAPSHOT_ACTION, REMOVE_ACTION, ADD_ACTION, CANCEL_ACTION
 MAX_RESULT_BYTES = 256 * 1024
 # `m_Args` es un objeto pequeño de parámetros, no un blob.
 MAX_ARGS_BYTES = 16 * 1024
+# `status.json` es un latido de cuatro claves: se lee con tope (sospecha 1 de
+# la revisión de Neon) para que un fichero gigante no agote la memoria.
+MAX_STATUS_BYTES = 64 * 1024
+# §`m_AdminQueuePollSeconds`: el mod lo deja en [2, 60]; el panel no acepta más.
+POLL_SECONDS_MIN = 1
+POLL_SECONDS_MAX = 60
 
 # §1.5: resultado NO final. La orden espera en `pending/<steam64>/`.
 QUEUED_RESULT = "queued"
 
 # `<32 hex>` minúscula: lo que el mod acepta en el nombre del fichero.
-ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
-GROUP_ID_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
+# Todos estos patrones van con `\A…\Z`: `$` aceptaría un `\n` final (P1 #4).
+ID_PATTERN = re.compile(r"\A[0-9a-f]{32}\Z")
+GROUP_ID_PATTERN = re.compile(r"\A[A-Za-z0-9_\-]{1,64}\Z")
 # m_PlayerUID del mod tal cual está en groups.json: identity.GetPlainId(), el Steam64.
-PLAYER_UID_PATTERN = re.compile(r"^7656119[0-9]{10}$")
+PLAYER_UID_PATTERN = re.compile(r"\A7656119[0-9]{10}\Z")
 ACTOR_MAX = 64
 
 DEFAULT_POLL_SECONDS = 5
@@ -114,6 +122,53 @@ def pending_dir(profile_dir: str | Path | None, base: str | Path | None = None) 
 
 def status_path(profile_dir: str | Path | None, base: str | Path | None = None) -> Path:
     return base_dir(profile_dir, base) / "status.json"
+
+
+def _is_reparse(info: os.stat_result) -> bool:
+    """¿El `lstat` es de un enlace simbólico, junction o punto de reanálisis?"""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    attributes = getattr(info, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse and attributes & reparse)
+
+
+def confined_path(base: str | Path | None, *parts: str) -> Path | None:
+    """`base/parts…` si sigue dentro de la carpeta del mod, o None.
+
+    La foto y el canal no se leen a través de un junction o symlink que salga
+    de la carpeta del mod (revisión de Neon, P1 #7). Se resuelve cada tramo
+    —la propia `admin/` incluida— y el destino tiene que quedar dentro de la
+    carpeta del mod (`base.parent`: `StorageLogger/`, `SimpleGroup/`). Un
+    enlace, aunque apunte dentro, tampoco se sigue. Nunca lanza.
+    """
+    if base is None:
+        return None
+    try:
+        root = Path(base).parent.resolve(strict=True)
+        base = Path(base)
+        if _is_reparse(os.lstat(base)):
+            return None
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None
+    current = base
+    for part in parts:
+        if not isinstance(part, str) or part in ("", ".", "..") or "/" in part or "\\" in part:
+            return None
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except OSError:
+            return None
+        if _is_reparse(info):
+            return None
+        try:
+            real = current.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if real != root and root not in real.parents:
+            return None
+    return current
 
 
 # -- validación ------------------------------------------------------------
@@ -201,7 +256,9 @@ def channel_status(
     mucho `3 * m_PollSeconds + 5` segundos. En v1 las acciones son las dos de
     siempre; en v2 el mod anuncia `m_Actions` y es obligatorio. `base` elige la
     carpeta `admin/` de otro mod (StorageLogger) en vez de la de SimpleGroup.
-    Nunca lanza.
+    La lectura va acotada (`MAX_STATUS_BYTES`), el sondeo aceptado es el del
+    mod ([1, 60]) y un junction que salga de la carpeta del mod no se sigue.
+    Nunca lanza y el motivo nunca lleva rutas locales.
     """
     stamp = time.time() if now is None else float(now)
     status: dict[str, Any] = {
@@ -220,19 +277,34 @@ def channel_status(
 
     try:
         mtime = path.stat().st_mtime
-        raw = path.read_bytes()
     except FileNotFoundError:
         if path.parent.is_dir():
             status["reason"] = (
-                f"el mod no escribe {path.name}: activa m_AdminQueueEnabled en config.json del mod"
+                "el mod no escribe status.json: activa m_AdminQueueEnabled en config.json del mod"
             )
         else:
             status["reason"] = (
-                f"no existe {path.parent}: activa m_AdminQueueEnabled en config.json del mod"
+                "no existe la carpeta admin del mod: activa m_AdminQueueEnabled en config.json del mod"
             )
         return status
     except OSError as exc:
-        status["reason"] = f"no se puede leer {path}: {exc}"
+        # Sin rutas locales en el motivo (P2 3): viaja al detalle del 409.
+        status["reason"] = f"no se puede leer status.json: {exc.__class__.__name__}"
+        return status
+
+    target = confined_path(path.parent, path.name)
+    if target is None:
+        status["reason"] = "el canal de admin sale de la carpeta del mod (enlace o junction)"
+        return status
+
+    try:
+        with target.open("rb") as handle:
+            raw = handle.read(MAX_STATUS_BYTES + 1)
+    except OSError as exc:
+        status["reason"] = f"no se puede leer status.json: {exc.__class__.__name__}"
+        return status
+    if len(raw) > MAX_STATUS_BYTES:
+        status["reason"] = f"status.json demasiado grande (más de {MAX_STATUS_BYTES} bytes)"
         return status
 
     age = max(0.0, stamp - mtime)
@@ -240,8 +312,10 @@ def channel_status(
 
     try:
         doc = json.loads(raw.decode("utf-8-sig"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        status["reason"] = f"status.json ilegible: {exc}"
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        # JSONDecodeError es ValueError; RecursionError, un JSON muy anidado;
+        # ValueError, un entero de más de 4300 dígitos (P1 #5).
+        status["reason"] = f"status.json ilegible: {type(exc).__name__}"
         return status
     if not isinstance(doc, dict):
         status["reason"] = "status.json no es un objeto JSON"
@@ -274,8 +348,15 @@ def channel_status(
     status["actions"] = actions
 
     poll = doc.get("m_PollSeconds")
-    if isinstance(poll, bool) or not isinstance(poll, int) or not (1 <= poll <= 3600):
-        status["reason"] = f"status.json con m_PollSeconds inválido: {poll!r}"
+    if (
+        isinstance(poll, bool)
+        or not isinstance(poll, int)
+        or not (POLL_SECONDS_MIN <= poll <= POLL_SECONDS_MAX)
+    ):
+        status["reason"] = (
+            f"status.json con m_PollSeconds inválido: {poll!r} "
+            f"(se espera un entero entre {POLL_SECONDS_MIN} y {POLL_SECONDS_MAX})"
+        )
         return status
     status["poll_seconds"] = poll
 
@@ -304,8 +385,16 @@ def supports(status: dict[str, Any] | None, action: str) -> bool:
 
 
 def result_wait_seconds(poll_seconds: int | None) -> float:
-    """Plazo de espera de resultado: `3 * m_PollSeconds + 10` (contrato §Plazos)."""
-    poll = int(poll_seconds) if isinstance(poll_seconds, int) and poll_seconds > 0 else DEFAULT_POLL_SECONDS
+    """Plazo de espera de resultado: `3 * m_PollSeconds + 10` (contrato §Plazos).
+
+    El sondeo se acota a `[POLL_SECONDS_MIN, POLL_SECONDS_MAX]`: un
+    `m_PollSeconds` disparatado no puede congelar el bucle del agente durante
+    horas (P1 #5; el máximo son 190 s y `channel_status` ya lo rechaza).
+    """
+    poll = poll_seconds if isinstance(poll_seconds, int) and not isinstance(poll_seconds, bool) else None
+    if poll is None or poll <= 0:
+        poll = DEFAULT_POLL_SECONDS
+    poll = max(POLL_SECONDS_MIN, min(poll, POLL_SECONDS_MAX))
     return 3 * poll + 10
 
 
@@ -357,7 +446,9 @@ def enqueue(
             temporary.unlink()
         except OSError:
             pass
-        raise AdminQueueError(f"no se pudo encolar la orden: {exc}") from exc
+        # El mensaje viaja al 409 del central: sin la ruta local (P2 3).
+        reason = exc.strerror or exc.__class__.__name__
+        raise AdminQueueError(f"no se pudo encolar la orden: {reason}") from exc
     return order_id
 
 
@@ -371,29 +462,32 @@ def read_result(
 
     Devuelve el documento entero, incluido `m_Data` cuando el mod lo escribe.
     Un fichero de más de 256 KB (contrato v2) se rechaza como `failed` sin
-    cargarlo en memoria, para que el panel no se coma un blob desmedido.
+    cargarlo en memoria, para que el panel no se coma un blob desmedido. La
+    lectura va acotada (`read(MAX_RESULT_BYTES + 1)`) y nunca sigue un enlace
+    que salga de la carpeta del mod (P1 #5, #7).
     """
     try:
         path = outbox_dir(profile_dir, base) / f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return None
+    target = confined_path(path.parent, path.name)
+    if target is None:
+        return None
     try:
-        size = path.stat().st_size
+        with target.open("rb") as handle:
+            raw = handle.read(MAX_RESULT_BYTES + 1)
     except OSError:
         return None
-    if size > MAX_RESULT_BYTES:
+    if len(raw) > MAX_RESULT_BYTES:
         return {
             "m_Id": order_id,
             "m_Result": "failed",
             "m_Detail": "snapshot too large",
         }
     try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    try:
         doc = json.loads(raw.decode("utf-8-sig"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        # JSONDecodeError es ValueError; el anidamiento da RecursionError.
         return None
     if not isinstance(doc, dict):
         return None
@@ -428,8 +522,11 @@ def consume_result(
         path = outbox_dir(profile_dir, base) / f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return False
+    target = confined_path(path.parent, path.name)
+    if target is None:
+        return False
     try:
-        path.unlink()
+        target.unlink()
     except OSError:
         return False
     return True
@@ -469,8 +566,18 @@ def prune_outbox(profile_dir: str | Path | None, max_age_days: float = 7, now: f
 
 def _is_queued_result(path: Path) -> bool:
     """True si `outbox/<id>.json` contiene el resultado no final `queued`."""
+    target = confined_path(path.parent, path.name)
+    if target is None:
+        return False
     try:
-        doc = json.loads(path.read_bytes().decode("utf-8-sig"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        with target.open("rb") as handle:
+            raw = handle.read(MAX_RESULT_BYTES + 1)
+    except OSError:
+        return False
+    if len(raw) > MAX_RESULT_BYTES:
+        return False
+    try:
+        doc = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return False
     return isinstance(doc, dict) and doc.get("m_Result") == QUEUED_RESULT

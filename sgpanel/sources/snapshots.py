@@ -28,13 +28,21 @@ def _photo_path(
     """Ruta de la foto, con el mismo criterio de layout que `adminqueue.admin_dir`.
 
     `base` permite leer la carpeta de otro mod del mismo perfil (StorageLogger).
+    La ruta se resuelve y se confina en la carpeta del mod: ni `snapshots/` ni
+    el fichero pueden ser un enlace o junction que salga de ella (P1 #7).
     """
     try:
         folder = adminqueue.base_dir(profile_dir, base)
     except adminqueue.AdminQueueError as exc:
         log.warning("foto de %s no leída: %s", steam64, exc)
         return None
-    return folder / "snapshots" / f"{steam64}.json"
+    target = adminqueue.confined_path(folder, "snapshots", f"{steam64}.json")
+    if target is None:
+        log.warning(
+            "foto de %s no leída: no hay carpeta de fotos o sale de la carpeta del mod", steam64
+        )
+        return None
+    return target
 
 
 def read_saved(
@@ -49,8 +57,9 @@ def read_saved(
     Devuelve el documento de la foto con `"_count"` (objetos validados) o
     `None` con un `logging.warning` si algo no cuadra: Steam64 mal formado,
     carpeta o fichero ausente, fichero mayor de `max_bytes`, JSON a medio
-    escribir o inválido, foto que no pasa `inventory.validate_snapshot` o foto
-    de otro jugador. Nunca lanza. `base` lee la carpeta `admin/` de otro mod.
+    escribir o inválido, foto que no pasa `inventory.validate_snapshot`, foto
+    de otro jugador o ruta que sale de la carpeta del mod por un enlace.
+    Nunca lanza. `base` lee la carpeta `admin/` de otro mod.
     """
     # El Steam64 va en el nombre del fichero: sin validarlo habría traversal.
     if not isinstance(steam64, str) or not adminqueue.PLAYER_UID_PATTERN.match(steam64):

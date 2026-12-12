@@ -20,17 +20,15 @@ cola sirve igual con varios bucles/procesos de test.
 from __future__ import annotations
 
 import datetime as dt
-import re
 import threading
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from .. import inventory
+from ..config import STEAM64_RE
 from .config import COMMAND_WAIT_MAX, CentralSpec
-
-#: Forma de una cuenta de Steam (la misma de `[auth] owner_steam64`).
-STEAM64_RE = re.compile(r"^7656119[0-9]{10}$")
 
 #: Lista cerrada de `kind` y de sus `args` (contrato, «Allowed kind values»).
 COMMAND_ARGS: dict[str, frozenset[str]] = {
@@ -57,6 +55,8 @@ COMMAND_OPTIONAL_ARGS: dict[str, dict[str, Any]] = {
 MAX_FS_READ_BYTES = 65536
 #: Órdenes que **nunca** se piden desde la API de usuarios (BRIEF §1).
 BOT_ONLY_KINDS: frozenset[str] = frozenset({"fs_list", "fs_search", "fs_read"})
+#: Órdenes cuya `data` lleva una foto de inventario (profundidad acotada).
+INVENTORY_KINDS: frozenset[str] = frozenset({"inventory_photo", "inventory_snapshot"})
 
 #: Permiso del panel que hace falta para consultar/emitir cada tipo de orden.
 COMMAND_PERMS: dict[str, str] = {
@@ -155,7 +155,7 @@ def validate_args(kind: str, args: dict[str, Any] | None) -> dict[str, Any]:
         clean.setdefault(name, default)
     if "steam64" in expected:
         text = str(clean["steam64"] if clean.get("steam64") is not None else "").strip()
-        if not STEAM64_RE.match(text):
+        if not STEAM64_RE.fullmatch(text):
             raise InvalidCommand(f"steam64 inválido: {clean.get('steam64')!r}")
         clean["steam64"] = text
     if "guid" in expected:
@@ -211,6 +211,27 @@ def _check_fs_args(kind: str, args: dict[str, Any]) -> None:
             or limit > MAX_FS_READ_BYTES
         ):
             raise InvalidCommand(f"limit de fs_read inválido (1–{MAX_FS_READ_BYTES})")
+
+
+def _checked_inventory_data(data: Any) -> tuple[dict[str, Any], str]:
+    """`data` de una orden de inventario, con la profundidad de la foto acotada.
+
+    El `outbox` lo escribe el mod y el agente lo reenvía tal cual: un documento
+    de 900 niveles tumbaba `scrub_positions` y el `json.dumps` de la respuesta
+    con un 500. Aquí se descarta como `bad_data` antes de guardarlo en la cola
+    (revisión de Neon, P1 #6). Las claves extra del mod se conservan mientras
+    la profundidad quepa, así que un vehículo nuevo sigue llegando a la ficha.
+    """
+    if not isinstance(data, dict):
+        return {}, ""
+    photo = data.get("photo")
+    if photo is None:
+        return data, ""
+    try:
+        inventory.check_json_depth(photo)
+    except inventory.SnapshotDataError as exc:
+        return {}, str(exc)
+    return data, ""
 
 
 class CommandQueue:
@@ -289,9 +310,15 @@ class CommandQueue:
                 if command.result is not None:
                     continue
                 data = item.get("data")
+                ok = bool(item.get("ok"))
+                detail = str(item.get("detail") or "")
+                if ok and command.kind in INVENTORY_KINDS:
+                    data, problem = _checked_inventory_data(data)
+                    if problem:
+                        ok, detail, data = False, f"bad_data: {problem}", {}
                 command.result = {
-                    "ok": bool(item.get("ok")),
-                    "detail": str(item.get("detail") or ""),
+                    "ok": ok,
+                    "detail": detail,
                     "data": data if isinstance(data, dict) else {},
                 }
                 command.status = STATUS_DONE

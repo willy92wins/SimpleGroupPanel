@@ -68,6 +68,8 @@ from .sources import playersdb, snapshots
 
 #: §8: la foto deja de ser fiable a los 7 días.
 STALE_AFTER_SECONDS = 7 * 86400.0
+#: Corte del recorrido de `scrub_positions`: por encima, contenedor vacío.
+MAX_PROJECTION_DEPTH = inventory.MAX_JSON_DEPTH
 #: Ventana de `stats_30d` y de `build_blocked_30d`.
 STATS_WINDOW_SECONDS = 30 * 86400.0
 #: Cuántas filas de historial devuelve cada lista de `admin`.
@@ -112,6 +114,11 @@ def _epoch(value: Any) -> float | None:
             parsed = parsed.replace(tzinfo=dt.timezone.utc)
         return parsed.timestamp()
     return None
+
+
+def taken_at_epoch(value: Any) -> float | None:
+    """Fecha de una foto (epoch o ISO 8601) -> epoch UTC, o `None`."""
+    return _epoch(value)
 
 
 def _uid_for(steam64: str) -> str | None:
@@ -270,15 +277,28 @@ def scrub_positions(value: Any) -> Any:
     de la foto: la usa la ficha (`_equipment`) y las respuestas de los POST de
     inventario (ronda 2 de Sol, hallazgo P1), para que las coordenadas de un
     tercero no viajen por ninguna de las dos vías.
+
+    La copia se corta a `MAX_PROJECTION_DEPTH` niveles (revisión de Neon, P1
+    #6): una foto manipulada con 900 niveles ya no puede provocar un
+    `RecursionError` (ni un 500) en esta ruta. Lo que queda por debajo del
+    corte se sirve como contenedor vacío, nunca como excepción.
     """
+    return _scrub(value, 0)
+
+
+def _scrub(value: Any, depth: int) -> Any:
     if isinstance(value, dict):
+        if depth >= MAX_PROJECTION_DEPTH:
+            return {}
         return {
-            key: scrub_positions(inner)
+            key: _scrub(inner, depth + 1)
             for key, inner in value.items()
             if key not in ("pos", "position")
         }
     if isinstance(value, list):
-        return [scrub_positions(item) for item in value]
+        if depth >= MAX_PROJECTION_DEPTH:
+            return []
+        return [_scrub(item, depth + 1) for item in value]
     return value
 
 

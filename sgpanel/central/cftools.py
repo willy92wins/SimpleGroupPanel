@@ -227,7 +227,7 @@ class CftoolsClient:
         falló o devolvió algo raro, 503 desactivado / sin credenciales / 429.
         """
         steam = str(steam64 or "").strip()
-        if not STEAM64_RE.match(steam):
+        if not STEAM64_RE.fullmatch(steam):
             raise CftoolsError(400, "Steam64 inválido")
         if not self.configured:
             raise CftoolsError(503, DETAIL_DISABLED)

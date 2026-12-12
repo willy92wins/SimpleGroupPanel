@@ -1180,8 +1180,11 @@ function renderProfile(node, player, account) {
 }
 function emptyProfile(account) {
   const shortcut = cftoolsButton(account.steam64);
+  // `hidden` (p. ej. "sin permiso") solo llega en una alternativa declarada sin
+  // `players.view`: la ficha no puede enseñar sus datos de juego.
+  const note = account.hidden ? "Datos ocultos: " + esc(account.hidden) : "Sin personaje en este servidor";
   return `<div class="profile-strip"><span>${icon("user")}</span><div>
-    <h2>${account.alt ? "Cuenta alternativa" : "Cuenta principal"}</h2><p>Sin personaje en este servidor</p></div>
+    <h2>${account.alt ? "Cuenta alternativa" : "Cuenta principal"}</h2><p>${note}</p></div>
     ${steamProfileLink(account.steam64, "card-steam:" + account.steam64)}${shortcut}</div>` +
     (shortcut ? '<p class="notice error cftools-error" role="alert" hidden></p>' : "");
 }

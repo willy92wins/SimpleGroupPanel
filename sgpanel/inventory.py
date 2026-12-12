@@ -37,6 +37,37 @@ EDIT_ACTIONS = (REMOVE_ACTION, ADD_ACTION)
 MAX_DEPTH = 6
 MAX_OBJECTS = 400
 
+#: Profundidad máxima de anidamiento de TODO el documento, claves conocidas o
+#: no. Cada nivel de objetos del contrato añade cuatro (`cargo` -> `items` ->
+#: celda -> `item`), así que esta cota cubre el contrato con holgura y deja
+#: fuera los documentos que tumbaban `copy.deepcopy` o `scrub_positions`
+#: (revisión de Neon, P1 #6).
+MAX_JSON_DEPTH = 4 * MAX_DEPTH + 16
+
+#: Claves del contrato en la raíz de `m_Data` (§1.1). Las que no están en esta
+#: lista no se interpretan: la foto las conserva (un vehículo, por ejemplo) y
+#: solo las acota la profundidad.
+ROOT_KEYS = frozenset(
+    {"source", "taken_at", "taken_at_tick", "player", "hands", "attachments", "truncated"}
+)
+PLAYER_KEYS = frozenset({"steam64", "name", "type", "pos", "alive"})
+ITEM_KEYS = frozenset(
+    {
+        "net",
+        "path",
+        "type",
+        "slot",
+        "health01",
+        "quantity",
+        "quantity_max",
+        "truncated",
+        "cargo",
+        "attachments",
+    }
+)
+CARGO_KEYS = frozenset({"w", "h", "items"})
+CELL_KEYS = frozenset({"row", "col", "w", "h", "item"})
+
 # Sondeo del endpoint mientras espera el `outbox` (los plazos mandan).
 WAIT_INTERVAL_SECONDS = 0.2
 
@@ -118,6 +149,50 @@ def _bad(where: str, detail: str) -> SnapshotDataError:
     return SnapshotDataError(f"m_Data inválido en {where}: {detail}")
 
 
+def check_json_depth(value: Any, limit: int = MAX_JSON_DEPTH) -> int:
+    """Profundidad de anidamiento del documento; lanza si pasa de `limit`.
+
+    Es la cota que impide que una foto aceptada tumbe `copy.deepcopy` o
+    `scrub_positions` (revisión de Neon, P1 #6). Iterativa y con `seen`: ni
+    puede caer ella misma ni se cuelga con una estructura circular.
+    """
+    deepest = 0
+    seen: set[int] = set()
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, dict):
+            children = current.values()
+        elif isinstance(current, list):
+            children = current
+        else:
+            continue
+        if depth > deepest:
+            deepest = depth
+        if depth > limit:
+            raise SnapshotDataError(
+                f"m_Data inválido: profundidad mayor de {limit} niveles"
+            )
+        marker = id(current)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        stack.extend((child, depth + 1) for child in children)
+    return deepest
+
+
+def _prune_keys(value: dict[str, Any], allowed: frozenset[str]) -> None:
+    """Poda las claves que no son del contrato en un objeto que el panel lee.
+
+    `player`, `item`, `cargo` y la celda de carga tienen forma cerrada en §1.1:
+    lo que sobra no se interpreta ni se sirve. Las claves extra de la raíz de
+    la foto no se tocan (son datos opacos del mod) y solo las acota la
+    profundidad (revisión de Neon, P1 #6).
+    """
+    for key in [name for name in value if name not in allowed]:
+        del value[key]
+
+
 def _net_problem(value: Any) -> str | None:
     if (
         not isinstance(value, list)
@@ -180,6 +255,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
     if counter[0] > MAX_OBJECTS:
         raise _bad(where, f"más de {MAX_OBJECTS} objetos")
 
+    _prune_keys(item, ITEM_KEYS)
     _check_net(item.get("net"), where)
     if not isinstance(item.get("type"), str) or not item["type"]:
         raise _bad(where, "'type' debe ser texto no vacío")
@@ -202,6 +278,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
     if cargo is not None:
         if not isinstance(cargo, dict):
             raise _bad(f"{where}.cargo", "debe ser un objeto")
+        _prune_keys(cargo, CARGO_KEYS)
         width, height = cargo.get("w"), cargo.get("h")
         if not _is_int(width) or not _is_int(height) or width < 0 or height < 0:
             raise _bad(f"{where}.cargo", "'w' y 'h' deben ser enteros no negativos")
@@ -212,6 +289,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
             place = f"{where}.cargo.items[{index}]"
             if not isinstance(entry, dict):
                 raise _bad(place, "cada celda debe ser un objeto")
+            _prune_keys(entry, CELL_KEYS)
             for key in ("row", "col", "w", "h"):
                 if not _is_int(entry.get(key)) or entry[key] < 0:
                     raise _bad(place, f"'{key}' debe ser un entero no negativo")
@@ -232,6 +310,7 @@ def _check_item(item: Any, depth: int, where: str, counter: list[int]) -> None:
 def _check_player(player: Any) -> None:
     if not isinstance(player, dict):
         raise _bad("player", "debe ser un objeto")
+    _prune_keys(player, PLAYER_KEYS)
     steam64 = player.get("steam64")
     if not isinstance(steam64, str) or not adminqueue.PLAYER_UID_PATTERN.match(steam64):
         raise _bad("player.steam64", "debe ser el Steam64 (17 cifras) en texto")
@@ -249,11 +328,16 @@ def _check_player(player: Any) -> None:
 def validate_snapshot(data: Any) -> int:
     """Valida `m_Data` de `inventory_snapshot` y devuelve el número de objetos.
 
-    Lanza `SnapshotDataError` (mensaje en `detail`) si no cumple §1.1.
+    La puerta de seguridad de la foto: lista cerrada de claves (§1.1), los
+    tipos de cada campo, la profundidad de los objetos y la de **todo** el
+    documento (para que ni `copy.deepcopy` ni `scrub_positions` tengan que
+    recorrer algo desmedido). Lanza `SnapshotDataError` (mensaje en `detail`)
+    si no cumple §1.1.
     """
     try:
         if not isinstance(data, dict):
             raise _bad("raíz", "debe ser un objeto JSON")
+        check_json_depth(data)
         _check_player(data.get("player"))
         tick = data.get("taken_at_tick")
         if not _is_int(tick) or tick < 0:
@@ -279,7 +363,7 @@ def validate_snapshot(data: Any) -> int:
         return counter[0]
     except SnapshotDataError:
         raise
-    except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError) as exc:
         # Blindaje: cualquier rareza del mod se convierte en error controlado.
         raise SnapshotDataError(f"m_Data inválido: {exc}") from exc
 

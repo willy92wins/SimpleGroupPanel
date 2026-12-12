@@ -187,10 +187,24 @@ def test_no_photo_is_a_200_with_null(tmp_path: Path):
     assert body["can_refresh"] is False
 
 
-def test_a_declared_alt_is_own_account(tmp_path: Path):
-    cfg = make_central_config(tmp_path, central={"command_wait_seconds": 5})
+def test_a_declared_alt_needs_inventory_view(tmp_path: Path):
+    """`POST /api/me/alts` es una declaración: no da acceso al inventario.
+
+    Decisión del dueño de producto tras la revisión de Neon (P0): solo el
+    Steam64 de la sesión es «propio»; una alternativa pide `inventory.view`,
+    como cualquier tercero.
+    """
+    cfg = make_central_config(tmp_path, central={"command_wait_seconds": 0.05})
     _declare_alt(cfg, PLAYER, OTHER)
     with central_client(cfg, principal(steam64=PLAYER)) as ui:
+        denied = _send_photo(ui, OTHER)
+
+    assert denied.status_code == 403
+    assert denied.json() == {"detail": "permiso requerido: inventory.view"}
+
+    cfg = make_central_config(tmp_path / "con-permiso", central={"command_wait_seconds": 5})
+    _declare_alt(cfg, PLAYER, OTHER)
+    with central_client(cfg, principal("inventory.view", steam64=PLAYER)) as ui:
         thread = _agent(ui, _photo_answer(realistic_inventory(OTHER)))
         response = _send_photo(ui, OTHER)
         thread.join(10)
@@ -203,14 +217,14 @@ def test_the_alt_position_is_scrubbed_without_map_view(tmp_path: Path):
     """La alternativa es otra cuenta de juego: su `pos` es de un tercero (§8)."""
     cfg = make_central_config(tmp_path, central={"command_wait_seconds": 5})
     _declare_alt(cfg, PLAYER, OTHER)
-    with central_client(cfg, principal(steam64=PLAYER)) as ui:
+    with central_client(cfg, principal("inventory.view", steam64=PLAYER)) as ui:
         thread = _agent(ui, _photo_answer(realistic_inventory(OTHER)))
         response = _send_photo(ui, OTHER)
         thread.join(10)
 
     assert "pos" not in response.json()["photo"]["player"]
 
-    with central_client(cfg, principal("map.view", steam64=PLAYER)) as ui:
+    with central_client(cfg, principal("inventory.view", "map.view", steam64=PLAYER)) as ui:
         thread = _agent(ui, _photo_answer(realistic_inventory(OTHER)))
         with_map = _send_photo(ui, OTHER)
         thread.join(10)
@@ -335,8 +349,10 @@ def test_refresh_without_a_channel_is_409(tmp_path: Path):
         "detail": "no hay canal de inventario (simplegroup: canal inactivo)"
     }
     assert no_audit == []
-    assert retry.status_code == 202, retry.text
-    assert len(audit.query(cfg.db_path, action="inventory_snapshot")) == 1
+    # El 409 gasta el turno de 30 s: un bucle de POST no puede sondear el canal
+    # a coste cero (revisión de Neon, P1 #3).
+    assert retry.status_code == 429, retry.text
+    assert audit.query(cfg.db_path, action="inventory_snapshot") == []
 
 
 def test_refresh_twice_within_30_seconds_is_429(tmp_path: Path):

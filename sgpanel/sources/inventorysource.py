@@ -208,6 +208,7 @@ def request_snapshot(
         )
     except adminqueue.AdminQueueError as exc:
         # El canal existe pero la escritura del `inbox` falló: no es un 409.
+        # El texto no puede llevar la ruta local del servidor (P2 3).
         return (
             False,
             f"enqueue_failed: no se pudo encolar en {mod}: {exc}",
@@ -230,6 +231,14 @@ def request_snapshot(
 
     code = str(doc.get("m_Result") or "failed")
     detail = str(doc.get("m_Detail") or "")
+    if code == adminqueue.QUEUED_RESULT:
+        # §1.5: `queued` no es un resultado final. La orden espera al jugador y
+        # el `outbox` es donde llegará su desenlace, así que no se consume.
+        return False, f"mod: {code}", dict(empty)
+    # Cualquier otro desenlace es final: se consume el `outbox` para no dejar
+    # ficheros huérfanos (revisión de Neon, P1 #3). Antes solo se consumía el
+    # `ok`, y cada `not_online`/`not_alive` dejaba el suyo para siempre.
+    adminqueue.consume_result(profile_dir, order_id, base=base)
     if code != "ok":
         suffix = f": {detail}" if detail else ""
         return False, f"mod: {code}{suffix}", dict(empty)
@@ -247,5 +256,4 @@ def request_snapshot(
     except inventory.SnapshotDataError as exc:
         return False, f"bad_data: {exc}", dict(empty)
 
-    adminqueue.consume_result(profile_dir, order_id, base=base)
     return True, "", {**empty, **_photo_payload(data, mod)}
