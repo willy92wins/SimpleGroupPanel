@@ -24,6 +24,8 @@ se ponen las cookies y se audita.
 
 from __future__ import annotations
 
+import logging
+
 import asyncio
 import threading
 import time
@@ -386,8 +388,10 @@ def _refresh_name(request: Request, steam64: str, now: float) -> None:
         names.refresher_for(request.app.state, get_config(request).db_path).refresh(
             [steam64], now
         )
-    except Exception:  # noqa: BLE001 - el nombre es un extra: el login ya está hecho
-        pass
+    except Exception as exc:  # noqa: BLE001 - el nombre es un extra: el login ya está hecho
+        logging.getLogger(__name__).warning(
+            "No se pudo lanzar la consulta del nombre de Steam: %s", type(exc).__name__
+        )
 
 
 def _require_steam(request: Request) -> None:
