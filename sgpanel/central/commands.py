@@ -42,6 +42,9 @@ COMMAND_ARGS: dict[str, frozenset[str]] = {
     "fs_list": frozenset({"path"}),
     "fs_search": frozenset({"path", "text", "glob"}),
     "fs_read": frozenset({"path", "offset", "limit"}),
+    # BRIEF v2.1 §2: inventario del jugador (el agente lee su propio perfil).
+    "inventory_photo": frozenset({"steam64"}),
+    "inventory_snapshot": frozenset({"steam64"}),
 }
 
 #: Args opcionales de las órdenes de lectura: valor por defecto si no llegan.
@@ -65,6 +68,9 @@ COMMAND_PERMS: dict[str, str] = {
     "fs_list": "chat.use",
     "fs_search": "chat.use",
     "fs_read": "chat.use",
+    # Inventario: leer el estado de una orden pide lo mismo que pedirla.
+    "inventory_photo": "inventory.view",
+    "inventory_snapshot": "inventory.view",
 }
 
 MAX_BAN_MINUTES = 5_256_000

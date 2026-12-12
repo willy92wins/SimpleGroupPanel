@@ -26,6 +26,7 @@ from .chat import BOT_ID, BOT_NAME, ChatStore
 from .cftools import CftoolsClient
 from .commands import CommandQueue
 from .config import CentralSpec
+from .inventory import RefreshOrders
 from .nexobot import NexoBot
 from .store import Store
 
@@ -87,6 +88,8 @@ class Central:
         self.auth = AuthService(cfg.db_path, cfg.auth)
         self.store = Store(cfg.db_path, spec, clock=self.clock)
         self.commands = CommandQueue(spec, clock=self.clock)
+        # BRIEF v2.1 §2: última orden de foto por jugador y límite de 30 s.
+        self.inventory = RefreshOrders(clock=self.clock)
         self.chat = ChatStore(cfg.db_path, clock=self.clock)
         self.nexobot = NexoBot(cfg, spec, self)
         self.cftools = CftoolsClient(spec.cftools)

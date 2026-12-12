@@ -123,6 +123,7 @@ CENTRAL_ROUTES: tuple[tuple[str, str], ...] = (
     ("GET", "/api/servers/{server_id}/map"),
     ("GET", "/api/servers/{server_id}/map/image"),
     ("GET", "/api/servers/{server_id}/me/card"),
+    ("GET", "/api/servers/{server_id}/players/{steam64}/inventory"),
     ("GET", "/api/servers/{server_id}/server-events"),
     ("GET", "/api/servers/{server_id}/state"),
     ("GET", "/api/sessions"),
@@ -154,6 +155,7 @@ CENTRAL_ROUTES: tuple[tuple[str, str], ...] = (
     ("POST", "/api/players/{steam64}/reset"),
     ("POST", "/api/servers/{server_id}/bans/guid/{guid}/remove"),
     ("POST", "/api/servers/{server_id}/players/{steam64}/ban"),
+    ("POST", "/api/servers/{server_id}/players/{steam64}/inventory/snapshot"),
     ("POST", "/api/servers/{server_id}/players/{steam64}/kick"),
     ("POST", "/api/session/touch"),
     ("POST", "/api/sessions/{session_id}/close"),
@@ -197,7 +199,7 @@ def test_the_central_app_registers_exactly_its_routes(tmp_path: Path):
     actual = _route_pairs(app)
 
     assert sorted(actual) == sorted(CENTRAL_ROUTES)
-    assert len(actual) == len(CENTRAL_ROUTES) == 69
+    assert len(actual) == len(CENTRAL_ROUTES) == 71
 
 
 def test_v3_routers_are_registered(tmp_path: Path, monkeypatch):

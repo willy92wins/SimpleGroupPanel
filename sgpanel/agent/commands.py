@@ -31,6 +31,7 @@ from typing import Any, Callable
 from .. import actions, audit
 from ..config import STEAM64_RE
 from ..sources import groups as groups_source
+from ..sources import inventorysource
 from . import fsops
 
 logger = logging.getLogger("sgpanel.agent")
@@ -45,11 +46,18 @@ ALLOWED_KINDS: tuple[str, ...] = (
     "fs_list",
     "fs_search",
     "fs_read",
+    # BRIEF v2.1 §2: inventario del jugador (StorageLogger > SimpleGroup).
+    "inventory_photo",
+    "inventory_snapshot",
 )
 
 #: Órdenes sin efectos: se recuerdan en memoria (dedup) pero **no** se persisten
 #: en `agent_command_results` (un resultado de 64 KiB no engorda `panel.db`).
 NO_PERSIST_KINDS: frozenset[str] = frozenset({"fs_list", "fs_search", "fs_read"})
+
+#: Órdenes de inventario: su resultado puede llevar una foto de 256 KB, así que
+#: también se quedan en la memoria del proceso (la ventana de `REMEMBERED_IDS`).
+INVENTORY_KINDS: frozenset[str] = frozenset({"inventory_photo", "inventory_snapshot"})
 
 #: Últimos ids recordados: el central puede reentregar mientras no reciba el resultado.
 REMEMBERED_IDS = 1000
@@ -187,6 +195,9 @@ ARG_SPECS: dict[str, dict[str, Callable[[object], Any]]] = {
     "fs_list": {"path": _arg_path},
     "fs_search": {"path": _arg_path, "text": _arg_query, "glob": _arg_glob},
     "fs_read": {"path": _arg_path, "offset": _arg_offset, "limit": _arg_read_limit},
+    # BRIEF v2.1 §2: el jugador, y nada más. El perfil sale de la config local.
+    "inventory_photo": {"steam64": _arg_steam64},
+    "inventory_snapshot": {"steam64": _arg_steam64},
 }
 
 #: Args opcionales (contrato de §1): si no llegan, se usan estos valores.
@@ -402,9 +413,14 @@ class CommandExecutor:
         cid = command_id(command)
         result = self._execute(command, cid)
         if cid:
-            # BRIEF v2.1 §1: las órdenes `fs_*` no dejan rastro en la BD del agente.
+            # BRIEF v2.1 §1: las órdenes `fs_*` no dejan rastro en la BD del agente;
+            # las de inventario tampoco (pueden llevar una foto de 256 KB).
             kind = _kind_of(command)
-            self._remember(cid, result, persist=kind not in NO_PERSIST_KINDS)
+            self._remember(
+                cid,
+                result,
+                persist=kind not in NO_PERSIST_KINDS and kind not in INVENTORY_KINDS,
+            )
         return result
 
     # -- ejecución --------------------------------------------------------
@@ -416,6 +432,9 @@ class CommandExecutor:
         kind = str(command["kind"]).strip()
         args = _normalise_args(kind, command["args"])
         actor = str(command["issued_by"]).strip()
+        if kind in INVENTORY_KINDS:
+            # El perfil sale de `[dayz] profile_dir`; el central solo manda el Steam64.
+            return self._execute_inventory(kind, args, cid)
         if kind in NO_PERSIST_KINDS:
             return self._execute_fs(kind, args, cid)
         try:
@@ -451,6 +470,35 @@ class CommandExecutor:
             # Única familia de `detail` de error que define el contrato.
             return _result(cid, ok=False, detail=f"{DETAIL_RCON_ERROR}: {exc.detail}")
         return _result(cid, ok=True, detail=detail, data=data)
+
+    def _execute_inventory(self, kind: str, args: dict[str, Any], cid: str) -> dict[str, Any]:
+        """Inventario de §2: la foto guardada o una foto nueva por el canal.
+
+        `inventory_photo` lee (no escribe) el perfil. `inventory_snapshot` encola
+        `inventory_snapshot` en el canal elegido y espera el `outbox` del mod con
+        el plazo del contrato; ver `inventorysource.request_snapshot`. Nunca lanza:
+        un fallo del perfil vuelve como `ok:false` con su `detail` en castellano.
+        """
+        profile = getattr(getattr(self.cfg, "dayz", None), "profile_dir", None)
+        steam64 = _arg_steam64(args["steam64"])
+        if kind == "inventory_photo":
+            try:
+                photo, mod = inventorysource.read_photo(profile, steam64)
+            except (OSError, ValueError) as exc:  # blindaje: nada tumba el bucle
+                return _result(cid, ok=False, detail=f"inventario: {exc}")
+            channel = inventorysource.snapshot_channel(profile)
+            data = {
+                "photo": photo,
+                "source_mod": mod,
+                "taken_at": inventorysource.photo_taken_at(photo),
+                "can_refresh": channel is not None,
+            }
+            return _result(cid, ok=True, detail="", data=data)
+        try:
+            ok, detail, data = inventorysource.request_snapshot(profile, steam64)
+        except (OSError, ValueError) as exc:  # blindaje: nada tumba el bucle
+            return _result(cid, ok=False, detail=f"inventario: {exc}")
+        return _result(cid, ok=ok, detail=detail, data=data)
 
     def _execute_fs(self, kind: str, args: dict[str, Any], cid: str) -> dict[str, Any]:
         """Órdenes de lectura de §1: sin efectos, así que sin RCon ni acciones.

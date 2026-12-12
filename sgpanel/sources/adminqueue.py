@@ -87,21 +87,33 @@ def admin_dir(profile_dir: str | Path | None) -> Path:
     return base / "admin"
 
 
-def inbox_dir(profile_dir: str | Path | None) -> Path:
-    return admin_dir(profile_dir) / "inbox"
+def base_dir(profile_dir: str | Path | None, base: str | Path | None = None) -> Path:
+    """Carpeta `admin/` del canal: la explícita de otro mod o la de `admin_dir`.
+
+    El agente puede tener dos canales en el mismo perfil (StorageLogger y
+    SimpleGroup); `base` dice cuál. Las rutas salen del perfil local, nunca del
+    central.
+    """
+    if base is not None:
+        return Path(base)
+    return admin_dir(profile_dir)
 
 
-def outbox_dir(profile_dir: str | Path | None) -> Path:
-    return admin_dir(profile_dir) / "outbox"
+def inbox_dir(profile_dir: str | Path | None, base: str | Path | None = None) -> Path:
+    return base_dir(profile_dir, base) / "inbox"
 
 
-def pending_dir(profile_dir: str | Path | None) -> Path:
+def outbox_dir(profile_dir: str | Path | None, base: str | Path | None = None) -> Path:
+    return base_dir(profile_dir, base) / "outbox"
+
+
+def pending_dir(profile_dir: str | Path | None, base: str | Path | None = None) -> Path:
     """`admin/pending/<steam64>/<id>.json`: cola del mod (§1.5). El panel solo lee."""
-    return admin_dir(profile_dir) / "pending"
+    return base_dir(profile_dir, base) / "pending"
 
 
-def status_path(profile_dir: str | Path | None) -> Path:
-    return admin_dir(profile_dir) / "status.json"
+def status_path(profile_dir: str | Path | None, base: str | Path | None = None) -> Path:
+    return base_dir(profile_dir, base) / "status.json"
 
 
 # -- validación ------------------------------------------------------------
@@ -177,12 +189,19 @@ def _validate(action: Any, group_id: Any, player_uid: Any, args: Any = None) -> 
 # -- latido ----------------------------------------------------------------
 
 
-def channel_status(profile_dir: str | Path | None, now: float | None = None) -> dict[str, Any]:
+def channel_status(
+    profile_dir: str | Path | None,
+    now: float | None = None,
+    *,
+    base: str | Path | None = None,
+) -> dict[str, Any]:
     """Estado del canal según `status.json` (contrato §`status.json`, v1 y v2).
 
     Vivo = el fichero existe, parsea, `m_Version` es 1 o 2 y su mtime tiene como
     mucho `3 * m_PollSeconds + 5` segundos. En v1 las acciones son las dos de
-    siempre; en v2 el mod anuncia `m_Actions` y es obligatorio. Nunca lanza.
+    siempre; en v2 el mod anuncia `m_Actions` y es obligatorio. `base` elige la
+    carpeta `admin/` de otro mod (StorageLogger) en vez de la de SimpleGroup.
+    Nunca lanza.
     """
     stamp = time.time() if now is None else float(now)
     status: dict[str, Any] = {
@@ -194,7 +213,7 @@ def channel_status(profile_dir: str | Path | None, now: float | None = None) -> 
         "actions": [],
     }
     try:
-        path = status_path(profile_dir)
+        path = status_path(profile_dir, base)
     except AdminQueueError as exc:
         status["reason"] = str(exc)
         return status
@@ -300,11 +319,14 @@ def enqueue(
     player_uid: str,
     actor: str,
     args: dict[str, Any] | None = None,
+    *,
+    base: str | Path | None = None,
 ) -> str:
     """Valida y escribe `inbox/<id>.json` de forma atómica. Devuelve el id.
 
     Las acciones v1 escriben el mismo JSON de siempre (sin `m_Args`, con
     `m_Version: 1`); `inventory_snapshot` escribe `m_Version: 2` y `m_Args`.
+    `base` elige la carpeta `admin/` de otro mod (StorageLogger).
     """
     name, group, uid, parsed_args = _validate(action, group_id, player_uid, args)
     actor_text = _check_actor(actor)
@@ -323,7 +345,7 @@ def enqueue(
         doc["m_Args"] = parsed_args
     payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
 
-    directory = inbox_dir(profile_dir)
+    directory = inbox_dir(profile_dir, base)
     directory.mkdir(parents=True, exist_ok=True)  # el mod crearía también outbox/ al activarse
     target = directory / f"{order_id}.json"
     temporary = directory / f"{order_id}.tmp"
@@ -339,7 +361,12 @@ def enqueue(
     return order_id
 
 
-def read_result(profile_dir: str | Path | None, order_id: str) -> dict[str, Any] | None:
+def read_result(
+    profile_dir: str | Path | None,
+    order_id: str,
+    *,
+    base: str | Path | None = None,
+) -> dict[str, Any] | None:
     """`outbox/<id>.json` parseado y con `m_Id` correcto, o None (aún no hay).
 
     Devuelve el documento entero, incluido `m_Data` cuando el mod lo escribe.
@@ -347,7 +374,7 @@ def read_result(profile_dir: str | Path | None, order_id: str) -> dict[str, Any]
     cargarlo en memoria, para que el panel no se coma un blob desmedido.
     """
     try:
-        path = outbox_dir(profile_dir) / f"{_check_id(order_id)}.json"
+        path = outbox_dir(profile_dir, base) / f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return None
     try:
@@ -390,10 +417,15 @@ def cancel(profile_dir: str | Path | None, order_id: str) -> bool:
     return True
 
 
-def consume_result(profile_dir: str | Path | None, order_id: str) -> bool:
+def consume_result(
+    profile_dir: str | Path | None,
+    order_id: str,
+    *,
+    base: str | Path | None = None,
+) -> bool:
     """Borra `outbox/<id>.json` una vez registrado el resultado."""
     try:
-        path = outbox_dir(profile_dir) / f"{_check_id(order_id)}.json"
+        path = outbox_dir(profile_dir, base) / f"{_check_id(order_id)}.json"
     except AdminQueueError:
         return False
     try:

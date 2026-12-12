@@ -38,11 +38,38 @@ def _heartbeat(profile: Path, state: str = "running") -> None:
         "interval_s": 10}), encoding="utf-8")
 
 
-def _agent(work: Path, server_id: str, agent_id: str, central_port: int, health_port: int) -> tuple[Path, str]:
+def _inventory_photo(profile: Path, steam64: str) -> None:
+    """Foto de inventario sembrada donde la lee el agente (StorageLogger primero).
+
+    Es la misma foto realista de los tests (`tests.fakemod.realistic_inventory`):
+    manos con arma y cargador, las seis ranuras y una mochila con carga. Sin
+    `StorageLogger/admin/status.json` el canal no está disponible, así que los
+    botones de refresco salen apagados (en el devstack no hay mod).
+    """
+    sys.path.insert(0, str(REPO))
+    from tests.fakemod import realistic_inventory
+
+    target = profile / "StorageLogger" / "admin" / "snapshots" / f"{steam64}.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    photo = realistic_inventory(steam64, name="Dev")
+    target.write_text(json.dumps(photo, ensure_ascii=False), encoding="utf-8")
+
+
+def _agent(
+    work: Path,
+    server_id: str,
+    agent_id: str,
+    central_port: int,
+    health_port: int,
+    *,
+    seed_inventory: bool = False,
+) -> tuple[Path, str]:
     home = work / agent_id
     profile = home / "profile"
     shutil.copytree(REPO / "tests" / "fixtures", profile, ignore=shutil.ignore_patterns("agent"))
     _heartbeat(profile)
+    if seed_inventory:
+        _inventory_photo(profile, OWNER)
     token = secrets.token_urlsafe(32)
     (home / "agent.token").write_text(token, encoding="utf-8")
     (home / "panel.toml").write_text(f"""[role]
@@ -91,7 +118,15 @@ def main() -> int:
 
     agents = []
     for index, (server_id, _name, agent_id) in enumerate(SERVERS):
-        toml, digest = _agent(work, server_id, agent_id, args.port, args.port + 1 + index)
+        toml, digest = _agent(
+            work,
+            server_id,
+            agent_id,
+            args.port,
+            args.port + 1 + index,
+            # BRIEF §2: el dueño de prueba tiene inventario en nexo-1.
+            seed_inventory=server_id == "nexo-1",
+        )
         agents.append((toml, agent_id, server_id, digest))
 
     central = work / "central"

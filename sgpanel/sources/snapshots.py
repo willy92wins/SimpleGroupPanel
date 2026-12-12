@@ -20,31 +20,44 @@ log = logging.getLogger(__name__)
 COUNT_KEY = "_count"
 
 
-def _photo_path(profile_dir: Path | str | None, steam64: str) -> Path | None:
-    """Ruta de la foto, con el mismo criterio de layout que `adminqueue.admin_dir`."""
+def _photo_path(
+    profile_dir: Path | str | None,
+    steam64: str,
+    base: Path | str | None = None,
+) -> Path | None:
+    """Ruta de la foto, con el mismo criterio de layout que `adminqueue.admin_dir`.
+
+    `base` permite leer la carpeta de otro mod del mismo perfil (StorageLogger).
+    """
     try:
-        base = adminqueue.admin_dir(profile_dir)
+        folder = adminqueue.base_dir(profile_dir, base)
     except adminqueue.AdminQueueError as exc:
         log.warning("foto de %s no leída: %s", steam64, exc)
         return None
-    return base / "snapshots" / f"{steam64}.json"
+    return folder / "snapshots" / f"{steam64}.json"
 
 
-def read_saved(profile_dir: Path, steam64: str, max_bytes: int = 262144) -> dict | None:
+def read_saved(
+    profile_dir: Path | str | None,
+    steam64: str,
+    max_bytes: int = 262144,
+    *,
+    base: Path | str | None = None,
+) -> dict | None:
     """Lee y valida la foto guardada del jugador (SPEC-V3 §13).
 
     Devuelve el documento de la foto con `"_count"` (objetos validados) o
     `None` con un `logging.warning` si algo no cuadra: Steam64 mal formado,
     carpeta o fichero ausente, fichero mayor de `max_bytes`, JSON a medio
     escribir o inválido, foto que no pasa `inventory.validate_snapshot` o foto
-    de otro jugador. Nunca lanza excepción.
+    de otro jugador. Nunca lanza. `base` lee la carpeta `admin/` de otro mod.
     """
     # El Steam64 va en el nombre del fichero: sin validarlo habría traversal.
     if not isinstance(steam64, str) or not adminqueue.PLAYER_UID_PATTERN.match(steam64):
         log.warning("foto no leída: Steam64 inválido %r", steam64)
         return None
 
-    path = _photo_path(profile_dir, steam64)
+    path = _photo_path(profile_dir, steam64, base)
     if path is None:
         return None
 

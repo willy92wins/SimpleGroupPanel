@@ -148,6 +148,185 @@ def photo_inventory(steam64: str, taken_at: float | None = None) -> dict[str, An
     return data
 
 
+def realistic_inventory(
+    steam64: str,
+    name: str = "Dev",
+    taken_at: str = "2026-12-12T18:00:00Z",
+) -> dict[str, Any]:
+    """Foto realista de §1.1, la que ven la ficha y «Mi personaje» del 2.0.
+
+    Manos con un arma y su cargador; ranuras Body, Vest, Back, Legs, Feet y
+    Headgear; una mochila con carga 6×7 y objetos de varios tamaños; una lata
+    dentro de la chaqueta. `taken_at` es ISO, como lo escribe el mod.
+    """
+    knife = {
+        "net": [131, 0],
+        "path": [{"slot": "Back"}, {"cargo": [2, 3]}],
+        "type": "KitchenKnife",
+        "health01": 0.4,
+    }
+    return {
+        "source": "disconnect",
+        "taken_at": taken_at,
+        "taken_at_tick": 987654,
+        "player": {
+            "steam64": steam64,
+            "name": name,
+            "type": "SurvivorM_Mirek",
+            "pos": [6712.5, 142.3, 2510.7],
+            "alive": True,
+        },
+        "hands": {
+            "net": [101, 0],
+            "path": [{"hands": True}],
+            "type": "AKM",
+            "health01": 0.83,
+            "attachments": [
+                {
+                    "net": [102, 0],
+                    "path": [{"hands": True}, {"slot": "Mag"}],
+                    "type": "Mag_AKM_30Rnd",
+                    "slot": "Mag",
+                    "health01": 1.0,
+                    "quantity": 30,
+                    "quantity_max": 30,
+                }
+            ],
+        },
+        "attachments": [
+            {
+                "net": [111, 0],
+                "path": [{"slot": "Body"}],
+                "type": "Jacket_ColorBlack",
+                "slot": "Body",
+                "health01": 0.9,
+                "cargo": {
+                    "w": 6,
+                    "h": 6,
+                    "items": [
+                        {
+                            "row": 1,
+                            "col": 2,
+                            "w": 1,
+                            "h": 2,
+                            "item": {
+                                "net": [112, 0],
+                                "path": [{"slot": "Body"}, {"cargo": [1, 2]}],
+                                "type": "BakedBeansCan",
+                                "health01": 1.0,
+                                "quantity": 1,
+                                "quantity_max": 1,
+                            },
+                        }
+                    ],
+                },
+            },
+            {
+                "net": [121, 0],
+                "path": [{"slot": "Vest"}],
+                "type": "PlateCarrierVest",
+                "slot": "Vest",
+                "health01": 0.7,
+            },
+            {
+                "net": [122, 0],
+                "path": [{"slot": "Back"}],
+                "type": "TortillaBag",
+                "slot": "Back",
+                "health01": 0.65,
+                "cargo": {
+                    "w": 6,
+                    "h": 7,
+                    "items": [
+                        {
+                            "row": 0,
+                            "col": 0,
+                            "w": 2,
+                            "h": 2,
+                            "item": {
+                                "net": [123, 0],
+                                "path": [{"slot": "Back"}, {"cargo": [0, 0]}],
+                                "type": "Ammo_762x39",
+                                "quantity": 60,
+                                "quantity_max": 60,
+                            },
+                        },
+                        {
+                            "row": 0,
+                            "col": 2,
+                            "w": 1,
+                            "h": 1,
+                            "item": {
+                                "net": [124, 0],
+                                "path": [{"slot": "Back"}, {"cargo": [0, 2]}],
+                                "type": "Rag",
+                                "quantity": 3,
+                                "quantity_max": 3,
+                            },
+                        },
+                        {
+                            "row": 0,
+                            "col": 3,
+                            "w": 1,
+                            "h": 2,
+                            "item": {
+                                "net": [125, 0],
+                                "path": [{"slot": "Back"}, {"cargo": [0, 3]}],
+                                "type": "BandageDressing",
+                                "health01": 1.0,
+                                "quantity": 1,
+                                "quantity_max": 1,
+                            },
+                        },
+                        {
+                            "row": 2,
+                            "col": 0,
+                            "w": 3,
+                            "h": 2,
+                            "item": {
+                                "net": [126, 0],
+                                "path": [{"slot": "Back"}, {"cargo": [2, 0]}],
+                                "type": "FirstAidKit",
+                                "health01": 1.0,
+                            },
+                        },
+                        # Segundo objeto en la misma fila que el anterior: 1×3 junto a la caja.
+                        {
+                            "row": 2,
+                            "col": 3,
+                            "w": 1,
+                            "h": 3,
+                            "item": knife,
+                        },
+                    ],
+                },
+            },
+            {
+                "net": [141, 0],
+                "path": [{"slot": "Legs"}],
+                "type": "CombatPants_Black",
+                "slot": "Legs",
+                "health01": 0.55,
+            },
+            {
+                "net": [151, 0],
+                "path": [{"slot": "Feet"}],
+                "type": "CombatBoots_Black",
+                "slot": "Feet",
+                "health01": 0.45,
+            },
+            {
+                "net": [161, 0],
+                "path": [{"slot": "Headgear"}],
+                "type": "MotoHelmet_Black",
+                "slot": "Headgear",
+                "health01": 0.6,
+            },
+        ],
+        "truncated": False,
+    }
+
+
 # -- recorrido del inventario ----------------------------------------------
 
 
@@ -242,8 +421,11 @@ class FakeMod:
         padding: int = 0,
         classes: list[str] | None = None,
         capacity: int | None = None,
+        base: Path | None = None,
     ):
         self.profile = profile
+        # `base` = carpeta `admin/` de otro mod del mismo perfil (StorageLogger).
+        self.base = base
         self.groups = (
             {GROUP_ID: {"name": GROUP_NAME, "members": [PLAYER_UID]}} if groups is None else groups
         )
@@ -263,14 +445,14 @@ class FakeMod:
         self._lock = threading.Lock()
         self._stop: threading.Event | None = None
         self._thread: threading.Thread | None = None
-        adminqueue.inbox_dir(profile).mkdir(parents=True, exist_ok=True)
-        adminqueue.outbox_dir(profile).mkdir(parents=True, exist_ok=True)
-        adminqueue.pending_dir(profile).mkdir(parents=True, exist_ok=True)
+        adminqueue.inbox_dir(profile, base).mkdir(parents=True, exist_ok=True)
+        adminqueue.outbox_dir(profile, base).mkdir(parents=True, exist_ok=True)
+        adminqueue.pending_dir(profile, base).mkdir(parents=True, exist_ok=True)
         self.heartbeat()
 
     # -- latido -----------------------------------------------------------
     def heartbeat(self, age: float = 0.0) -> Path:
-        path = adminqueue.status_path(self.profile)
+        path = adminqueue.status_path(self.profile, self.base)
         path.parent.mkdir(parents=True, exist_ok=True)
         doc: dict[str, Any] = {"m_Version": self.version, "m_PollSeconds": self.poll_seconds}
         if self.version >= 2:
@@ -285,8 +467,8 @@ class FakeMod:
         with self._lock:
             self.heartbeat()
             done: list[tuple[str, str]] = []
-            inbox = adminqueue.inbox_dir(self.profile)
-            outbox = adminqueue.outbox_dir(self.profile)
+            inbox = adminqueue.inbox_dir(self.profile, self.base)
+            outbox = adminqueue.outbox_dir(self.profile, self.base)
             for path in sorted(inbox.glob("*.json"))[:limit]:
                 order_id = path.stem
                 if (outbox / f"{order_id}.json").exists():  # idempotencia del contrato
@@ -306,7 +488,7 @@ class FakeMod:
         data: dict[str, Any] | None = None,
     ) -> Path:
         """Escribe `outbox/<id>.json` (tmp + rename, como el mod real)."""
-        outbox = adminqueue.outbox_dir(self.profile)
+        outbox = adminqueue.outbox_dir(self.profile, self.base)
         outbox.mkdir(parents=True, exist_ok=True)
         doc: dict[str, Any] = {
             "m_Version": self.version,
@@ -559,7 +741,7 @@ class FakeMod:
         target = args.get("id")
         if not adminqueue.valid_id(target):
             return "bad_request", "id de pendiente inválido", None
-        pending = adminqueue.pending_dir(self.profile) / uid / f"{target}.json"
+        pending = adminqueue.pending_dir(self.profile, self.base) / uid / f"{target}.json"
         if not pending.is_file():
             return "not_found", "no existe esa orden pendiente", None
         pending.unlink()
@@ -571,14 +753,14 @@ class FakeMod:
     # -- cola al reconectar (§1.5) ----------------------------------------
     def _queue(self, doc: dict[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
         uid = str(doc.get("m_PlayerUid"))
-        directory = adminqueue.pending_dir(self.profile) / uid
+        directory = adminqueue.pending_dir(self.profile, self.base) / uid
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"{doc['m_Id']}.json").write_text(json.dumps(doc), encoding="utf-8")
         return "queued", "jugador desconectado: orden en cola", None
 
     def pending_files(self, uid: str) -> list[Path]:
         """Órdenes que esperan al jugador (para asertos de test)."""
-        return sorted((adminqueue.pending_dir(self.profile) / uid).glob("*.json"))
+        return sorted((adminqueue.pending_dir(self.profile, self.base) / uid).glob("*.json"))
 
     def reconnect(
         self,
@@ -599,7 +781,7 @@ class FakeMod:
             # Personaje nuevo: el inventario anterior ya no existe.
             player["inventory"] = None
         stamp = time.time() if now is None else float(now)
-        directory = adminqueue.pending_dir(self.profile) / uid
+        directory = adminqueue.pending_dir(self.profile, self.base) / uid
         try:
             paths = sorted(directory.glob("*.json"))
         except OSError:

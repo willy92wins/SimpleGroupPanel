@@ -2,9 +2,10 @@
 
 Todo cuelga del servidor: `/api/state`, `/api/map`, etc. de 1.x responden 404
 con `{"detail": "use /api/servers/{id}/…"}` (el panel central no tiene un
-servidor «propio»). Las dos excepciones no hablan de un servidor o no existían
-en 1.x: `GET /api/servers/{id}/me/card` (ficha propia en ese servidor, BRIEF
-v2.1 §1) y `GET /api/cftools/{steam64}` (perfil de CFTools, §2).
+servidor «propio»). Las excepciones son las rutas que no existían en 1.x:
+`GET /api/servers/{id}/me/card` (ficha propia en ese servidor, BRIEF v2.1 §1),
+`GET /api/cftools/{steam64}` (perfil de CFTools, §2) y las dos de inventario del
+jugador (`GET …/players/{steam64}/inventory` y su `/snapshot`, BRIEF v2.1 §2).
 
 Permisos: los mismos que las rutas 1.x equivalentes (`players.view`/`map.view`
 en el estado y el mapa, `players.ban` en bans, `players.kick`/`players.ban` en
@@ -16,12 +17,14 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import math
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import audit, names, users
+from ..card import scrub_positions
 from ..config import STEAM64_RE
 from ..deps import (
     Principal,
@@ -39,6 +42,7 @@ from .cftools import CftoolsError, profile_url
 from .commands import BOT_ONLY_KINDS, InvalidCommand, command_perm
 # El mismo formato ISO 8601 UTC con `Z` que `last_snapshot_at` (una sola regla).
 from .store import _iso as snapshot_iso
+from .inventory import REFRESH_INTERVAL_SECONDS
 
 router = APIRouter()
 
@@ -363,6 +367,231 @@ async def api_server_my_card(
             "accounts": accounts,
         }
     )
+
+
+# -- inventario del jugador (BRIEF v2.1 §2) ----------------------------------
+
+#: Ruta bajo el servidor; el jugador va en la ruta, nunca en una consulta.
+INVENTORY_PATH = "/api/servers/{server_id}/players/{steam64}/inventory"
+
+
+def _is_own_account(cfg: Any, principal: Principal, steam64: str) -> bool:
+    """Política `self` de `me/card`: la cuenta propia o una alternativa suya.
+
+    Las alternativas son las que **esta** cuenta declaró (`users.alts_of`), no
+    `linked_accounts`: que otra cuenta la haya declarado suya no da acceso a sus
+    datos.
+    """
+    own = str(principal.steam64 or "").strip()
+    if not own:
+        return False
+    if steam64 == own:
+        return True
+    return steam64 in users.alts_of(cfg.db_path, own)
+
+
+def _inventory_access(request: Request, principal: Principal, steam64: str) -> bool:
+    """True si es cuenta propia (o alternativa); si no, exige `inventory.view`.
+
+    Fail-closed: sin cuenta propia y sin `inventory.view` es 403, también para
+    una sesión sin `steam64` (acceso de emergencia o modo contraseña).
+    """
+    if _is_own_account(get_config(request), principal, steam64):
+        return True
+    if not principal.has("inventory.view"):
+        raise HTTPException(403, "permiso requerido: inventory.view")
+    return False
+
+
+async def _agent_command(
+    central: Any,
+    server_id: str,
+    kind: str,
+    args: dict[str, Any],
+    principal: Principal,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Encola una orden al agente y espera `command_wait_seconds` su resultado."""
+    try:
+        command = central.commands.submit(server_id, kind, args, issued_by=_issued_by(principal))
+    except InvalidCommand as exc:  # pragma: no cover - args fijos y validados
+        raise HTTPException(400, str(exc)) from None
+    state = await asyncio.to_thread(
+        central.commands.wait_result, command.id, central.spec.command_wait_seconds
+    )
+    return command, state
+
+
+def _agent_data(state: dict[str, Any] | None) -> dict[str, Any]:
+    """`data` del resultado del agente; 503 si no contestó y 502 si falló."""
+    if state is None:
+        raise HTTPException(503, "el agente del servidor no responde")
+    result = state.get("result") or {}
+    if not result.get("ok"):
+        detail = str(result.get("detail") or "")
+        raise HTTPException(
+            502, f"el agente no pudo leer el inventario: {detail or 'sin detalle'}"
+        )
+    data = result.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _no_channel_detail(detail: str) -> str:
+    """Texto en castellano de un ``no_channel: …`` del agente (detalle del 409)."""
+    text = detail.split(":", 1)[1].strip() if ":" in detail else ""
+    return text or "no hay canal de inventario disponible en el servidor"
+
+
+def _refresh_audit(
+    request: Request,
+    principal: Principal,
+    server_id: str,
+    steam64: str,
+    command_id: str,
+) -> None:
+    """Cada petición de refresco queda en auditoría (BRIEF §2)."""
+    cfg = get_config(request)
+    audit.log_v3(
+        cfg.db_path,
+        "inventory_snapshot",
+        steam64=principal.steam64,
+        session_id=principal.session_id,
+        ip=principal.ip,
+        actor=actor_text(principal),
+        target=steam64,
+        result="queued",
+        detail=f"command_id={command_id}",
+        server_id=server_id,
+        at=now(request),
+    )
+
+
+def _pending_refresh(central: Any, server_id: str, steam64: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Orden de refresco en curso y su foto, si el mod ya contestó.
+
+    - `pending` = `{"order_id", "status": "pending"}` mientras la orden está en
+      la cola del central; `None` si no hay orden o ya terminó (o caducó).
+    - La foto de una orden terminada es más nueva que la guardada: manda ella.
+    """
+    order = central.inventory.last(server_id, steam64)
+    order_id = str((order or {}).get("order_id") or "")
+    if not order_id:
+        return None, None
+    state = central.commands.get(order_id)
+    status = str((state or {}).get("status") or "")
+    if status == "pending":
+        return {"order_id": order_id, "status": "pending"}, None
+    if status == "done":
+        result = (state or {}).get("result") or {}
+        data = result.get("data") if isinstance(result, dict) else None
+        photo = data.get("photo") if isinstance(data, dict) else None
+        if result.get("ok") and isinstance(photo, dict):
+            return None, data
+    return None, None
+
+
+@router.get(INVENTORY_PATH)
+async def api_server_player_inventory(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Inventario guardado del jugador: 200 con la foto o `photo: null`.
+
+    La foto la lee el agente de su propio perfil (StorageLogger primero) y la
+    devuelve validada. Si hay un refresco pedido, manda el resultado de esa
+    orden cuando ya llegó. Posiciones ajenas solo con `map.view` (§8), con la
+    proyección única de la ficha (`card.scrub_positions`).
+    """
+    if not STEAM64_RE.match(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    server = _server_or_404(request, server_id)
+    _inventory_access(request, principal, steam64)
+    is_self = steam64 == str(principal.steam64 or "").strip()
+    central = _central(request)
+
+    _command, state = await _agent_command(
+        central, server.id, "inventory_photo", {"steam64": steam64}, principal
+    )
+    data = _agent_data(state)
+    photo = data.get("photo") if isinstance(data.get("photo"), dict) else None
+    source_mod = str(data.get("source_mod") or "") or None
+    taken_at = data.get("taken_at")
+    can_refresh = data.get("can_refresh") is True
+
+    pending, fresh = _pending_refresh(central, server.id, steam64)
+    if fresh is not None:
+        photo = fresh.get("photo") if isinstance(fresh.get("photo"), dict) else photo
+        source_mod = str(fresh.get("source_mod") or "") or source_mod
+        taken_at = fresh.get("taken_at", taken_at)
+
+    if photo is not None and not is_self and not principal.has("map.view"):
+        photo = scrub_positions(photo)
+
+    return JSONResponse(
+        {
+            "steam64": steam64,
+            "photo": photo,
+            "source_mod": source_mod,
+            "taken_at": taken_at if taken_at is not None else None,
+            "can_refresh": can_refresh,
+            "pending": pending,
+        }
+    )
+
+
+@router.post(INVENTORY_PATH + "/snapshot")
+async def api_server_inventory_snapshot(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Pide una foto nueva: 202 con `order_id`; 409 sin canal; 429 si va deprisa.
+
+    La orden se entrega al agente, que la reenvía al mod por el canal elegido.
+    Si el agente contesta dentro de `command_wait_seconds` se puede devolver el
+    409 (no hay canal) o el 502 (el mod falló); si no, el 202 deja la orden en
+    la cola y el cliente consulta `GET …/inventory` (con su `pending`).
+    """
+    if not STEAM64_RE.match(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    server = _server_or_404(request, server_id)
+    _inventory_access(request, principal, steam64)
+    require_csrf(request)
+    await form_or_json(request)
+    central = _central(request)
+
+    allowed, wait = central.inventory.claim(server.id, steam64)
+    if not allowed:
+        raise HTTPException(
+            429,
+            f"como mucho una petición de foto cada {REFRESH_INTERVAL_SECONDS:.0f} s: "
+            f"espera {math.ceil(wait)} s",
+        )
+    try:
+        command, state = await _agent_command(
+            central, server.id, "inventory_snapshot", {"steam64": steam64}, principal
+        )
+    except HTTPException:
+        central.inventory.release(server.id, steam64)
+        raise
+    central.inventory.note(server.id, steam64, command.id)
+
+    if state is not None:
+        result = state.get("result") or {}
+        if not result.get("ok"):
+            # Nada se ha pedido al mod: ni `pending` ni el turno de 30 s quedan.
+            central.inventory.release(server.id, steam64)
+            detail = str(result.get("detail") or "")
+            if detail.startswith("no_channel"):
+                raise HTTPException(409, _no_channel_detail(detail))
+            raise HTTPException(
+                502, f"el agente no pudo pedir la foto: {detail or 'sin detalle'}"
+            )
+    # Solo se audita la petición que llegó a encolarse como refresco.
+    _refresh_audit(request, principal, server.id, steam64, command.id)
+    return JSONResponse({"order_id": command.id}, status_code=202)
 
 
 # -- perfil de CFTools -------------------------------------------------------
@@ -729,7 +958,18 @@ async def api_server_command(
     # resultado (contenido de ficheros del servidor) no se sirve por aquí.
     if str(command.get("kind") or "") in BOT_ONLY_KINDS:
         raise HTTPException(404, "orden desconocida")
-    perm = command_perm(str(command.get("kind") or ""))
+    kind = str(command.get("kind") or "")
+    perm = command_perm(kind)
     if not principal.has(perm):
-        raise HTTPException(403, f"permiso requerido: {perm}")
+        # BRIEF v2.1 §2: el dueño de la orden de inventario la consulta sin
+        # `inventory.view` (si no, el POST de refresco daría un id que su autor
+        # no puede mirar). Es la misma política `self` de la ficha.
+        target = str((command.get("args") or {}).get("steam64") or "")
+        own_inventory = (
+            kind in ("inventory_photo", "inventory_snapshot")
+            and bool(target)
+            and _is_own_account(get_config(request), principal, target)
+        )
+        if not own_inventory:
+            raise HTTPException(403, f"permiso requerido: {perm}")
     return JSONResponse({"ok": True, "command": command})
