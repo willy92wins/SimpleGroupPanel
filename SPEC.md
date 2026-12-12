@@ -68,6 +68,7 @@ Todas se leen **sin bloquear al juego**: abrir, leer, cerrar; reintentar si el f
 - Campos por grupo: `m_GroupID, m_GroupName, m_LeaderUID (Steam64), m_Members[{m_PlayerUID, m_PlayerName, m_JoinTimestamp}], m_Tier, m_DeployedCount, m_GardenPlotCount, m_FlagPosition[x,y,z]` (+ `m_DeployedItemNames`, `m_GardenItemNames` si aparecen).
 - **Trampa:** `m_JoinTimestamp` son ms desde el arranque del servidor (`GetGame().GetTime()`, `LFPG_GroupManager.c:2035`), no epoch. Mostrarlo como «uptime al unirse», nunca como fecha.
 - Si existe `groups.json.corrupt` o el log dice READ ONLY → banner rojo (el mod no guardará grupos esta sesión).
+- **Estados de la fuente** (`sgpanel/sources/groups.py`, `GroupsState.status`): `ok`, `backup` (se usa `groups.json.bak`), `unreadable` (no verifica ni con `.bak`), `missing` (el mod está instalado —existe `SimpleGroup/`— pero falta `groups.json`) y `absent` (**SimpleGroup no está instalado**: bajo `profile_dir` no existen ni la carpeta `SimpleGroup/` ni `groups.json`, o no hay `profile_dir`). `absent` no es un fallo: no abre incidencia, `red` es `false` y la salud expone `groups.status = "absent"` para que la interfaz esconda la pestaña de Grupos. `missing` y `unreadable` siguen siendo rojos y abren `mod_read_only`: un `groups.json` desaparecido con el mod instalado es un problema real.
 - Ejemplo para tests: `tests/fixtures/groups.json` (sacado de un servidor de pruebas, con identificadores anonimizados).
 
 ### 4.2 `vehicles.json` y `config.json`

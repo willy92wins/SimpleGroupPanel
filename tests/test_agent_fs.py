@@ -241,7 +241,10 @@ def test_secrets_cannot_be_read(root: Path, executor: CommandExecutor) -> None:
 def test_blocked_patterns_are_case_insensitive() -> None:
     for name in ("BEServer_x64.cfg", "beserver_x64.cfg", "SERVERDZ.CFG", "Agent.Token", "PANEL.TOML"):
         assert fsops.is_blocked_name(name) is True, name
-    for name in ("nota.txt", "beserver.cfg.txt", "panel.toml.example"):
+    # Los sufijos sobre una config protegida también se bloquean (copias).
+    for name in ("beserver.cfg.txt", "panel.toml.example", "panel.toml.bak", ".env.local"):
+        assert fsops.is_blocked_name(name) is True, name
+    for name in ("nota.txt", "mapa.cfg", "server.cfg"):
         assert fsops.is_blocked_name(name) is False, name
 
 

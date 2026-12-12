@@ -69,6 +69,9 @@ COMMAND_PERMS: dict[str, str] = {
 
 MAX_BAN_MINUTES = 5_256_000
 
+#: Antigüedad con la que se purga de memoria una orden terminada o caducada.
+PURGE_AFTER_SECONDS = 600.0
+
 STATUS_PENDING = "pending"
 STATUS_DONE = "done"
 STATUS_EXPIRED = "expired"
@@ -98,6 +101,8 @@ class Command:
     expires: float
     status: str = STATUS_PENDING
     result: dict[str, Any] | None = None
+    #: Instante en que la orden terminó (o venció); `None` mientras está pendiente.
+    settled: float | None = None
 
     def public(self) -> dict[str, Any]:
         """Forma que recibe el agente (`tests/fixtures/agent/commands.json`)."""
@@ -267,6 +272,7 @@ class CommandQueue:
         stored = 0
         with self._cond:
             self._expire_locked()
+            now = float(self._clock())
             for item in results:
                 if not isinstance(item, dict):
                     continue
@@ -283,6 +289,7 @@ class CommandQueue:
                     "data": data if isinstance(data, dict) else {},
                 }
                 command.status = STATUS_DONE
+                command.settled = now
                 stored += 1
             if stored:
                 self._cond.notify_all()
@@ -315,19 +322,46 @@ class CommandQueue:
             command = self._commands.get(command_id)
             return None if command is None else command.state()
 
-    # -- vencimiento -------------------------------------------------------
+    # -- vencimiento y purga -----------------------------------------------
     def _expire_locked(self) -> None:
-        """Marca `expired` las órdenes cuya hora ya pasó (sin resultado)."""
+        """Marca `expired` las órdenes cuya hora ya pasó (sin resultado) y purga
+        las terminadas o caducadas hace más de `PURGE_AFTER_SECONDS`.
+
+        Sin la purga, cada `fs_read` de 64 KiB se queda en RAM para siempre y
+        se recorre en cada `wait_commands`/`wait_result` (BRIEF §A10).
+        """
         now = float(self._clock())
         changed = False
         for command in self._commands.values():
             if command.status != STATUS_PENDING or now < command.expires:
                 continue
             command.status = STATUS_EXPIRED
+            # Cuenta desde que venció, no desde que alguien se dio cuenta.
+            command.settled = min(now, float(command.expires))
             command.result = {"ok": False, "detail": "expired", "data": {}}
+            changed = True
+        if self._purge_locked(now):
             changed = True
         if changed:
             self._cond.notify_all()
+
+    def _purge_locked(self, now: float) -> bool:
+        """Quita de `_commands`/`_pending` lo terminado hace >10 minutos."""
+        stale = [
+            cid
+            for cid, command in self._commands.items()
+            if command.settled is not None and now - float(command.settled) > PURGE_AFTER_SECONDS
+        ]
+        if not stale:
+            return False
+        dropped = set(stale)
+        for cid in stale:
+            self._commands.pop(cid, None)
+        for server_id, ids in list(self._pending.items()):
+            kept = [cid for cid in ids if cid not in dropped]
+            if len(kept) != len(ids):
+                self._pending[server_id] = kept
+        return True
 
 
 def command_perm(kind: str) -> str:

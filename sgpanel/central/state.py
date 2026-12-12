@@ -206,7 +206,11 @@ class Central:
             entries[BOT_ID] = {"id": BOT_ID, "name": BOT_NAME, "bot": True}
         return sorted(
             entries.values(),
-            key=lambda item: (bool(item["bot"]), str(item["name"]).lower(), str(item["id"])),
+            # NexoBot va **primero**: `mention_ids` resuelve por nombre y, a
+            # igualdad de longitud, respeta este orden (sort estable), así que
+            # `@NexoBot` es siempre del bot y un humano con ese nombre no puede
+            # secuestrarlo (BRIEF §A11).
+            key=lambda item: (not bool(item["bot"]), str(item["name"]).lower(), str(item["id"])),
         )
 
     # -- regla de conflicto (§10) ----------------------------------------

@@ -20,6 +20,17 @@ from typing import Any
 FILE_VERSION = 2
 MAX_BYTES = 100_000_000
 
+#: Estados de la fuente (BRIEF §B). `absent` = SimpleGroup no está instalado:
+#: no hay carpeta `SimpleGroup/` ni `groups.json`, así que no es una incidencia.
+STATUS_OK = "ok"
+STATUS_BACKUP = "backup"
+STATUS_UNREADABLE = "unreadable"
+STATUS_MISSING = "missing"
+STATUS_ABSENT = "absent"
+
+#: `error`/nota del estado `absent`.
+ABSENT_ERROR = "SimpleGroup no está instalado"
+
 
 class IntegrityError(Exception):
     """El fichero no verifica: bytes, digest, versión o número de grupos."""
@@ -65,7 +76,7 @@ class Group:
 
 @dataclass
 class GroupsState:
-    status: str  # ok | backup | unreadable | missing
+    status: str  # ok | backup | unreadable | missing | absent
     groups: list[Group] = field(default_factory=list)
     source: str = ""
     error: str = ""
@@ -73,7 +84,23 @@ class GroupsState:
 
     @property
     def readable(self) -> bool:
-        return self.status in ("ok", "backup")
+        return self.status in (STATUS_OK, STATUS_BACKUP)
+
+    @property
+    def absent(self) -> bool:
+        """SimpleGroup no está instalado en este servidor (BRIEF §B)."""
+        return self.status == STATUS_ABSENT
+
+    @property
+    def red(self) -> bool:
+        """Banner rojo / incidencia de la fuente de grupos.
+
+        Con `absent` nunca es rojo: un servidor sin SimpleGroup es un servidor
+        válido, no un fallo (el dueño: «solo esconde la pestaña de Grupos»).
+        """
+        if self.status == STATUS_ABSENT:
+            return False
+        return self.status in (STATUS_UNREADABLE, STATUS_MISSING) or self.corrupt_marker
 
 
 def adler32_digest(data: bytes) -> str:
@@ -255,35 +282,55 @@ def load_groups_file(path: str | Path) -> list[Group]:
 
 
 def read_groups(profile_dir: str | Path | None) -> GroupsState:
-    """Estado completo para la UI: principal, `.bak` o ilegible."""
+    """Estado completo para la UI: principal, `.bak`, ilegible o no instalado.
+
+    `absent` (BRIEF §B) es «SimpleGroup no está activo»: bajo `profile_dir` no
+    existe ni la carpeta `SimpleGroup/` ni `groups.json`, o no hay
+    `profile_dir`. No es un fallo: no abre incidencia ni pinta en rojo.
+    `missing` sigue siendo el caso serio: el mod está instalado (existe
+    `SimpleGroup/`) pero falta `groups.json`.
+    """
     if profile_dir is None:
-        return GroupsState(status="missing", error="dayz.profile_dir no configurado")
+        return GroupsState(status=STATUS_ABSENT, error=ABSENT_ERROR)
     base = Path(profile_dir)
     nested = base / "SimpleGroup"
-    directory = nested if nested.is_dir() else base
+    nested_installed = nested.is_dir()
+    directory = nested if nested_installed else base
     path = directory / "groups.json"
     corrupt_marker = (directory / "groups.json.corrupt").exists()
 
     if not path.exists():
-        state = GroupsState(status="missing", error=f"no existe {path}", corrupt_marker=corrupt_marker)
         backup = directory / "groups.json.bak"
         if backup.exists():
             try:
                 groups = load_groups_file(backup)
             except IntegrityError:
-                return state
+                return GroupsState(
+                    status=STATUS_MISSING,
+                    error=f"no existe {path}",
+                    corrupt_marker=corrupt_marker,
+                )
             return GroupsState(
-                status="backup",
+                status=STATUS_BACKUP,
                 groups=groups,
                 source=str(backup),
                 error=f"groups.json ausente; usando {backup.name}",
                 corrupt_marker=corrupt_marker,
             )
-        return state
+        if not nested_installed:
+            # Sin carpeta del mod y sin fichero: SimpleGroup no está instalado.
+            return GroupsState(
+                status=STATUS_ABSENT, error=ABSENT_ERROR, corrupt_marker=corrupt_marker
+            )
+        return GroupsState(
+            status=STATUS_MISSING,
+            error=f"no existe {path}",
+            corrupt_marker=corrupt_marker,
+        )
 
     try:
         groups = load_groups_file(path)
-        return GroupsState(status="ok", groups=groups, source=str(path), corrupt_marker=corrupt_marker)
+        return GroupsState(status=STATUS_OK, groups=groups, source=str(path), corrupt_marker=corrupt_marker)
     except IntegrityError as exc:
         error = str(exc)
 
@@ -293,16 +340,16 @@ def read_groups(profile_dir: str | Path | None) -> GroupsState:
             groups = load_groups_file(backup)
         except IntegrityError as backup_error:
             return GroupsState(
-                status="unreadable",
+                status=STATUS_UNREADABLE,
                 error=f"{error}; groups.json.bak tampoco verifica: {backup_error}",
                 corrupt_marker=corrupt_marker,
             )
         return GroupsState(
-            status="backup",
+            status=STATUS_BACKUP,
             groups=groups,
             source=str(backup),
             error=f"groups.json ilegible ({error}); usando groups.json.bak",
             corrupt_marker=corrupt_marker,
         )
 
-    return GroupsState(status="unreadable", error=error, corrupt_marker=corrupt_marker)
+    return GroupsState(status=STATUS_UNREADABLE, error=error, corrupt_marker=corrupt_marker)
