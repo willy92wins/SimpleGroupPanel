@@ -1138,6 +1138,7 @@ function played(seconds) {
 }
 function metres(value) { return reading(value, (m) => number.format(m) + " m"); }
 const unknownBan = "Estado de baneo desconocido (CFTools no responde)";
+const unknownAccountBan = "Estado de baneo desconocido: CFTools aún no conoce esta cuenta (se registra al entrar en un servidor con CFTools)";
 function banLine(ban, canRevoke) {
   const id = ban.ban_id;
   const revoke = canRevoke && ban.active === true && typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ?
@@ -1156,7 +1157,7 @@ function showPlayerStatus(view, overview, history) {
   const rows = [];
   if (unknown) {
     const previous = primary || view.lastBan;
-    rows.push(`<div class="notice warn cf-unknown">${icon("alert")}<span>${unknownBan}${previous ?
+    rows.push(`<div class="notice warn cf-unknown">${icon("alert")}<span>${view.cfUnknownAccount && !view.statusUnknown && !view.bansUnknown ? unknownAccountBan : unknownBan}${previous ?
       `<small>Sin actualizar · Último baneo conocido · ${banLine(previous, false)}</small>` : ""}</span></div>`);
   } else {
     // Una lectura vacía no invalida el último baneo mientras quede otra respuesta pendiente.
@@ -1323,6 +1324,8 @@ function mountCftools(node, overview, steam) {
     view.disabled = !data.configured;
     view.loadingStatus = false;
     view.status = data.configured ? data.status : null;
+    // Con `cftools_id: null` CFTools no conoce la cuenta: el baneo es desconocido, pero CFTools sí responde.
+    view.cfUnknownAccount = data.configured && data.cftools_id === null;
     view.partial = data.detail;
     view.statusUnknown = false;
     showStatus();
@@ -2883,14 +2886,17 @@ function addEntry(list, opener) {
 function removeEntry(list, opener) {
   const steam = opener.dataset.steam, fromCard = opener.closest("#detail");
   const entry = fromCard ? fromCard.querySelector(".profile-cftools")?.profile?.status?.[list.key] :
-    list.entries?.find((item) => item.steam64 === steam);
-  if (!entry || !validSteam(steam) || (fromCard && steam !== state.selected?.id)) return;
+    list.entries?.find((item) => item.steam64 === steam || (!validSteam(item.steam64) && item.cftools_id === steam));
+  // Sin Steam64 conocido se quita por el ID de CFTools de la entrada (la API no da el Steam64).
+  const byCftools = !fromCard && /^[0-9a-f]{24}$/.test(steam || "");
+  if (!entry || !(validSteam(steam) || byCftools) || (fromCard && steam !== state.selected?.id)) return;
   const name = fromCard ? $("#detail-title").textContent : entry.name;
   openAction({
     server, direct: true, title: list.remove, submit: "Quitar",
     returnFocus: fromCard ? opener : $("#" + list.key + " input"),
     description: "Se quitará la siguiente cuenta de esta lista.",
-    fields: `<p>${esc(name || "Sin nombre")} · ${esc(steam)}</p>`,
+    fields: `<p>${esc(name || "Sin nombre")} · ${byCftools ? "CFTools · " : ""}${esc(steam)}</p>` +
+      (entry.comment ? `<p class="meta">${esc(entry.comment)}</p>` : ""),
     run: async () => {
       await request(serverPath(list.key + "/" + encodeURIComponent(steam)), undefined, "DELETE");
       entryChanged(steam);
@@ -4419,13 +4425,14 @@ function renderEntries(list) {
     const known = validSteam(item.steam64), id = known ? item.steam64 : item.cftools_id;
     const name = item.name || "Sin nombre", focus = list.key + ":" + id;
     const label = known ? playerLink(id, name, focus + ":card") : esc(name);
-    const action = known ? `<button type="button" class="button small danger" aria-haspopup="dialog" data-remove-entry="${list.key}"
-      data-steam="${esc(id)}" data-focus="${esc(focus)}" aria-label="Quitar a ${esc(name)} de ${list.label}">Quitar</button>` :
-      id ? `<button type="button" class="button small" data-copy-id="${esc(id)}" data-focus="${esc(focus)}" aria-label="Copiar ID de CFTools de ${esc(name)}">Copiar ID</button>` : "";
+    const remove = id ? `<button type="button" class="button small danger" aria-haspopup="dialog" data-remove-entry="${list.key}"
+      data-steam="${esc(id)}" data-focus="${esc(focus)}" aria-label="Quitar a ${esc(name)} de ${list.label}">Quitar</button>` : "";
+    const copy = !known && id ? `<button type="button" class="button small" data-copy-id="${esc(id)}" data-focus="${esc(focus)}:copy" aria-label="Copiar ID de CFTools de ${esc(name)}">Copiar ID</button>` : "";
+    const action = copy || remove ? `<span class="entry-actions">${copy}${remove}</span>` : "";
     const created = new Date(cfTimestamp(item.created_at));
     const added = Number.isFinite(created.getTime()) ? `<time datetime="${created.toISOString()}" title="${esc(localExpiry.format(created))}">Añadida ${esc(addedDate.format(created))}</time>` : "";
     return `<li><div class="entry-main"><bdi>${label}</bdi>${id ? `<span class="mono">${known ? "" : "CFTools · "}${esc(id)}</span>` : ""}${entryExpiry(item.expires_at)}</div>
-      ${action}<div class="entry-meta"><span>${esc(item.comment || (known ? "" : "Se necesita Steam64 para quitar esta entrada."))}</span>
+      ${action}<div class="entry-meta"><span>${esc(item.comment || "")}</span>
       ${added}${item.from_api === false ? '<span class="entry-origin">CFTools</span>' : ""}</div></li>`;
   }).join("");
   put(root.querySelector(".entry-body"), rows ? `<ul>${rows}</ul>` : `<p class="empty">${term || list.filter !== "all" ? "Sin coincidencias." : "Todavía no hay entradas."}</p>`);

@@ -111,6 +111,11 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=18600)
     parser.add_argument("--nexobot-url", default="", help="endpoint OpenAI-compatible (…/v1/chat/completions)")
     parser.add_argument("--nexobot-model", default="")
+    # CFTools real (opcional): las credenciales salen de las variables de entorno que se nombran.
+    parser.add_argument("--cftools-server-api-id", default="", help="UUID de CFTools para nexo-1")
+    parser.add_argument("--cftools-banlist-id", default="", help="UUID de la banlist de CFTools")
+    parser.add_argument("--cftools-app-env", default="CFTOOLS_APPLICATIONID")
+    parser.add_argument("--cftools-secret-env", default="CFTOOLS_APPSECRET")
     args = parser.parse_args()
     work = Path(args.work).resolve()
     shutil.rmtree(work, ignore_errors=True)
@@ -135,7 +140,18 @@ def main() -> int:
     if args.nexobot_url:
         nexobot = (f'\n[central.nexobot]\nenabled = true\nurl = "{args.nexobot_url}"\n'
                    f'model = "{args.nexobot_model}"\n')
-    servers = "".join(f'\n[[servers]]\nid = "{s}"\nname = "{n}"\nmap = "chernarusplus"\n' for s, n, _ in SERVERS)
+    cftools = ""
+    if args.cftools_server_api_id:
+        cftools = (f'\n[central.cftools]\nenabled = true\napplication_id_env = "{args.cftools_app_env}"\n'
+                   f'secret_env = "{args.cftools_secret_env}"\nbanlist_id = "{args.cftools_banlist_id}"\n')
+
+    def cf_line(server_id: str) -> str:
+        if args.cftools_server_api_id and server_id == "nexo-1":
+            return f'cftools_server_api_id = "{args.cftools_server_api_id}"\n'
+        return ""
+
+    servers = "".join(f'\n[[servers]]\nid = "{s}"\nname = "{n}"\nmap = "chernarusplus"\n{cf_line(s)}'
+                      for s, n, _ in SERVERS)
     agent_rows = "".join(f'\n[[agents]]\nid = "{a}"\ntoken_sha256 = "{d}"\nservers = ["{s}"]\n' for _, a, s, d in agents)
     (central / "panel.toml").write_text(f"""[role]
 mode = "central"
@@ -157,7 +173,7 @@ password_hash = ""
 [central]
 agent_stale_seconds = 30
 command_wait_seconds = 15
-{nexobot}{servers}{agent_rows}""", encoding="utf-8")
+{nexobot}{cftools}{servers}{agent_rows}""", encoding="utf-8")
 
     py = sys.executable
     procs = [subprocess.Popen([py, "-m", "sgpanel", "--config", str(central / "panel.toml")], cwd=REPO)]

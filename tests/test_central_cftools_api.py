@@ -848,3 +848,28 @@ def test_the_fake_shapes_come_from_the_measured_json():
     assert entry["user"] == {"cftools_id": CID}
     assert entry["links"] == [] or isinstance(entry["links"], list)
     assert entry["meta"]["from_api"] is True
+
+
+def test_an_entry_without_a_known_steam64_is_removed_by_its_cftools_id(tmp_path: Path):
+    """CFTools no da el Steam64 en sus listas: la baja por `cftools_id` no hace lookup."""
+    cfg = _cfg(tmp_path)
+    with fake_cftools() as fake, cftools_app(
+        cfg, principal("priority.manage"), fake
+    ) as client:
+        removed = client.request(
+            "DELETE",
+            f"/api/servers/nexo-1/priority/{CID_OTHER}",
+            headers={"X-CSRF-Token": "central-csrf"},
+        )
+        bad = client.request(
+            "DELETE",
+            "/api/servers/nexo-1/priority/" + "g" * 24,
+            headers={"X-CSRF-Token": "central-csrf"},
+        )
+    assert removed.status_code == 204, removed.text
+    assert bad.status_code == 400
+    deletes = fake.calls_to("DELETE", f"/v1/server/{SID}/queuepriority")
+    assert [d["query"] for d in deletes] == [{"cftools_id": CID_OTHER}]
+    assert fake.calls_to("GET", "/v1/users/lookup") == []
+    rows = audit.query(cfg.db_path, action="cftools_priority_remove")
+    assert len(rows) == 1 and rows[0]["target"] == CID_OTHER

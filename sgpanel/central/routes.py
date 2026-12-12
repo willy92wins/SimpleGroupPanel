@@ -40,7 +40,7 @@ from ..deps import (
 from ..routes.orders import actor_text
 from ..routes.state import me_payload, strip_positions
 from ..sources.serverlog import CATEGORIES
-from .cftools import BAN_ID_RE, CftoolsError, profile_url
+from .cftools import BAN_ID_RE, CFTOOLS_ID_RE, CftoolsError, profile_url
 from .commands import (
     BOT_ONLY_KINDS,
     INVENTORY_KINDS,
@@ -1260,9 +1260,15 @@ async def _list_add(
 async def _list_remove(
     request: Request, principal: Principal, server_id: str, kind: str, steam64: str
 ) -> Response:
-    """Baja de una lista de CFTools: validación, escritura y auditoría."""
-    if not STEAM64_RE.fullmatch(steam64):
-        raise HTTPException(400, "Steam64 inválido")
+    """Baja de una lista de CFTools: validación, escritura y auditoría.
+
+    `steam64` admite también el `cftools_id` de la entrada (24 hex): CFTools no
+    devuelve el Steam64 en sus listas, así que sin esto las entradas que el
+    panel no conoce no se podrían quitar.
+    """
+    by_cftools_id = bool(CFTOOLS_ID_RE.fullmatch(steam64))
+    if not by_cftools_id and not STEAM64_RE.fullmatch(steam64):
+        raise HTTPException(400, "Steam64 o ID de CFTools inválido")
     server = _server_or_404(request, server_id)
     client = _central(request).cftools
     api_id = _cftools_api(server)
@@ -1270,7 +1276,7 @@ async def _list_remove(
         raise HTTPException(503, CFTOOLS_NOT_CONFIGURED)
     action = f"cftools_{kind}_remove"
     try:
-        cftools_id = await _in_thread(client.lookup, steam64)
+        cftools_id = steam64 if by_cftools_id else await _in_thread(client.lookup, steam64)
         await _in_thread(
             getattr(client, LIST_KINDS[kind]["remove"]), api_id, cftools_id
         )
