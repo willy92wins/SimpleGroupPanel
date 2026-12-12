@@ -30,6 +30,12 @@ from ..sources.mapdata import IMAGE_TYPES
 #: sha256 en hex minúsculas (el formato en que el central guarda el token).
 TOKEN_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
+#: UUID canónico (BRIEF v2.1: `banlist_id` y `cftools_server_api_id`). Se acepta
+#: en mayúsculas y se guarda en minúsculas: CFTools los usa en minúsculas.
+UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
 DEFAULT_AGENT_STALE_SECONDS = 30.0
 DEFAULT_COMMAND_WAIT_SECONDS = 15.0
 DEFAULT_COMMAND_TTL_SECONDS = 60.0
@@ -59,6 +65,9 @@ class ServerSpec:
     id: str
     name: str = ""
     map: str = ""
+    #: `[[servers]] cftools_server_api_id` (BRIEF v2.1): UUID opcional de CFTools.
+    #: Vacío = ese servidor no tiene nada de CFTools y sus rutas dan `configured: false`.
+    cftools_server_api_id: str = ""
 
     def public(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "map": self.map}
@@ -101,6 +110,8 @@ class CftoolsConfig:
     enabled: bool = False
     application_id_env: str = DEFAULT_CFTOOLS_APPLICATION_ID_ENV
     secret_env: str = DEFAULT_CFTOOLS_SECRET_ENV
+    #: `banlist_id` (UUID opcional). Sin él no hay baneos por CFTools.
+    banlist_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -208,9 +219,22 @@ def _resolve_image(value: Any, where: str, base: Path) -> Path:
     return path.resolve()
 
 
+def _uuid(value: Any, where: str) -> str:
+    """UUID opcional (vacío = no configurado), guardado en minúsculas."""
+    text = _text(value, where)
+    if not text:
+        return ""
+    if not UUID_RE.match(text):
+        raise ConfigError(f"{where} debe ser un UUID (8-4-4-4-12)")
+    return text.lower()
+
+
 def _parse_servers(raw: Any) -> tuple[ServerSpec, ...]:
     servers: list[ServerSpec] = []
     seen: set[str] = set()
+    #: `cftools_server_api_id -> servers[i]`: dos servidores con el mismo UUID
+    #: compartirían caché y escrituras en silencio (revisión de Neon, P2).
+    seen_cftools: dict[str, str] = {}
     for index, item in enumerate(_entries(raw, "servers"), start=1):
         where = f"servers[{index}]"
         server_id = _text(item.get("id"), f"{where}.id")
@@ -221,7 +245,26 @@ def _parse_servers(raw: Any) -> tuple[ServerSpec, ...]:
         seen.add(server_id)
         name = _text(item.get("name"), f"{where}.name", server_id) or server_id
         map_name = _text(item.get("map"), f"{where}.map")
-        servers.append(ServerSpec(id=server_id, name=name, map=map_name))
+        # BRIEF v2.1: UUID del servidor en CFTools, opcional (sin él, ese
+        # servidor no tiene nada de CFTools).
+        cftools_id = _uuid(
+            item.get("cftools_server_api_id"), f"{where}.cftools_server_api_id"
+        )
+        if cftools_id:
+            twin = seen_cftools.get(cftools_id)
+            if twin is not None:
+                raise ConfigError(
+                    f"{where}.cftools_server_api_id repite el de {twin}"
+                )
+            seen_cftools[cftools_id] = where
+        servers.append(
+            ServerSpec(
+                id=server_id,
+                name=name,
+                map=map_name,
+                cftools_server_api_id=cftools_id,
+            )
+        )
     if not servers:
         raise ConfigError("no hay [[servers]]: el central no tendría a quién servir")
     return tuple(servers)
@@ -430,7 +473,7 @@ def _parse_cftools(raw: Any) -> CftoolsConfig:
     unknown = sorted(
         str(key)
         for key in table
-        if key not in {"enabled", "application_id_env", "secret_env"}
+        if key not in {"enabled", "application_id_env", "secret_env", "banlist_id"}
     )
     if unknown:
         raise ConfigError(
@@ -459,10 +502,13 @@ def _parse_cftools(raw: Any) -> CftoolsConfig:
         )
         or DEFAULT_CFTOOLS_SECRET_ENV
     )
+    # `banlist_id` (BRIEF v2.1 §5): sin él no hay baneos por CFTools.
+    banlist_id = _uuid(table.get("banlist_id"), "central.cftools.banlist_id")
     return CftoolsConfig(
         enabled=enabled_raw,
         application_id_env=application_id_env,
         secret_env=secret_env,
+        banlist_id=banlist_id,
     )
 
 

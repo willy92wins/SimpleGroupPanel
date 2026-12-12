@@ -57,13 +57,20 @@ class FakeTransport:
         self.delay = delay
         self._lock = threading.Lock()
 
-    def post(self, url: str, payload, *, timeout: float = 10.0) -> Response:
+    def post(self, url: str, payload, *, token: str = "", timeout: float = 10.0) -> Response:
         assert url == CFTOOLS_REGISTER_URL, url
         with self._lock:
             self.registers.append(dict(payload))
         return self.register_replies.pop(0) if self.register_replies else Response(500, {})
 
-    def get(self, url: str, *, token: str = "", timeout: float = 10.0) -> Response:
+    def get(
+        self,
+        url: str,
+        *,
+        token: str = "",
+        timeout: float = 10.0,
+        max_bytes: int = 64 * 1024,
+    ) -> Response:
         assert url.startswith(CFTOOLS_LOOKUP_URL + "?identifier="), url
         with self._lock:
             self.lookups.append({"url": url, "token": token})
@@ -191,17 +198,22 @@ def test_a_persistent_401_is_502(tmp_path: Path, monkeypatch):
     assert response.json() == {"detail": "CFTools no respondió como se esperaba"}
 
 
-def test_a_429_is_503_with_the_rate_limit_text(tmp_path: Path, monkeypatch):
+def test_a_429_is_503_and_is_not_retried(tmp_path: Path, monkeypatch):
+    """BRIEF § Robustez: un 429 no se reintenta; la ruta espera y responde 503."""
     _env(monkeypatch)
     cfg = _cfg(tmp_path)
     fake = FakeTransport()
     fake.register_replies = [Response(200, {"token": TOKEN})]
-    fake.lookup_replies = [Response(429, {"message": "too many"})]
+    fake.lookup_replies = [Response(429, {"error": "rate-limited"}, retry_after=30)]
     with _client_after_setup(cfg, principal("players.view"), fake) as client:
         response = client.get(f"/api/cftools/{PLAYER}")
+        # La segunda no sale a la red: esa ruta está esperando.
+        again = client.get(f"/api/cftools/{PLAYER}")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "CFTools limita las consultas, prueba en un minuto"}
+    assert response.json() == {"detail": "CFTools pide esperar"}
+    assert again.status_code == 503
+    assert len(fake.lookups) == 1
 
 
 def test_an_invalid_cftools_id_is_502(tmp_path: Path, monkeypatch):
