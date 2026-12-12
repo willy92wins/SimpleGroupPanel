@@ -92,16 +92,25 @@ curl.exe -sS -o NUL -w "%{http_code}`n" http://panel.example.duckdns.org/
 
 ## 3. Instalar Caddy como servicio
 
-Caddy se descarga de su web oficial; no hace falta .NET ni nada más.
+Caddy se descarga de su web oficial; no hace falta .NET ni nada más. Para
+Windows la descarga es un **`.exe` ya compilado**, no un zip: no hay que
+descomprimir nada (un `Expand-Archive` sobre el `.exe` falla con «no es un
+archivo comprimido»).
 
 ```powershell
 New-Item -ItemType Directory -Force C:\Caddy, C:\Caddy\logs | Out-Null
-curl.exe -L -o C:\Caddy\caddy.zip "https://caddyserver.com/api/download?os=windows&arch=amd64"
-Expand-Archive C:\Caddy\caddy.zip C:\Caddy -Force
+# Devuelve directamente el binario: -o C:\Caddy\caddy.exe
+curl.exe -L -o C:\Caddy\caddy.exe "https://caddyserver.com/api/download?os=windows&arch=amd64"
 C:\Caddy\caddy.exe version
 Copy-Item C:\SGPanel\deploy\Caddyfile C:\Caddy\Caddyfile -Force   # o desde el repo
 notepad C:\Caddy\Caddyfile                                        # dominio y correo
 ```
+
+Si en vez de la API descargas el zip de la página de releases de Caddy
+(`caddy_<versión>_windows_amd64.zip`), entonces sí: `Expand-Archive` y quédate
+con el `caddy.exe` que hay dentro. Comprueba que el fichero es un ejecutable
+(`C:\Caddy\caddy.exe version` imprime la versión); si imprime texto raro, has
+guardado el zip o una página de error con extensión `.exe`.
 
 `deploy/Caddyfile` trae cinco cosas que no debes quitar:
 
@@ -277,6 +286,7 @@ Qué puede tocar la cuenta (y nada más):
 | Ruta | Permiso | Para qué |
 |---|---|---|
 | `C:\SGPanel` | Lectura y ejecución | el `.exe`, los estáticos y `panel.toml` |
+| `C:\SGPanel\panel.toml` | Lectura (explícita) | el instalador V2 le quita la herencia (`icacls /inheritance:r`), así que el permiso de la carpeta no le llega: el script lo concede aparte |
 | `C:\SGPanel\data` | Modificar | `panel.db`, `backups\`, `panel.log` |
 | `C:\DayZServer\profiles` | Lectura | `SimpleGroup/groups.json`, `vehicles.json`, `config.json`, `events\`, `.ADM` |
 | `C:\DayZServer\profiles\SimpleGroup\admin` | Modificar | `inbox/` de órdenes, `outbox/`, `status.json` |
@@ -287,6 +297,26 @@ en el escritorio ni por escritorio remoto, y no tiene contraseña guardada (la
 tarea usa logon S4U, «no guardar contraseña»). Si el servidor DayZ corre con otra
 cuenta, dale también acceso a `SimpleGroup\admin` para que mod y panel compartan
 el canal de órdenes (normalmente ya lo tiene).
+
+**Si el registro con S4U falla.** El script registra la tarea nueva **antes** de
+borrar la anterior: si el Programador de tareas devuelve «Acceso denegado», no
+se queda sin tarea (la anterior se conserva o se restaura), imprime el motivo y
+**sale con código distinto de 0**. Casi siempre es que a la cuenta le falta
+«Iniciar sesión como tarea por lotes»:
+
+```powershell
+# Arreglarlo y repetir:
+secpol.msc    # Seguridad local > Asignación de derechos de usuario > «Iniciar sesión como tarea por lotes»: añade svc-sgpanel
+powershell -ExecutionPolicy Bypass -File C:\SGPanel\deploy\New-PanelServiceAccount.ps1 -ProfileDir C:\DayZServer\profiles -PlayersDb C:\DayZServer\mpmissions\dayzOffline.chernarusplus\storage_1\players.db
+
+# O registrar la tarea con la contraseña de la cuenta (la pide Read-Host -AsSecureString;
+# no hay parámetro para pasarla en claro y nunca se escribe en el script):
+powershell -ExecutionPolicy Bypass -File C:\SGPanel\deploy\New-PanelServiceAccount.ps1 -Password -ProfileDir C:\DayZServer\profiles -PlayersDb C:\DayZServer\mpmissions\dayzOffline.chernarusplus\storage_1\players.db
+```
+
+Si la cuenta la creó el propio script (contraseña aleatoria que no se guarda) y
+usas `-Password`, tecleará esa contraseña como la de la cuenta: es la que
+guardará el Programador de tareas. Si la cuenta ya existía, se usa la suya.
 
 Si el mod todavía no ha creado `SimpleGroup\admin`, el script avisa: repítelo
 cuando exista (o créala tú y vuelve a ejecutarlo).
