@@ -57,6 +57,21 @@ Cómo se activa en el mod (`config.json` del mod, migración de config):
 
 Sin el mod actualizado a la versión con canal (o con el canal desactivado) el panel sigue funcionando igual: el resto de funciones no cambian.
 
+## Mapa
+
+El repositorio **no** incluye ninguna imagen del juego (las texturas son de Bohemia Interactive). El mapa puede llegar por dos vías:
+
+1. **Generada en el equipo del admin desde su DayZ.** El cliente portable sirve `GET /__client/map.png` en su proxy local: la primera vez monta el mapa desde `<DayZ>/addons/worlds_chernarusplus_data.pbo` (las 1024 teselas satélite `layers/S_<i>_<j>_lco.paa`, rejilla 32×32 de 512 px) en segundo plano y lo cachea en la carpeta de datos del cliente. Mientras se genera responde `503` con `Retry-After`; si no hay DayZ, o solo está el PBO del servidor dedicado (teselas stub de 8×8), responde `404`. La imagen nunca se pide ni se envía al servidor.
+2. **Imagen propia servida por el servidor.** El backend del panel permite configurar una imagen propia del mundo en la sección `[map]` de `panel.toml`.
+
+La generación también está disponible por línea de comandos, en cualquier equipo con DayZ instalado (autodetecta Steam por el registro y `libraryfolders.vdf`; `--pbo` para una ruta concreta):
+
+```powershell
+.venv\Scripts\python -m sgpanel map-from-game --out chernarus.png --max-size 4096
+```
+
+Decodifica el PBO y los PAA (DXT1/DXT3/DXT5, LZO1X y LZSS propios) con la biblioteca estándar y monta **solo las teselas** `S_<i>_<j>_lco` con el norte arriba, midiendo el solape en las costuras. Lee únicamente las cabeceras y el mipmap necesario de cada tesela (no carga los 281 MB del PBO en memoria). El PBO del servidor dedicado se detecta por sus teselas de 8×8 y se rechaza con un mensaje explícito. Los tests usan PBO/PAA sintéticos; las texturas reales no entran en el repo.
+
 ## Huella del certificado
 
 En el primer arranque se genera el certificado autofirmado y se imprime su huella SHA-256 por consola. También queda en `<data_dir>/cert-fingerprint.txt` y se muestra en la página de login: los admins deben compararla con la que les pase el dueño antes de escribir la contraseña. Equivalente con la librería del proyecto:

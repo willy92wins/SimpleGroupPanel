@@ -76,6 +76,7 @@ Step "Compilando sgpanel-client.exe (--onefile --windowed)"
     --workpath (Join-Path $Work "pyi-client") `
     --specpath $SpecDir `
     --paths $Root `
+    --hidden-import sgpanel.gamemap `
     (Join-Path $BuildDir "entry_client.py")
 if ($LASTEXITCODE -ne 0) { Fail "PyInstaller (cliente) falló" }
 
