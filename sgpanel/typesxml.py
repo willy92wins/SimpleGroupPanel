@@ -110,14 +110,13 @@ def list_classes(cfg: Config, query: str = "", limit: int = DEFAULT_LIMIT) -> di
             seen.setdefault(name.casefold(), name)
 
     needle = (query or "").strip().casefold()
-    matches = sorted(
-        (name for key, name in seen.items() if not needle or needle in key),
-        key=str.casefold,
-    )
+    matches = [key for key in seen if not needle or needle in key]
     limit = max(0, min(int(limit), 500))
+    if limit:
+        matches.sort()
     return {
         "available": True,
-        "classes": matches[:limit],
+        "classes": [seen[key] for key in matches[:limit]],
         "total": len(matches),
         "skipped": skipped,
         "files": len(files),
