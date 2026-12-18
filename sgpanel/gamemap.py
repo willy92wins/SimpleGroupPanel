@@ -1240,26 +1240,21 @@ def _composite(
         return
     data = tile.data
     tw, th, ch = tile.width, tile.height, tile.channels
-    for y in range(height):
-        ty = y0 + y
-        if ty < 0 or ty >= canvas_h:
-            continue
-        sy = min(th - 1, y * th // height)
-        src_row = sy * tw * ch
-        dst_row = (ty * canvas_w) * 3
-        for x in range(width):
-            tx = x0 + x
-            if tx < 0:
-                continue
-            if tx >= canvas_w:
-                break
-            s = src_row + min(tw - 1, x * tw // width) * ch
-            if ch == 4 and data[s + 3] < 128:
-                continue
-            d = dst_row + tx * 3
-            canvas[d] = data[s]
-            canvas[d + 1] = data[s + 1]
-            canvas[d + 2] = data[s + 2]
+    x_start, x_stop = max(0, -x0), min(width, canvas_w - x0)
+    y_start, y_stop = max(0, -y0), min(height, canvas_h - y0)
+    if x_start >= x_stop or y_start >= y_stop:
+        return
+    cols = [min(tw - 1, x * tw // width) * ch for x in range(x_start, x_stop)]
+    for y in range(y_start, y_stop):
+        src_row = min(th - 1, y * th // height) * tw * ch
+        d = ((y0 + y) * canvas_w + x0 + x_start) * 3
+        for col in cols:
+            s = src_row + col
+            if ch != 4 or data[s + 3] >= 128:
+                canvas[d] = data[s]
+                canvas[d + 1] = data[s + 1]
+                canvas[d + 2] = data[s + 2]
+            d += 3
 
 
 def assemble_map(
