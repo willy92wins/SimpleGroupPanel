@@ -371,13 +371,20 @@
       const [w, h] = span || [1, 1];
       return { x: at.col, right: at.col + w, y: at.row, bottom: at.row + h };
     }).sort((a, b) => a.x - b.x);
-    const edges = [...new Set(boxes.flatMap(box => [box.y, box.bottom]))].sort((a, b) => a - b);
+    const edgeSet = new Set();
+    for (const box of boxes) {
+      edgeSet.add(box.y);
+      edgeSet.add(box.bottom);
+    }
+    const edges = [...edgeSet].sort((a, b) => a - b);
     let used = 0;
     for (let i = 1; i < edges.length; i++) {
+      const edge = edges[i];
+      const dy = edge - edges[i - 1];
       let right = 0;
       for (const box of boxes) {
-        if (box.y >= edges[i] || box.bottom < edges[i]) continue;
-        used += Math.max(0, box.right - Math.max(box.x, right)) * (edges[i] - edges[i - 1]);
+        if (box.y >= edge || box.bottom < edge) continue;
+        used += Math.max(0, box.right - Math.max(box.x, right)) * dy;
         right = Math.max(right, box.right);
       }
     }

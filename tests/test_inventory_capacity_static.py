@@ -1,0 +1,45 @@
+"""Exercise inventory capacity in Node without starting the browser or a server."""
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+
+def test_capacity_matches_cell_union():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node not available")
+    static = Path(__file__).resolve().parents[1] / "sgpanel" / "static" / "inventory-db.js"
+    source = static.read_text(encoding="utf-8")
+    start = source.index("function capacity(")
+    end = source.index("\n  function contents(", start)
+    check = r"""
+const assert = require("node:assert/strict");
+const cell = (x, y, w, h) => ({
+  at: { col: x, row: y }, ...(w === undefined ? {} : {span: [w, h]}),
+});
+const grid = {w: 6, h: 5};
+assert.equal(capacity(grid, []), "(0/30)");
+assert.equal(capacity(grid, [cell(0,0,3,2),cell(1,2,2,1),cell(2,1,2,2),cell(5,4)]), "(\u226511/30)");
+let seed = 233023;
+const rand = n => {seed = (Math.imul(seed,1664525)+1013904223)|0; return (seed>>>8)%n;};
+for (let i=0; i<500; i++) {
+  const g={w:1+rand(16),h:1+rand(16)};
+  const cargo = Array.from({length:rand(45)}, () => {
+    const x=rand(g.w), y=rand(g.h);
+    return rand(6) ? cell(x,y,1+rand(g.w-x),1+rand(g.h-y)) : cell(x,y);
+  });
+  const cells=new Set();
+  for (const {at,span} of cargo) {
+    const [w,h]=span||[1,1];
+    for(let y=at.row;y<at.row+h;y++) for(let x=at.col;x<at.col+w;x++) cells.add(y*g.w+x);
+  }
+  const marker = cargo.some(item => !item.span) ? "\u2265" : "";
+  assert.equal(capacity(g,cargo), "("+marker+cells.size+"/"+g.w*g.h+")");
+}
+"""
+    subprocess.run(
+        [node, "-"], input=source[start:end] + check, text=True, encoding="utf-8",
+        capture_output=True, check=True, timeout=15,
+    )
