@@ -60,16 +60,19 @@ def _has_valid_quotes(text: str) -> bool:
     end = len(text)
     while pos < end:
         match = _CSV_FIELD.match(text, pos)
-        if match is None or match.end() == pos:
+        if match is None:
             return False
-        pos = match.end()
+        next_pos = match.end()
+        if next_pos == pos:
+            return False
+        pos = next_pos
     return True
 
 
 def parse_table(data: bytes) -> dict[str, str] | None:
     """Tabla `clave en minúsculas -> texto` de un `stringtable.csv`, o None."""
     text = _decode(data)
-    if text is None or not _has_valid_quotes(text):
+    if text is None or ('"' in text and not _has_valid_quotes(text)):
         return None
     rows = csv.reader(io.StringIO(text, newline=""), strict=True)
     try:
