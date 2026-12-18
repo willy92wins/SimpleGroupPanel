@@ -124,27 +124,29 @@ def order_addons(addons: list[Addon]) -> tuple[list[Addon], list[str]]:
     """Orden topológico estable; devuelve (addons ordenados, avisos)."""
     warnings: list[str] = []
     providers: dict[str, list[int]] = {}
+    requirements: list[list[str]] = []
     for index, addon in enumerate(addons):
-        for patch in addon.patches():
+        patches = addon.patches()
+        for patch in patches:
             providers.setdefault(_key(patch), []).append(index)
+        requirements.append(list(dict.fromkeys(
+            name for names in patches.values() for name in names
+        )))
 
-    dependencies: list[set[int]] = [set() for _ in addons]
+    dependents: list[list[int]] = [[] for _ in addons]
+    indegree = [0] * len(addons)
     for index, addon in enumerate(addons):
-        for required in addon.required_names():
+        seen: set[int] = set()
+        for required in requirements[index]:
             targets = providers.get(_key(required))
             if not targets:
                 warnings.append(f"{addon.key}: requiredAddons ausente «{required}»")
                 continue
             for target in targets:
-                if target != index:
-                    dependencies[index].add(target)
-
-    dependents: list[list[int]] = [[] for _ in addons]
-    indegree = [0] * len(addons)
-    for index, required_by in enumerate(dependencies):
-        indegree[index] = len(required_by)
-        for target in required_by:
-            dependents[target].append(index)
+                if target != index and target not in seen:
+                    seen.add(target)
+                    dependents[target].append(index)
+        indegree[index] = len(seen)
 
     heap: list[tuple[int, str, int]] = [
         (addons[index].order, addons[index].key, index)
