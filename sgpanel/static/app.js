@@ -4667,7 +4667,8 @@ function drawGrid(ctx, view) {
   const { w, h, left, top, scale } = view;
   const size = camera.size, side = size * scale;
   const colors = getComputedStyle($("#map-stage"));
-  const gridTextColor = colors.color, gridBackgroundColor = colors.backgroundColor;
+  let gridTextColor;
+  const gridBackgroundColor = colors.backgroundColor;
   ctx.fillStyle = gridBackgroundColor;
   ctx.fillRect(left, top, side, side);
   if (background.bitmap) ctx.drawImage(background.bitmap, left, top, side, side);
@@ -4688,7 +4689,7 @@ function drawGrid(ctx, view) {
   const label = (value, x, y) => {
     ctx.strokeStyle = gridBackgroundColor; ctx.lineWidth = 3;
     ctx.strokeText(value, x, y);
-    ctx.fillStyle = gridTextColor; ctx.fillText(value, x, y);
+    ctx.fillStyle = (gridTextColor ??= colors.color); ctx.fillText(value, x, y);
   };
   function ticks(low, high, draw) {
     const first = Math.max(0, Math.ceil(low / step)), last = Math.floor(Math.min(size, high) / step);
@@ -4696,7 +4697,7 @@ function drawGrid(ctx, view) {
   }
   function line(x1, y1, x2, y2, major) {
     ctx.beginPath();
-    ctx.strokeStyle = background.bitmap ? "white" : gridTextColor;
+    ctx.strokeStyle = background.bitmap ? "white" : (gridTextColor ??= colors.color);
     ctx.globalAlpha = background.bitmap ? (major ? .34 : .16) : (major ? .24 : .13);
     ctx.lineWidth = 1; ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
     ctx.globalAlpha = 1;
