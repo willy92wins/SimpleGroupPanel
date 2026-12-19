@@ -227,8 +227,22 @@ def categorize(
     table = categories or DEFAULT_CATEGORIES
     out: dict[str, int] = {name: 0 for name in table}
     out[OTHERS] = 0
+    # Setup costs outweigh the saving for small snapshots. Keep the existing
+    # traversal for custom tables, and never cache caller-owned patterns.
+    if table is not DEFAULT_CATEGORIES or len(by_type) < 16:
+        for classname, count in by_type.items():
+            out[match_category(classname, table)] += count
+        return out
+
+    pairs = [(pattern, name) for name, patterns in table.items() for pattern in patterns]
+    match = fnmatch.fnmatchcase
     for classname, count in by_type.items():
-        out[match_category(classname, table)] += count
+        for pattern, name in pairs:
+            if match(classname, pattern):
+                out[name] += count
+                break
+        else:
+            out[OTHERS] += count
     return out
 
 
