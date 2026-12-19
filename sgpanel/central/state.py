@@ -36,6 +36,7 @@ from .icons import IconStore
 from .inventory import RefreshOrders
 from .nexobot import NexoBot
 from .notes import PlayerNotes
+from .social import SocialStore
 from .store import Store
 from .tasks import TaskStore
 
@@ -106,6 +107,9 @@ class Central:
         self.chat = ChatStore(cfg.db_path, clock=self.clock)
         # Kanban de tareas por servidor (BRIEF 2.0): tablas propias en la BD del central.
         self.tasks = TaskStore(cfg.db_path, clock=self.clock)
+        # Red social «Nexo» (fase 1): perfiles, posts, fotos, likes, follows y
+        # moderación; tablas propias en la BD del central.
+        self.social = SocialStore(cfg.db_path, clock=self.clock)
         self.nexobot = NexoBot(cfg, spec, self)
         # BRIEF v2.2: pareja `cftools_id` <-> Steam64 y nombres de CFTools, en la
         # BD del central para que sobrevivan al reinicio.

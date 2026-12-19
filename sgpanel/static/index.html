@@ -9,10 +9,12 @@
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/chatty.css">
   <link rel="stylesheet" href="/static/tasks.css">
+  <link rel="stylesheet" href="/static/social.css">
   <link rel="stylesheet" href="/static/inventory-db.css">
   <script src="/static/inventory-db.js" defer></script>
   <script src="/static/app.js" defer></script>
   <script src="/static/chatty.js" defer></script>
+  <script src="/static/social.js" defer></script>
 </head>
 <body class="console">
 <a class="skip" href="#workspace">Saltar al contenido</a>
@@ -165,6 +167,50 @@
         <span id="self-updated" class="meta"></span>
       </div>
       <div id="self-mount"></div>
+    </section>
+
+    <section id="tab-social" class="view" role="tabpanel" aria-labelledby="nav-social" hidden>
+      <div class="view-title">
+        <h1 tabindex="-1">Nexo</h1>
+        <div class="social-tools">
+          <button id="social-reports" class="button" hidden>Denuncias <span id="social-count" class="count">—</span><span class="sr-only"> abiertas</span></button>
+          <button id="social-mine" class="button" disabled><span data-icon="user"></span>Mi perfil</button>
+        </div>
+      </div>
+      <button id="social-back" hidden><span data-icon="arrow"></span>Volver</button>
+      <p id="social-reason" class="notice warn" role="status" hidden></p>
+      <div id="social-feed" hidden>
+        <div class="social-tabs" role="group" aria-label="Publicaciones">
+          <button data-feed="following" aria-pressed="true">Siguiendo</button>
+          <button data-feed="recent" aria-pressed="false">Recientes</button>
+        </div>
+        <form id="social-compose" class="card" hidden>
+          <fieldset>
+            <div class="social-writing">
+              <span id="social-avatar"></span>
+              <textarea id="social-body" rows="2" maxlength="2000" aria-label="Texto de la publicación"
+                        aria-describedby="social-length" placeholder="¿Qué quieres compartir?"></textarea>
+            </div>
+            <div id="social-previews"></div>
+            <div class="social-tools">
+              <input id="social-files" type="file" accept="image/*" multiple hidden>
+              <button type="button" id="social-add" title="Añade, arrastra o pega hasta 6 fotos">
+                <span data-icon="photo"></span>Añadir fotos <span class="meta" id="social-total">0/6</span>
+              </button>
+              <span id="social-length" class="meta">0/2000</span>
+              <button id="social-publish" class="button accent" type="submit" disabled>Publicar</button>
+            </div>
+          </fieldset>
+        </form>
+      </div>
+      <div id="social-profile" hidden></div>
+      <div id="social-queue" class="social-tabs" role="group" aria-label="Denuncias" hidden>
+        <button data-queue="open" aria-pressed="true">Abiertas</button>
+        <button data-queue="resolved" aria-pressed="false">Resueltas</button>
+      </div>
+      <div id="social-list"></div>
+      <div id="social-status" role="status" tabindex="-1"></div>
+      <button id="social-more" class="button" hidden>Cargar más</button>
     </section>
 
     <section id="tab-players" class="view" role="tabpanel" aria-labelledby="nav-players" hidden>
@@ -673,6 +719,33 @@
   <span class="poll"><span data-icon="refresh"></span><span id="poll-label"></span></span>
   <span class="clock"><span data-icon="clock"></span><span class="server-time-label">Hora del servidor</span><span id="clock" title="Hora del servidor">—</span></span>
 </footer>
+
+<dialog id="social-dialog" class="modal" aria-labelledby="social-title">
+  <form>
+    <div class="dialog-bar">
+      <h2 id="social-title"></h2>
+      <button type="button" class="icon-button" data-close aria-label="Cerrar"><span data-icon="close"></span></button>
+    </div>
+    <div class="dialog-pad">
+      <fieldset id="social-fields"></fieldset>
+      <p class="notice error" role="alert" hidden></p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button" data-close>Cancelar</button>
+      <button type="submit" class="button accent">Guardar</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="social-viewer" class="modal" aria-label="Visor de fotos">
+  <button class="icon-button" data-close aria-label="Cerrar visor"><span data-icon="close"></span></button>
+  <img alt="">
+  <p id="social-caption" dir="auto" hidden></p>
+  <div class="social-tools">
+    <button class="icon-button" aria-label="Foto anterior"><span data-icon="arrow"></span></button>
+    <span role="status"></span>
+    <button class="icon-button" aria-label="Foto siguiente"><span data-icon="arrow"></span></button>
+  </div>
+</dialog>
 
 <dialog id="task-mentions" class="modal" aria-labelledby="task-mentions-title">
   <div class="dialog-bar">

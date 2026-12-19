@@ -210,6 +210,16 @@ async def chatty_js():
     return static_response("chatty.js", "application/javascript")
 
 
+@router.get("/static/social.css", dependencies=[Depends(require_session)])
+async def social_css():
+    return static_response("social.css", "text/css")
+
+
+@router.get("/static/social.js", dependencies=[Depends(require_session)])
+async def social_js():
+    return static_response("social.js", "application/javascript")
+
+
 # B3 §7 (PLAN §4): los dos ficheros del visor del inventario de `players.db`,
 # con sesión, igual que `app.css` y `app.js`. La CSP es `default-src 'self'`:
 # sin estas rutas el front no puede cargarlos.

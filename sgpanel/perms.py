@@ -49,6 +49,8 @@ PERMISSIONS: tuple[str, ...] = (
     # Kanban de tareas por servidor (Panel 2.0, solo en el central).
     "tasks.view",
     "tasks.edit",
+    # Red social «Nexo» (fase 1, solo en el central): moderar.
+    "social.moderate",
     # BRIEF player-notes: editar notas, Twitch y usuario del jugador.
     "players.notes",
     PERM_GRANT,
@@ -95,6 +97,8 @@ ROLE_TEMPLATES: dict[str, tuple[str, ...]] = {
         # Kanban de tareas por servidor (Panel 2.0).
         "tasks.view",
         "tasks.edit",
+        # Red social «Nexo» (fase 1).
+        "social.moderate",
         # BRIEF player-notes: notas, Twitch y usuario del jugador.
         "players.notes",
     ),

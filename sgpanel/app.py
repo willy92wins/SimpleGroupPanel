@@ -216,6 +216,7 @@ class NetGate:
         limiter_ip: netguard.RateLimiter,
         limiter_login: netguard.RateLimiter,
         max_body_bytes: int = netguard.MAX_BODY_BYTES,
+        body_limit_overrides: dict[str, int] | None = None,
     ) -> None:
         self.app = app
         self.cfg = cfg
@@ -223,8 +224,12 @@ class NetGate:
         self.limiter_ip = limiter_ip
         self.limiter_login = limiter_login
         # Panel 2.0 (F1): el central acepta cuerpos de agente de hasta 4 MiB; el
-        # panel 1.x mantiene su tope (64 KiB).
+        # panel 1.x mantiene su tope (64 KiB). Algunas rutas concretas (subida
+        # de fotos de la red social) tienen un tope mayor por ruta.
         self.max_body_bytes = int(max_body_bytes)
+        self.body_limit_overrides = {
+            str(path): int(limit) for path, limit in (body_limit_overrides or {}).items()
+        }
         self.enforce_rate = cfg.auth_mode == "steam"
         # Subidas con el cuerpo pendiente, por IP. Vive en el bucle de eventos (mismo hilo).
         self._pending_bodies: dict[str, int] = {}
@@ -259,7 +264,10 @@ class NetGate:
                 return
 
         declared = headers.get("content-length")
-        if declared and declared.isdigit() and int(declared) > self.max_body_bytes:
+        body_limit = self.body_limit_overrides.get(
+            scope.get("path", ""), self.max_body_bytes
+        )
+        if declared and declared.isdigit() and int(declared) > body_limit:
             await _reject(send, scope, receive, 413, "cuerpo demasiado grande")
             return
 
@@ -284,7 +292,7 @@ class NetGate:
 
         try:
             body, too_big, disconnected = await asyncio.wait_for(
-                _read_body(receive, self.max_body_bytes), BODY_READ_TIMEOUT_SECONDS
+                _read_body(receive, body_limit), BODY_READ_TIMEOUT_SECONDS
             )
         except asyncio.TimeoutError:
             await _reject(send, scope, receive, 408, "el cuerpo de la petición tardó demasiado")
@@ -1200,11 +1208,14 @@ def create_app(
     whitelist: set[tuple[str, str]] | frozenset[tuple[str, str]] = WHITELIST
     whitelist_prefixes: tuple[str, ...] = WHITELIST_PREFIXES
     max_body_bytes = netguard.MAX_BODY_BYTES
+    max_body_overrides: dict[str, int] = {}
     if central is not None:
         from .central import api_agent
         from .central import chat_routes
         from .central import chatty_routes
         from .central import routes as central_routes
+        from .central import social as social_mod
+        from .central import social_routes
         from .central import tasks_routes
 
         application_routers = (
@@ -1218,6 +1229,7 @@ def create_app(
             chat_routes.router,
             chatty_routes.router,
             tasks_routes.router,
+            social_routes.router,
             api_agent.router,
         )
         # Solo con `role == "central"`: las rutas del agente y la subida de
@@ -1229,6 +1241,8 @@ def create_app(
         )
         whitelist_prefixes = WHITELIST_PREFIXES + ("/agent/v1/",)
         max_body_bytes = api_agent.MAX_BODY_BYTES
+        # Publicar en la red social admite hasta 6 fotos de 4 MiB en base64.
+        max_body_overrides = {"/api/social/posts": social_mod.MAX_POST_BODY_BYTES}
     else:
         application_routers = (*routes.ALL_ROUTERS, serverlog_router)
 
@@ -1249,6 +1263,7 @@ def create_app(
         limiter_ip=app.state.ratelimit_ip,
         limiter_login=app.state.ratelimit_login,
         max_body_bytes=max_body_bytes,
+        body_limit_overrides=max_body_overrides,
     )
 
     return app

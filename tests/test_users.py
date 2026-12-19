@@ -95,6 +95,8 @@ def test_catalogo_de_permisos_es_el_de_la_spec() -> None:
         # Kanban de tareas por servidor (Panel 2.0).
         "tasks.view",
         "tasks.edit",
+        # Red social «Nexo» (fase 1): moderar.
+        "social.moderate",
         # BRIEF player-notes: notas, Twitch y usuario del jugador.
         "players.notes",
         "perms.grant",

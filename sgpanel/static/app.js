@@ -141,7 +141,7 @@ function renderServerNote() {
     unknown: "Todavía no se ha recibido la primera foto de este servidor.",
   };
   const message = messages[server.status];
-  notice($("#server-note"), message && !["chat", "sessions", "audit", "tasks"].includes(state.tab) ? (server.name || server.id) + " · " + message : "");
+  notice($("#server-note"), message && !["chat", "sessions", "audit", "tasks", "social"].includes(state.tab) ? (server.name || server.id) + " · " + message : "");
 }
 function selectServer(id, loadTasks = true) {
   const selected = findServer(id);
@@ -199,6 +199,7 @@ function selectServer(id, loadTasks = true) {
 }
 const views = [
   ["self", "Mi personaje", "user", "", "Cuenta"],
+  ["social", "Nexo", "social", "", "Cuenta"],
   ["players", "Jugadores", "users", "players.view", "Servidor"],
   ["groups", "Grupos", "layers", "players.view", "Servidor"],
   ["map", "Mapa", "map", "map.view", "Servidor"],
@@ -214,8 +215,8 @@ const views = [
   ["sessions", "Sesiones", "clock", "audit.view", "Administración"],
   ["audit", "Auditoría", "log", "audit.view", "Administración"],
 ];
-const viewKeys = { self: "p", players: "j", groups: "g", map: "m", events: "e", ranking: "r", tasks: "k", incidents: "i", bans: "b", lists: "w", chat: "c", chatty: "t", access: "a", sessions: "s", audit: "u" };
-const centralViews = ["sessions", "audit", "access"];
+const viewKeys = { self: "p", social: "n", players: "j", groups: "g", map: "m", events: "e", ranking: "r", tasks: "k", incidents: "i", bans: "b", lists: "w", chat: "c", chatty: "t", access: "a", sessions: "s", audit: "u" };
+const centralViews = ["sessions", "audit", "access", "social"];
 const has = (perm, me = state.me) => me?.perms.includes(perm) === true;
 const isPassword = () => !state.me.steam64 && state.me.session.idle_minutes === 0;
 function allowedView(name) {
@@ -225,6 +226,7 @@ function allowedView(name) {
 function permittedView(name) {
   const view = views.find(([id]) => id === name);
   if (!state.me || !view) return false;
+  if (name === "social") return !!server;
   if (name === "ranking") return !!server;
   if (name === "tasks") return !!server && has("tasks.view");
   if (name === "lists") return !!server && entryLists.some((list) => has(list.perm));
@@ -267,7 +269,7 @@ function configureAccount(me) {
   const localActions = ["reset", "dissolve_group", "remove_member", "order_reconciled", "incident_seen", "incident_close"];
   put($("#audit-action-list"), Object.entries(auditActions)
     .filter(([key]) => server ? !key.startsWith("inventory_") && !localActions.includes(key) :
-      !key.startsWith("task_") && key !== "player_notes_update")
+      !key.startsWith("task_") && !key.startsWith("social_") && key !== "player_notes_update")
     .map(([key, label]) => `<option value="${esc(key)}">${esc(label)}</option>`).join(""));
   renderNavigation();
   // Preparar una sola vez las vistas disponibles al volver a un servidor real.
@@ -281,7 +283,8 @@ function configureAccount(me) {
   $("#account-role").hidden = !me.owner;
   $("#account-role").textContent = "Dueño";
   $("#my-sessions").hidden = false;
-  const initial = server === panelBoard ? "tasks" :
+  const initial = allowedView("social") && socialLink() ? "social" :
+    server === panelBoard ? "tasks" :
     allowedView("events") && restoreEventLink() ? "events" :
     allowedView("players") ? "players" : $(".tab")?.dataset.tab;
   $("#startup-status").hidden = !!initial;
@@ -299,7 +302,7 @@ function renderNavigation() {
   const navViews = server ? [...available.filter(([id]) => id !== "access"), ...available.filter(([id]) => id === "access")] : available;
   const nav = navViews.map(([id, label, glyph, , category]) => {
     if (id === "lists") label = listTitle();
-    if (server === panelBoard || (server && centralViews.includes(id))) category = "Panel central";
+    if (id !== "social" && (server === panelBoard || (server && centralViews.includes(id)))) category = "Panel central";
     const heading = category !== section ? '<span class="nav-label" aria-hidden="true">' + category + "</span>" : "";
     section = category;
     const count = id === "incidents" ? ' <span id="nav-incidents-count" class="count">—</span>' :
@@ -322,6 +325,8 @@ function renderNavigation() {
     "<div><dt>Mostrar atajos</dt><dd><kbd>?</kbd></dd></div>");
 }
 const icons = {
+  social: '<circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4m-6.8 7 6.8 4"/>',
+  heart: '<path d="M20.5 5.5a5.3 5.3 0 0 0-7.5 0l-1 1-1-1a5.3 5.3 0 0 0-7.5 7.5l8.5 8 8.5-8a5.3 5.3 0 0 0 0-7.5Z"/>',
   tasks: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 8v7m4-7v4m4-4v9"/>',
   photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m3 17 5-4 3 2 5-6 5 5"/>',
   move: '<circle cx="5" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="19" cy="12" r="1.25"/>',
@@ -495,13 +500,17 @@ async function request(path, body, method = body === undefined ? "GET" : "POST",
   // El PUT devuelve la ficha de notas guardada directamente.
   if (response.ok && method === "PUT" && /^\/api\/players\/\d{17}\/notes$/.test(path) && payload?.ok !== false &&
       ["notes", "alias", "twitch"].every((key) => typeof payload?.[key] === "string")) return payload;
-  if (!response.ok || !payload || payload.ok === false || (method !== "GET" && payload.ok !== true)) {
+  // Nexo devuelve directamente el recurso o los contadores actualizados.
+  const socialRoute = path.startsWith("/api/social/");
+  const validWrite = method === "GET" || (socialRoute ?
+    payload && window.Social?.validReceipt(path, method, payload) : payload?.ok === true);
+  if (!response.ok || !payload || payload.ok === false || !validWrite) {
     let detail = payload?.error || payload?.detail;
     if (!taskRoute && response.status === 429 && detail === "demasiadas subidas en curso") detail = "Ya hay cuatro subidas en curso desde tu IP (429).";
     if (!taskRoute && response.status === 429 && detail === "demasiadas peticiones") detail = "El panel ha recibido demasiadas peticiones (429).";
     if (response.status === 408) detail = "El panel agotó el tiempo de espera al recibir la petición (408).";
     const error = new Error(response.status === 403 ? permissionMessage(detail) : detail || `Respuesta inesperada del panel (HTTP ${response.status}).`);
-    if (response.status === 403 && !centralInventory && !optionalProfile && !taskRoute) {
+    if (response.status === 403 && !centralInventory && !optionalProfile && !taskRoute && !socialRoute) {
       lastDenial = { message: error.message, at: performance.now() };
       toast(error.message, true);
     }
@@ -1136,6 +1145,10 @@ Object.assign(auditActions, {
   emergency_link_created: "Enlace de emergencia", incident_seen: "Incidencia vista", incident_close: "Cierre de incidencia",
   task_create: "Crear tarea", task_edit: "Editar tarea", task_move: "Mover tarea",
   task_delete: "Borrar tarea", task_comment_delete: "Borrar comentario de tarea",
+  social_post_create: "Crear publicación", social_post_edit: "Editar publicación", social_post_delete: "Borrar publicación",
+  social_post_hide: "Ocultar publicación", social_post_unhide: "Mostrar publicación",
+  social_report: "Denunciar publicación", social_report_resolve: "Resolver denuncia",
+  social_mute: "Silenciar cuenta en Nexo", social_unmute: "Quitar silencio en Nexo",
 });
 const endReasons = { logout: "Salió del panel", idle_timeout: "Inactividad", absolute_timeout: "Tope de duración", revoked: "Revocada", disabled: "Cuenta deshabilitada" };
 const steamLoginFailures = {
@@ -4134,6 +4147,9 @@ function eventInputTime(ms) {
   const date = new Date(ms);
   return new Date(ms - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
+function socialLink() {
+  return new URLSearchParams(location.hash.slice(1)).get("tab") === "social";
+}
 function eventLink() {
   const link = new URLSearchParams(location.hash.slice(1));
   return link.get("tab") === "events" ? link : null;
@@ -5469,11 +5485,12 @@ const permissionNames = {
   "players.reset": "Resetear personajes", "groups.manage": "Gestionar grupos", "incidents.view": "Ver incidencias",
   "incidents.manage": "Resolver incidencias", "audit.view": "Ver sesiones y auditoría", "users.view": "Ver cuentas", "chat.use": "Usar el chat de administración",
   "chatty.view": "Ver Chatty", "chatty.manage": "Gestionar Chatty",
+  "social.moderate": "Moderar la red social",
   "tasks.view": "Ver tareas", "tasks.edit": "Editar tareas", "players.notes": "Editar notas, Twitch y usuario del jugador", "perms.grant": "Gestionar permisos",
 };
 function panelPermissions() {
-  // Notas, tareas, Chatty y las listas de CFTools solo existen en el central.
-  return Object.keys(permissionNames).filter((perm) => server || (perm !== "players.notes" &&
+  // Notas, tareas, Chatty, Nexo y las listas de CFTools solo existen en el central.
+  return Object.keys(permissionNames).filter((perm) => server || (perm !== "players.notes" && perm !== "social.moderate" &&
     !perm.startsWith("tasks.") && !perm.startsWith("chatty.") && !entryLists.some((list) => list.perm === perm)));
 }
 const roleTemplates = {
@@ -6045,6 +6062,7 @@ async function loadEntries(list, sequence, signal) {
 const viewRequests = { self: 0, audit: 0, map: 0, bans: 0, incidents: 0, access: 0, sessions: 0, ranking: 0, tasks: 0, lists: 0 };
 async function loadView(name, force = false) {
   if (!allowedView(name)) return;
+  if (name === "social") return window.Social?.load(force);
   if (name === "chatty") return window.Chatty?.load(force);
   if (name === "events") return loadEventHistory();
   if (!Object.hasOwn(viewRequests, name)) return;
@@ -6260,6 +6278,7 @@ function switchTab(name, load = true) {
   if (load) window.scrollTo(0, 0);
   syncChatPolling();
   if (name !== "chatty") window.Chatty?.stop();
+  if (name !== "social") window.Social?.stop();
   activeTip = null;
   if (name === "map") scheduleMap();
   if (load && name === "players") loadServerBans();
