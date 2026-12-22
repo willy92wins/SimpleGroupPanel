@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import audit, incidents
+from ..sources.groups import NAMELESS, visible_name
 
 RULE = "group_online_limit"
 
@@ -216,7 +217,7 @@ def evaluate(cfg: Any, store: Any, now: float) -> dict[str, Any]:
                         "group", group_id, suffix=f"{server_id}:{int(since)}"
                     )
                     group_name = str(row.get("name") or "") if row is not None else ""
-                    display = group_name.strip() or "Grupo sin nombre"
+                    display = visible_name(group_name.strip()) or NAMELESS
                     title = f"{display}: {online} conectados (máximo {limit})"
                     evidence = {
                         "server_id": server_id,

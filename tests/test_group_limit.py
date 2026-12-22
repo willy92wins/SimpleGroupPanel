@@ -17,7 +17,7 @@ from sgpanel.config import ConfigError
 
 from .central_helpers import T0, central_client, make_central_config, post, principal
 from .chatty_helpers import Clock
-from .groups_helpers import GROUP, OTHER_GROUP, SnapshotBench, group_row, member, steam
+from .groups_helpers import GROUP, OTHER_GROUP, TEMP, SnapshotBench, group_row, member, steam
 
 RULE = "group_online_limit"
 
@@ -227,6 +227,22 @@ def test_two_groups_of_the_same_server_do_not_mix(bench: Bench):
     for _ in range(11):
         bench.tick(pack(5), pack(5, group_id=OTHER_GROUP, name="Osos"))
     assert sorted(item["evidence"]["group_name"] for item in bench.active()) == ["Los Lobos", "Osos"]
+
+
+@pytest.mark.parametrize("name", [TEMP, ""])
+def test_a_group_nobody_has_named_yet_is_not_called_by_its_placeholder(bench: Bench, name: str):
+    title = "Grupo sin nombre: 5 conectados (máximo 4)"
+    for _ in range(11):
+        bench.tick(pack(5, name=name))
+    incident = bench.active()[0]
+    assert incident["title"] == title
+    # El dato lleva el nombre guardado: la interfaz traduce a partir de él.
+    assert incident["evidence"]["group_name"] == name
+
+    # La que dejó abierta una versión anterior cambia de título en el ciclo siguiente.
+    audit.touch_incident(bench.cfg.db_path, incident["id"], title=f"{TEMP}: 5 conectados (máximo 4)")
+    bench.tick(pack(5, name=name))
+    assert [(item["id"], item["title"]) for item in bench.active()] == [(incident["id"], title)]
 
 
 def test_the_inbox_links_to_the_group(bench: Bench):

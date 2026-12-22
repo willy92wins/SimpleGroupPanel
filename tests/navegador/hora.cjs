@@ -75,12 +75,14 @@ bench("HORA LOCAL", async ({ open, part, recorded }) => {
       await p.shot(`hora-${tz}-${name}`);
       return r;
     }
+    // Hasta que haya llegado y esté pintado todo lo pedido. Cuenta fotogramas, no milisegundos: vale igual en un equipo lento.
+    const quiet = async () => { let calm = 0; await p.until(async () => { await p.frame(); calm = p.calls.every((c) => c.done) ? calm + 1 : 0; return calm > 3; }); };
     const tab = async (name, ready) => { await p.tab(name); if (ready) check(await page.waitForSelector(ready).catch(() => null), `${name}: no aparece ${ready}`); };
     const zone = async (name) => check(want.zone.test(await page.locator("#tab-" + name).innerText()), `${name}: falta «Hora local · UTC±n»`);
 
     await tab("players", "#players-body .row-link");
     await page.waitForSelector("#server-bans-body tr", { state: "attached" }).catch(() => {});
-    await page.waitForTimeout(250);
+    await quiet();
     const players = await look("Jugadores", "#tab-players", 6);
     check(players.times.some((t) => t.iso === W && t.text.includes(localText(W, tz))), `Jugadores: «Último evento» no muestra ${localText(W, tz)}`);
     check(players.times.some((t) => !/Z$/.test(t.iso) && t.text.includes("20/12/2026 23:30:47")), "Jugadores: la hora sin zona de un agente antiguo no se conserva como 20/12/2026 23:30:47");
@@ -105,14 +107,14 @@ bench("HORA LOCAL", async ({ open, part, recorded }) => {
 
     await page.evaluate(() => document.querySelector("#players-body .row-link").click());
     check(await page.waitForSelector("#detail[open] time").catch(() => null), "Ficha: no aparece ninguna hora");
-    await page.waitForTimeout(400);
+    await quiet();
     await look("Ficha de jugador", "#detail", 3);
     const note = await page.locator("#detail .team-notes .meta time").first().innerText({ timeout: 1500 }).catch(() => "");
     check(note.includes(localText(W, tz)), `Notas del equipo: la última edición dice «${note}» en <time>, se esperaba ${localText(W, tz)}`);
     await page.keyboard.press("Escape");
 
     await tab("incidents", "#incidents-body tr[data-incident], #incidents-body .row-link");
-    await page.waitForTimeout(150);
+    await quiet();
     await look("Incidencias", "#tab-incidents", 16);
     await zone("incidents");
     const head = await page.evaluate(() => {
@@ -143,7 +145,7 @@ bench("HORA LOCAL", async ({ open, part, recorded }) => {
         await zone("sessions");
         check(await page.locator("#sessions-filters input[type=date]").count() === 0, "Sesiones: sobran los filtros por fecha");
         await page.evaluate(() => { const r = document.querySelector('#tab-sessions input[name=active][value="0"]'); r.checked = true; r.dispatchEvent(new Event("input", { bubbles: true })); r.dispatchEvent(new Event("change", { bubbles: true })); r.closest("form")?.requestSubmit(); });
-        await page.waitForTimeout(250);
+        await quiet();
         await look("Sesiones, historial", "#tab-sessions", 4);
       }
       for (const day of Object.keys(want).filter((k) => k !== "zone")) {
@@ -156,10 +158,10 @@ bench("HORA LOCAL", async ({ open, part, recorded }) => {
       }
     }
     await tab("access", "#access-body tr"); await look("Cuentas", "#tab-access", 1); await zone("access");
-    await tab("bans"); await page.waitForTimeout(350); await look("Bans", "#tab-bans", 2); await zone("bans");
-    await tab("ranking"); await page.waitForTimeout(350); await look("Ranking", "#tab-ranking", 1);
-    await tab("lists"); await page.waitForTimeout(350); await look("Whitelist y prioridad", "#tab-lists", 4);
-    await tab("map"); await page.waitForTimeout(350); await zone("map");
+    await tab("bans"); await quiet(); await look("Bans", "#tab-bans", 2); await zone("bans");
+    await tab("ranking"); await quiet(); await look("Ranking", "#tab-ranking", 1);
+    await tab("lists"); await quiet(); await look("Whitelist y prioridad", "#tab-lists", 4);
+    await tab("map"); await quiet(); await zone("map");
     const mine = await page.evaluate(() => document.getElementById("my-history-title").closest("dialog, section, article").querySelector("[data-local-zone]")?.textContent || "");
     check(want.zone.test(mine), `Mis sesiones: falta «Hora local · UTC±n» («${mine}»)`);
     for (const [width, height] of [[390, 844], [1200, 900], [1440, 1000]]) {

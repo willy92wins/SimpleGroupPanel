@@ -32,6 +32,7 @@ from typing import Any, Callable
 from .. import audit
 from ..config import STEAM64_RE
 from ..sources import events as mod_log
+from ..sources.groups import TEMP_NAME
 from .store import decode_before, encode_before
 
 SCHEMA = """
@@ -88,8 +89,6 @@ FLAG_KINDS = ("flag_raised", "flag_lowered")
 MATCH_SECONDS = 720.0
 #: Desfase con el reloj del servidor del juego a partir del cual se corrige la hora.
 CLOCK_SKEW_SECONDS = 60.0
-#: Nombre provisional del mod hasta que el líder le pone uno al grupo, y ya no lo cambia.
-TEMP_NAME = "#TEMP#"
 
 MAX_LIMIT = 200
 DEFAULT_LIMIT = 50

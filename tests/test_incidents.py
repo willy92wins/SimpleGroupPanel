@@ -36,6 +36,7 @@ from .conftest import (
     logged_client,
     make_config,
 )
+from .groups_helpers import TEMP
 
 GROUP_ID = "grp_167104_167104_96732_000001"
 STEAM2 = "76561190000000002"
@@ -85,11 +86,12 @@ def write_groups(
     members: tuple[str, ...] = (STEAM64,),
     mtime: float | None = None,
     name: str = "groups.json",
+    group_name: str = "Nexo",
 ) -> Path:
     """`groups.json` v2 válido (envelope + digest), con `m_FlagExpiresAt` opcional."""
     group: dict[str, object] = {
         "m_GroupID": GROUP_ID,
-        "m_GroupName": "Nexo",
+        "m_GroupName": group_name,
         "m_LeaderUID": STEAM64,
         "m_Members": [
             {"m_PlayerUID": uid, "m_PlayerName": "Dev" if uid == STEAM64 else "Otro", "m_JoinTimestamp": 167104}
@@ -574,6 +576,32 @@ def test_flag_expiring_warns_without_online_members(tmp_path: Path, profile_copy
         "available": True,
         "reason": "",
     }
+
+
+@pytest.mark.parametrize(("name", "shown"), [(TEMP, "Grupo sin nombre"), ("", GROUP_ID)])
+def test_flag_expiring_does_not_call_a_group_by_its_placeholder(
+    tmp_path: Path, profile_copy: Path, name: str, shown: str
+):
+    write_groups(profile_copy, flag_expires=int(NOW + 2 * 3600), group_name=name)
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    # La dejó abierta una versión anterior: cambia de título en el primer ciclo, sin abrir otra.
+    old = audit.create_incident(
+        cfg.db_path,
+        rule="flag_expiring",
+        severity="warning",
+        entity_kind="group",
+        entity_key=f"group:{GROUP_ID}",
+        title=f"La bandera de {TEMP} caduca en 3 h y no hay miembros conectados",
+        evidence={"group_name": TEMP},
+        at=NOW - 3600,
+    )
+    make_engine(cfg, players=[]).evaluate(NOW)
+    found = _incidents(cfg, "flag_expiring")
+    assert [(item["id"], item["title"]) for item in found] == [
+        (old, f"La bandera de {shown} caduca en 2 h y no hay miembros conectados")
+    ]
+    # El dato lleva el nombre guardado: la interfaz traduce a partir de él.
+    assert found[0]["evidence"]["group_name"] == name
 
 
 def test_flag_expiring_is_silent_when_a_member_is_online(tmp_path: Path, profile_copy: Path):

@@ -25,7 +25,7 @@ from sgpanel.sources import serverlog
 
 from .central_helpers import central_client, iso, make_central_config, principal
 from .chatty_helpers import Clock
-from .groups_helpers import SnapshotBench, group_row, member, steam
+from .groups_helpers import GROUP, TEMP, SnapshotBench, group_row, member, steam
 
 ANA, BERTO, EVA = steam(1), steam(2), steam(3)
 NAMES = {ANA: "Ana", BERTO: "Berto", EVA: "Eva"}
@@ -639,6 +639,25 @@ def test_an_expulsion_is_told_from_each_side(bench: Bench) -> None:
         dissolved,
     ]
     assert told(bench, EVA) == [('fue expulsado del grupo "Los Lobos" por un administrador', None), dissolved]
+
+
+@pytest.mark.parametrize(("name", "group"), [(TEMP, "grupo sin nombre"), ("", "grupo")])
+def test_a_group_nobody_has_named_yet_is_told_without_its_placeholder(
+    bench: Bench, name: str, group: str
+) -> None:
+    ana, berto = member(1, "Ana"), member(2, "Berto")
+    t0 = bench.clock()
+    bench.photo(here(ANA, 1000.0, 2000.0), events=[connected(t0), connected(t0, BERTO)])
+    for groups in ([group_row([ana], name=name)], [group_row([ana, berto], name=name)], []):
+        bench.clock.advance(30)
+        bench.photo(here(ANA, 1000.0, 2000.0), groups=groups)
+
+    dissolved = (f"se disolvió el {group}", None)
+    assert told(bench, ANA) == [(f"creó el {group}", None), dissolved]
+    assert told(bench, BERTO) == [(f"se unió al {group}", None), dissolved]
+    # El dato lleva el nombre guardado: la interfaz traduce a partir de él.
+    linked = [e["group"] for e in bench.history(BERTO)["events"] if e["category"] == "group"]
+    assert linked == [{"id": GROUP, "name": name}] * 2
 
 
 @pytest.mark.parametrize(("author", "reason"), [(BERTO, "flag_deleted"), (ANA, "leader_destroy")])

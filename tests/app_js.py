@@ -1,7 +1,9 @@
 """Ejecuta las funciones reales de `app.js` en node, con un documento de mentira.
 
 `document.querySelector(selector)` devuelve siempre el mismo elemento para el mismo selector: una prueba puede
-rellenar un campo, llamar a la función que lo lee y mirar después lo que ha escrito en otro.
+rellenar un campo, llamar a la función que lo lee y mirar después lo que ha escrito en otro. Lo que un elemento tiene
+dentro va igual: `$("#lista").querySelector(".fila")` es el mismo elemento que `$("#lista .fila")`. Los relojes no
+corren: lo que espere a uno no llega a pasar.
 """
 
 from __future__ import annotations
@@ -24,22 +26,24 @@ const any = new Proxy(function () {}, {
   apply: () => any, set: () => true, has: () => true,
 });
 const elements = new Map();
-const element = () => new Proxy({
+const element = (selector) => new Proxy({
   value: "", innerHTML: "", textContent: "", disabled: false, hidden: false, checked: false, dataset: {},
   matches: () => false, contains: () => false, querySelectorAll: () => [],
+  querySelector: (inside) => selector ? $(selector + " " + inside) : any,
 }, { get: (own, key) => key in own ? own[key] : any });
 const $ = (selector) => {
-  if (!elements.has(selector)) elements.set(selector, element());
+  if (!elements.has(selector)) elements.set(selector, element(selector));
   return elements.get(selector);
 };
 class Observer { observe() {} unobserve() {} disconnect() {} }
 const store = { getItem: () => null, setItem() {}, removeItem() {} };
 const ctx = vm.createContext({
   window: { addEventListener() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }),
-  document: { querySelector: $, querySelectorAll: () => [], getElementById: (id) => $("#" + id), createElement: element,
+  document: { querySelector: $, querySelectorAll: () => [], getElementById: (id) => $("#" + id), createElement: () => element(),
     addEventListener() {}, cookie: "", documentElement: any, body: any, activeElement: null },
   ResizeObserver: Observer, IntersectionObserver: Observer, MutationObserver: Observer, performance: { now: () => 0 }, console,
   requestAnimationFrame: () => 0, sessionStorage: store, localStorage: store,
+  setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
   location: { hash: "", search: "", pathname: "/" }, navigator: {}, URLSearchParams, AbortController,
 });
 vm.runInContext(source.replace(/\nsetup\(\);\s*$/, ""), ctx);

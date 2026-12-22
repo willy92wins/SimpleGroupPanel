@@ -33,6 +33,20 @@ STATUS_ABSENT = "absent"
 #: `error`/nota del estado `absent`.
 ABSENT_ERROR = "SimpleGroup no está instalado"
 
+#: Nombre provisional del mod hasta que el líder le pone uno al grupo, y ya no lo cambia.
+TEMP_NAME = "#TEMP#"
+#: Cómo se lee un grupo que sigue con el provisional.
+NAMELESS = "Grupo sin nombre"
+
+
+def visible_name(name: str) -> str:
+    """El nombre de un grupo tal como se lee en una frase (`groupName` en `app.js`).
+
+    Los datos llevan siempre el guardado: la interfaz traduce a partir de él y
+    `confirm_name` se compara con él.
+    """
+    return NAMELESS if name.startswith(TEMP_NAME) else name
+
 
 class IntegrityError(Exception):
     """El fichero no verifica: bytes, digest, versión o número de grupos."""

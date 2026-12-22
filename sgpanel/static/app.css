@@ -510,7 +510,10 @@ body:has(dialog[open]) { overflow: hidden; }
 .group-log summary:focus-visible { outline-offset: -3px; }
 .group-log summary .group-when { float: right; margin: 0; }
 .group-log details .group-change { grid-template-columns: 28px minmax(0, 1fr); background: var(--inset); }
-.group-paging:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; padding: var(--s4); text-align: center; color: var(--muted); }
+.group-footer:has(> :not(:empty)) { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; padding: var(--s4); text-align: center; color: var(--muted); }
+/* Sin ocupar hueco ni sacar la zona viva del árbol de accesibilidad. */
+.group-status:empty { position: absolute; }
+.group-paging { display: contents; }
 .group-paging .button { color: var(--text); margin-inline: var(--s2); }
 .group-online { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
 .group-online li { max-width: 100%; padding: 4px 9px; background: var(--raised); border-radius: var(--small-radius); }

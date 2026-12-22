@@ -5,6 +5,7 @@
 //   node tests/navegador/<prueba>.cjs --viejo           imitando a Safari 16.4 (lo mismo que VIEJO=1)
 // Variables de entorno: UI_SHOTS=<carpeta> guarda capturas. PANEL_STATIC=<carpeta sgpanel/static> prueba otra copia del panel. PANEL_API=<fichero>
 // contesta con otras respuestas grabadas. CHROMIUM_PATH=<ejecutable> usa otro Chromium en vez del que instala Playwright. TROZO=2/3 hace el segundo tercio.
+// TARDE=400 retrasa al azar cada respuesta, de 200 a 400 ms: si algo falla solo así, la prueba no espera a que lleguen los datos.
 "use strict";
 const fs = require("node:fs"), path = require("node:path");
 const { chromium } = require("playwright-core");
@@ -56,6 +57,18 @@ const oldSafari = () => {
   });
 };
 
+// En Playwright, press() y focus() no esperan a que el botón se vea, y en uno oculto la tecla se pierde sin avisar. Aquí esperan.
+function waitToSee(page) {
+  const locator = Object.getPrototypeOf(page.locator("html"));
+  for (const name of ["press", "focus"]) {
+    const onPage = page[name], onLocator = locator[name];
+    page[name] = async (selector, ...rest) => { await page.locator(selector).first().waitFor(); return onPage.call(page, selector, ...rest); };
+    if (onLocator.waits) continue;
+    locator[name] = async function (...args) { await this.waitFor(); return onLocator.apply(this, args); };
+    locator[name].waits = true;
+  }
+}
+
 // Cada prueba recibe { open, check, part, recorded } y puede abrir varios paneles. Sale con 0 si no falla nada, con 1 si falla algo.
 // part("R1", async () => {…}) aísla una parte: si se para, se apunta como fallo de R1 y las demás siguen.
 async function bench(name, test) {
@@ -84,11 +97,12 @@ async function bench(name, test) {
     // Son topes, no pausas: solo se agotan si algo falla, y en el CI todo va más despacio.
     page.setDefaultTimeout(15000);
     page.setDefaultNavigationTimeout(30000);
+    waitToSee(page);
     let cdp;
     page.on("pageerror", (error) => fails.push("error de JavaScript: " + (error.stack || error.message).split("\n").slice(0, 4).map((line) => line.trim()).join(" | ")));
     if (clock) {
-      // install lo deja corriendo a la vez que el del ordenador: pauseAt es lo que lo para.
-      await page.clock.install({ time: new Date(Date.parse(now) - 1000) });
+      // install lo deja corriendo a la vez que el del ordenador: pauseAt es lo que lo para, y no puede ir hacia atrás. De ahí la hora de margen.
+      await page.clock.install({ time: new Date(Date.parse(now) - 3600000) });
       await page.clock.pauseAt(new Date(now));
       // El reloj falso no alcanza a AbortSignal.timeout: se rehace con setTimeout, que sí lo sigue.
       await page.addInitScript(() => {
@@ -112,6 +126,7 @@ async function bench(name, test) {
       const call = { method, path: url.pathname, search: url.search, body, done: false, at: Date.now() };
       calls.push(call);
       const saved = recorded[key + url.search] || recorded[key] || recorded[Object.keys(recorded).find((k) => k.split("?")[0] === key)];
+      if (process.env.TARDE) await new Promise((r) => setTimeout(r, process.env.TARDE * (.5 + Math.random() / 2)));
       let answer = answers[key];
       if (typeof answer === "function") answer = await answer({ n, url, body, recorded: copy(saved?.body ?? null) });
       if (answer === HANG) return;

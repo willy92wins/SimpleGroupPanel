@@ -265,6 +265,7 @@ function answers(overrides = {}) {
   };
 }
 async function escapeDialog(p, selector = "#detail") {
+  await p.page.locator(selector).waitFor(); // Si no se ha abierto, la prueba se para aquí en vez de dar por bueno el cierre.
   await p.page.keyboard.press("Escape");
   await p.page.locator(selector).waitFor({ state: "hidden" });
   // El navegador devuelve el foco al cerrar y el panel lo repite al llegar el evento «close»: hay que dejarlo pasar antes de pulsar otra cosa.

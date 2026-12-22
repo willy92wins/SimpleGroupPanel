@@ -879,7 +879,7 @@ class Engine:
                 "checked_iso": iso(now),
             }
             title = (
-                f"La bandera de {group.name or group.id} caduca en "
+                f"La bandera de {groups_source.visible_name(group.name) or group.id} caduca en "
                 f"{_hours(remaining / 3600.0)} h y no hay miembros conectados"
             )
             if self._open_or_touch(

@@ -164,7 +164,7 @@ function selectServer(id, loadTasks = true) {
     $("#tab-" + name).removeAttribute("aria-busy");
   }
   state.data = state.health = state.bans = state.bansRcon = state.selected = null;
-  $("#group-query").value = $("#groups-tier").value = "";
+  resetGroupFilters();
   clearGroupHistory($("#groups-history"));
   clearGroupHistory($("#group-history"));
   clearProfiles(document);
@@ -920,7 +920,7 @@ function indexPlayers() {
   snapshotPlayers.clear();
   steamByUid.clear();
   for (const player of state.data?.players || []) {
-    playerSearch.set(player, searchText([player.name, player.uid, player.steam64, player.group_name].join(" ")));
+    playerSearch.set(player, searchText([player.name, player.uid, player.steam64, groupName(player.group_name)].join(" ")));
     if (!validSteam(player.steam64)) continue;
     snapshotPlayers.set(player.steam64, player);
     if (player.uid) steamByUid.set(player.uid, player.steam64);
@@ -1111,28 +1111,35 @@ const noStorage = '<span class="storage-missing">Sin recuento del mod</span>';
 function groupStorage(group) {
   return state.data?.storage_meta?.available === true ? group.storage : null;
 }
-function groupLink(id, label, focus) {
+function groupLink(id, name, focus) {
+  const label = groupName(name);
   if (!id || !allowedView("groups")) return esc(label);
   return `<button type="button" class="row-link" data-group-card="${esc(id)}" data-focus="${esc(focus)}" aria-haspopup="dialog">${esc(label || id)}</button>`;
 }
 function playerGroupLink(id, label, focus) {
-  return snapshotGroups.has(id) ? groupLink(id, label, focus) : esc(label);
+  return snapshotGroups.has(id) ? groupLink(id, label, focus) : esc(groupName(label));
 }
 function groupMatches(needle, ...values) {
   return values.some((value) => searchText(value).includes(needle));
 }
 function groupMapButton(id, name) {
-  return id && allowedView("map") ? `<button type="button" class="button" data-map-group="${esc(id)}" data-group-name="${esc(name || id)}" data-focus="map-group:${esc(id)}">${icon("map")}Ver en el mapa</button>` : "";
+  return id && allowedView("map") ? `<button type="button" class="button" data-map-group="${esc(id)}" data-group-name="${esc(groupName(name) || id)}" data-focus="map-group:${esc(id)}">${icon("map")}Ver en el mapa</button>` : "";
+}
+function resetGroupFilters() {
+  $("#group-query").value = $("#groups-tier").value = $("#groups-history .group-kind").value = "";
+}
+function updateGroupClear() {
+  $("#groups-clear").disabled = !$("#group-query").value && !$("#groups-tier").value && !$("#groups-history .group-kind").value;
 }
 function renderGroupRows() {
   const groups = state.data?.groups, query = $("#group-query").value, tier = $("#groups-tier").value;
   const needle = searchText(query).trim(), onlineKnown = onlineListKnown();
   let visible = 0;
-  $("#groups-clear").disabled = !query && !tier;
+  updateGroupClear();
   const rows = groups?.map((g) => {
     if (tier && String(g.tier) !== tier) return "";
     let match = "";
-    if (needle && !groupMatches(needle, g.name, g.id)) {
+    if (needle && !groupMatches(needle, groupName(g.name), g.id)) {
       const members = g.members.filter((m) => groupMatches(needle, m.name, m.steam64));
       // El líder ya se lee en la fila, y puede no figurar entre los miembros.
       if (!members.length && !groupMatches(needle, g.leader_name, g.leader_uid)) return "";
@@ -1177,6 +1184,7 @@ function clearGroupHistory(node) {
   node.hidden = true;
   node.removeAttribute("aria-busy");
   put(node.querySelector(".group-events"), "");
+  put(node.querySelector(".group-status"), "");
   put(node.querySelector(".group-paging"), "");
 }
 function syncGroupHistory(node, id = "") {
@@ -1209,7 +1217,7 @@ async function loadGroupHistory(log, before = null) {
   if (before != null) params.set("before", before);
   log.loading = before == null ? "refresh" : "more";
   node.setAttribute("aria-busy", "true");
-  if (!log.items.length) renderGroupPaging(log);
+  if (!log.items.length || log.error) renderGroupPaging(log);
   let addedIds = null;
   try {
     const query = String(params); // URLSearchParams.size no existe antes de Safari 17.
@@ -1255,13 +1263,15 @@ function renderGroupPaging(log, addedIds) {
   const { node, error, items, started, before } = log;
   const controls = node.querySelector(".group-paging");
   const focused = controls.contains(document.activeElement);
-  let html = "";
-  if (error?.status === 404) html = "Este servidor no ofrece historial de grupos.";
-  else if (error) html = `No se pudo cargar el historial. <button class="button" type="button" id="${node.id}-retry">${icon("refresh")}Reintentar</button>`;
-  else if (log.loading) html = "Cargando historial…";
-  else if (!items.length) html = "<span>No hay cambios registrados" + (started ? " desde " + localTime(started) : "") + ".</span>";
-  else if (before != null) html = `<button type="button" class="button" id="${node.id}-more">${icon("chevron")}Ver más cambios</button>`;
-  put(controls, html);
+  let status = "", button = "";
+  if (error?.status === 404) status = "Este servidor no ofrece historial de grupos.";
+  else if (error || log.loading) {
+    status = log.loading ? "Cargando historial…" : "No se pudo cargar el historial.";
+    if (error) button = `<button class="button" type="button" id="${node.id}-retry">${icon("refresh")}Reintentar</button>`;
+  } else if (!items.length) status = "No hay cambios registrados" + (started ? " desde " + localTime(started) : "") + ".";
+  else if (before != null) button = `<button type="button" class="button" id="${node.id}-more">${icon("chevron")}Ver más cambios</button>`;
+  put(node.querySelector(".group-status"), status);
+  put(controls, button);
   if (focused) {
     const added = addedIds && !error ? $$("[data-event-id]", node).find((row) => addedIds.has(Number(row.dataset.eventId))) : null;
     const target = added?.closest("details:not([open])")?.querySelector("summary") || added;
@@ -1271,14 +1281,15 @@ function renderGroupPaging(log, addedIds) {
 function provisionalGroupName(name) {
   return typeof name === "string" && name.startsWith("#TEMP#");
 }
-function historyGroupName(name) {
+function groupName(name) {
   return provisionalGroupName(name) ? "Grupo sin nombre" : name;
 }
+function groupMemberCount(n) { return `${n} ${n === 1 ? "miembro" : "miembros"}`; }
 function matchesGroupEvent(item, needle) {
   const d = item.data;
-  return groupMatches(needle, historyGroupName(item.group_name), item.group_id, item.name, item.steam64, d.by?.name, d.by?.steam64,
+  return groupMatches(needle, groupName(item.group_name), item.group_id, item.name, item.steam64, d.by?.name, d.by?.steam64,
     d.from?.name, d.from?.steam64, d.leader?.name, d.leader?.steam64) ||
-    (item.kind === "renamed" && groupMatches(needle, provisionalGroupName(d.from) ? "" : d.from, historyGroupName(d.to))) ||
+    (item.kind === "renamed" && groupMatches(needle, provisionalGroupName(d.from) ? "" : d.from, groupName(d.to))) ||
     d.members?.some((m) => groupMatches(needle, m.name, m.steam64));
 }
 function groupChange(item, key) {
@@ -1322,7 +1333,7 @@ function groupChange(item, key) {
       return ["user", player(item) + " es ahora líder del grupo" + (previous ? " en lugar de " + previous : "") + "."];
     }
     case "renamed": {
-      const name = "«" + esc(historyGroupName(d.to)) + "».";
+      const name = "«" + esc(groupName(d.to)) + "».";
       if (d.from === "" || provisionalGroupName(d.from)) {
         return ["rename", (actor ? actor + " le puso nombre al grupo: " : "El grupo ya tiene nombre: ") + name];
       }
@@ -1388,14 +1399,14 @@ function renderGroupEvents(log) {
     for (const event of batch) {
       const key = node.id + ":" + event.id;
       const [glyph, sentence] = groupChange(event, key);
-      const link = id ? "" : groupLink(event.group_id, historyGroupName(event.group_name), key);
+      const link = id ? "" : groupLink(event.group_id, event.group_name, key);
       html += `<div class="group-change" tabindex="-1" data-kind="${esc(event.kind)}" data-event-id="${esc(event.id)}" data-focus="row:${esc(key)}">
         <span class="group-symbol">${icon(glyph)}</span><div class="group-story">${link}<p>${sentence}</p></div>${first ? "" : groupEventTime(event)}</div>`;
     }
     if (first) html += "</details>";
   }
   const empty = log.before != null ? "Solo se ha buscado en lo cargado. Pulsa «Ver más cambios» para buscar más atrás." : "";
-  put(list, html || (items.length ? '<p class="card-note">Ningún cambio coincide con la búsqueda. ' + empty + "</p>" : ""));
+  put(list, html || (items.length ? `<p class="card-note">Ningún cambio coincide con ${kind ? "los filtros" : "la búsqueda"}. ${empty}</p>` : ""));
 }
 const incidentRules = {
   mod_read_only: "Mod en solo lectura", save_failed: "Fallo de guardado",
@@ -1463,7 +1474,7 @@ function incidentEntity(item) {
     const id = entity.id || item.evidence?.group_id;
     const group = snapshotGroups.get(id);
     const key = allowedView("groups") && (group || (server && item.rule === "group_online_limit")) ? id : null;
-    return { type: "Grupo", name: group?.name || item.evidence?.group_name || id, id, key };
+    return { type: "Grupo", name: groupName(group?.name || item.evidence?.group_name) || id, id, key };
   }
   return { type: "Mod", name: "SimpleGroup" };
 }
@@ -1842,7 +1853,7 @@ function groupDetail(g) {
     ["Miembros", g.member_count], ["Desplegables", deployed], ["Parcelas", g.garden_plot_count],
     ["Vehículos protegidos", g.vehicles], ["Bandera (X, Z, altura)", flagPosition(g.flag_position || []), true],
   ];
-  return `<h2 id="detail-title">${esc(g.name || g.id)}</h2>` + groupMapButton(g.id, g.name) +
+  return `<h2 id="detail-title">${esc(groupName(g.name) || g.id)}</h2>` + groupMapButton(g.id, g.name) +
     facts(fields.filter(([, value]) => value != null && value !== "" && value !== "—")) +
     (server ? "" : '<section class="group-storage" aria-labelledby="storage-title">' + storageDetail(g) + "</section>") +
     `<div class="group-members-heading"><h3>Miembros del grupo</h3>${server && allowedView("groups") ? '<button type="button" class="button" id="jump-group-history">' + icon("clock") + 'Ver historial</button>' : ""}</div><ul class="member-list">${members || '<li class="muted">Sin miembros.</li>'}</ul>
@@ -2713,7 +2724,7 @@ function renderDetail() {
     const g = kind === "group" && snapshotGroups.get(id);
     const flag = kind === "group" && state.map?.flags.find((item) => item.group_id === id);
     if (kind === "group") {
-      if (g) selected.name = g.name || g.id;
+      selected.name = g ? groupName(g.name) || g.id : groupName(selected.name);
       syncGroupHistory($("#group-history"), id);
       if (!g && server && selected.name && state.data && !["missing", "unreadable"].includes(state.health?.groups?.status)) {
         put($("#detail-overview"), `<h2 id="detail-title">${esc(selected.name)}</h2>${badge("Grupo disuelto")}<p class="secondary mono group-id">${esc(id)}</p>`);
@@ -2721,7 +2732,7 @@ function renderDetail() {
       }
     }
     const fallback = kind === "group" ? "Grupo no disponible" : server ? "Jugador no disponible en la última foto." : selected.error || "Cargando personaje…";
-    put($("#detail-overview"), g ? groupDetail(g) : flag ? '<h2 id="detail-title">' + esc(flag.name) + "</h2>" + groupMapButton(id, flag.name) + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", "X " + flag.x + " · Z " + flag.z]]) : '<h2 id="detail-title" role="status">' + esc(fallback) + "</h2>");
+    put($("#detail-overview"), g ? groupDetail(g) : flag ? '<h2 id="detail-title">' + esc(groupName(flag.name)) + "</h2>" + groupMapButton(id, flag.name) + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", "X " + flag.x + " · Z " + flag.z]]) : '<h2 id="detail-title" role="status">' + esc(fallback) + "</h2>");
     return;
   }
   put($("#detail-overview"), characterOverview(card));
@@ -4296,16 +4307,18 @@ function unban(guid, opener) {
 }
 function groupAction(group, member, opener) {
   const dissolve = !member;
+  const name = groupName(group.name);
+  const leader = provisionalGroupName(group.name) ? group.leader_name || group.leader_uid : "";
   const label = dissolve ? "Disolver grupo" : "Sacar del grupo";
   const path = "/api/groups/" + encodeURIComponent(group.id);
   openAction({
     title: label, submit: label,
-    description: dissolve ? `Se disolverá «${group.name}» (${group.member_count} miembros). La bandera quedará abandonada en el mundo.` :
-      `Se sacará a ${member.name || member.steam64} de «${group.name}». Si es el líder, el cargo pasará al miembro más antiguo.`,
-    fields: dissolve ? `<label class="field">Escribe el nombre exacto del grupo<input name="groupName" type="text" autocomplete="off" required><small>${esc(group.name)}</small></label>` : "",
-    validate: dissolve ? (form, values) => values.get("groupName") === group.name || invalid(form.elements.groupName, "El nombre debe coincidir exactamente.") : null,
-    run: async (values) => {
-      const data = dissolve ? await request(path + "/dissolve", { confirm_name: values.get("groupName") }) :
+    description: dissolve ? `Se disolverá «${name}»${leader ? ", de " + leader : ""} (${groupMemberCount(group.member_count)}). La bandera quedará abandonada en el mundo.` :
+      `Se sacará a ${member.name || member.steam64} de «${name}». Si es el líder, el cargo pasará al miembro más antiguo.`,
+    fields: dissolve ? `<label class="field">Escribe el nombre exacto del grupo<input name="groupName" type="text" autocomplete="off" required><small>${esc(name)}</small></label>` : "",
+    validate: dissolve ? (form, values) => values.get("groupName") === name || invalid(form.elements.groupName, "El nombre debe coincidir exactamente.") : null,
+    run: async () => {
+      const data = dissolve ? await request(path + "/dissolve", { confirm_name: group.name }) :
         await request(path + "/members/" + encodeURIComponent(member.steam64) + "/remove", {});
       return { order: data.order_id, message: "Orden enviada al mod. Esperando el resultado…" };
     },
@@ -4585,7 +4598,7 @@ function mapGroupId(player) {
 }
 function mapGroupName(player) {
   const id = mapGroupId(player);
-  return snapshotGroups.get(id)?.name || player.group_name || markers.get("flag:" + id)?.item.name;
+  return groupName(snapshotGroups.get(id)?.name || player.group_name || markers.get("flag:" + id)?.item.name);
 }
 function renderMapPlayers() {
   const list = $("#map-player-list"), players = state.map?.players || [];
@@ -4665,7 +4678,7 @@ function showMapGroup(button) {
   exitHistory(false);
   clearEventPin();
   mapGroup = { id, pending: true };
-  $("#map-player-query").value = snapshotGroups.get(id)?.name || button.dataset.groupName;
+  $("#map-player-query").value = groupName(snapshotGroups.get(id)?.name) || button.dataset.groupName;
   $("#map-players-online").checked = false;
   switchTab("map");
   switchMapSide($("#map-side-tab-players"));
@@ -6484,7 +6497,7 @@ function drawGrid(ctx, view, overlays) {
 function playerLayer(p) { return p.online === null ? "unknown" : p.online ? "online" : "offline"; }
 function markerLabel(kind, item) {
   const coordinates = `X ${Math.round(item.x)} · Z ${Math.round(item.z)}`;
-  if (kind === "flag") return `${item.name || "Bandera"} · Nivel ${item.tier}\n${item.members} miembros · ${item.online_members == null ? "conexión sin confirmar" : item.online_members + " en línea"}\n${coordinates}`;
+  if (kind === "flag") return `${groupName(item.name) || "Bandera"} · Nivel ${item.tier}\n${groupMemberCount(item.members)} · ${item.online_members == null ? "conexión sin confirmar" : item.online_members + " en línea"}\n${coordinates}`;
   const source = item.live ? "En vivo" : "Último registro hace " + age(item.age_seconds);
   return `${item.name || "Sin nombre"} · ${playerStatus(item)}\n${source}\n${coordinates}`;
 }
@@ -8732,8 +8745,8 @@ const globalSearch = (() => {
         }, () => showPlayers(query));
       }
       if (allowedView("groups")) {
-        group("Grupos", (state.data?.groups || []).filter((g) => matches(g.name) || matches(g.id)),
-          (g) => option("group:" + g.id, "layers", g.name || g.id, g.name && g.id,
+        group("Grupos", (state.data?.groups || []).filter((g) => matches(groupName(g.name)) || matches(g.id)),
+          (g) => option("group:" + g.id, "layers", groupName(g.name) || g.id, g.name && g.id,
             (origin) => openDetail("group", g.id, null, origin)));
       }
       if (allowedView("tasks")) {
@@ -9075,13 +9088,14 @@ function setup() {
   });
   $("#groups-tier").addEventListener("change", renderGroups);
   $("#groups-clear").addEventListener("click", () => {
-    groupQuery.value = $("#groups-tier").value = "";
+    resetGroupFilters();
     groupQuery.focus();
     renderGroups();
     filterGroups();
   });
   for (const node of $$(".group-log")) {
     node.querySelector(".group-kind").addEventListener("change", () => {
+      if (node.id === "groups-history") updateGroupClear();
       if (node.groupLog) renderGroupEvents(node.groupLog);
     });
     node.querySelector(".group-paging").addEventListener("click", (event) => {

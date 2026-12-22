@@ -23,6 +23,7 @@ from .. import audit
 from ..config import STEAM64_RE
 from ..identity import steam64_to_uid
 from ..sources import mapdata, serverlog
+from ..sources.groups import NAMELESS, visible_name
 from .config import CentralSpec
 
 SCHEMA = """
@@ -525,7 +526,9 @@ class PlayerHistory:
 
         `by` es quien lo hizo, si no fue el protagonista: otro jugador o `admin`.
         """
-        group = f'grupo "{name}"' if name else "grupo"
+        name = visible_name(name)
+        # «el grupo sin nombre», y no «el grupo "Grupo sin nombre"».
+        group = name.lower() if name == NAMELESS else f'grupo "{name}"' if name else "grupo"
         if kind == "left" and actor is not None:
             who = f'a "{actor["name"]}"' if actor["name"] else "a un miembro"
             return f"expulsó {who} del {group}"

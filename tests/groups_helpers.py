@@ -9,6 +9,8 @@ from .chatty_helpers import Clock
 
 GROUP = "grp_91322_91001_40817_000101"
 OTHER_GROUP = "grp_91322_91001_77123_000901"
+#: Lo que guarda el mod mientras el líder no le pone nombre al grupo.
+TEMP = "#TEMP#0001_1234567_421"
 
 
 def steam(number: int) -> str:

@@ -102,7 +102,8 @@ async function settle(page, id) {
     lists: "#entry-lists .entry-body > *", map: "#event-list li", bans: "#cf-ban-body tr", ranking: "#ranking-stat option",
   };
   await page.locator(ready[id]).first().waitFor({ state: "attached" });
-  if (id !== "chat") await page.waitForFunction(id => !document.getElementById("tab-" + id).matches('[aria-busy="true"]'), id);
+  // Tampoco puede estar cargando nada de dentro: el historial de Grupos se pide aparte.
+  if (id !== "chat") await page.waitForFunction(id => !document.querySelector(`#tab-${id}[aria-busy="true"], #tab-${id} [aria-busy="true"]`), id);
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 

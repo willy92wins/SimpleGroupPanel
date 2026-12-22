@@ -68,7 +68,7 @@ viejo; cada elemento: `id, at (ISO), not_before (ISO o null), kind, group_id, gr
   checked_at, members[{steam64, name}]`: el detalle enseña conectados y máximo permitido, desde cuándo, el pico y los miembros con enlace a su ficha. El grupo de la
   incidencia abre su ficha.
 - **G8. Filtrar por nivel.** `#groups-tier` ofrece los niveles que hay, en orden, y se suma a la búsqueda. Sin resultados: «Ningún grupo coincide con los filtros.». El nivel elegido aguanta aunque la siguiente
-  foto no traiga ningún grupo con él. `#groups-clear` «Limpiar filtros» quita los dos, deja el foco en el buscador y está apagado cuando no hay nada que limpiar. La búsqueda encuentra también al líder que no figura entre los
+  foto no traiga ningún grupo con él. `#groups-clear` «Limpiar filtros» los quita, junto con el tipo de cambio (G10), deja el foco en el buscador y está apagado cuando no hay nada que limpiar. La búsqueda encuentra también al líder que no figura entre los
   miembros. En la tableta, los tres controles miden 44 px de alto.
 
 ### Quién hizo cada cambio (A1 a A7, `autor.cjs`)
@@ -305,3 +305,28 @@ Las cuentas las prueba aparte `tests/test_compare_static.py`:
 - **Z4. Si una zona falla.** Se desmarca, un aviso la nombra y se puede volver a pedir. Desmarcar una que aún no ha llegado corta la petición, sin avisos. Con un catálogo de un mapa de otro tamaño no se ofrecen zonas y se dice por qué.
 - **Z5. En la historia y al cambiar de servidor.** En el modo historia no se pintan las zonas, ni salen las capas ni el buscador de coordenadas; las del puntero, sí. Al salir, las zonas vuelven. Al cambiar de servidor se olvidan las zonas, el punto y lo escrito.
 - **Panel local.** Sin central no hay Eventos ni varios servidores, pero el mapa hace lo mismo: ir a unas coordenadas, localizar a un jugador, quitar la marca y las zonas de botín.
+
+## 10. Grupos sin nombre, «Limpiar filtros» y avisos del historial (G9 a G11, `grupos-detalles.cjs`)
+
+Amplía la parte 2. Todo se comprueba a 1440 y a 360 px de ancho.
+
+- **G9. Grupo sin nombre.** Mientras el líder no le pone nombre, el mod guarda uno provisional que empieza por `#TEMP#`. El panel lo llama «Grupo sin nombre» en todas partes, como en el historial: la tabla de Grupos, la
+  ficha del grupo (también con «Grupo disuelto») y su «Volver a …», Jugadores y la ficha de un jugador, el mapa (la etiqueta de la bandera, lo que pone «Ver en el mapa» en el buscador y la historia de un jugador), el buscador
+  general, las incidencias y las órdenes de disolver y de sacar a un miembro. El nombre provisional no se lee en ningún sitio, ni en pantalla ni en las etiquetas que oye un lector de pantalla. Solo sale en «Ver datos» de una
+  incidencia, que enseña los datos tal cual. Los textos que ya vienen escritos del servidor (el título de una incidencia, la frase de un evento) no los cambia la interfaz.
+  - **Buscar encuentra por lo que se lee.** En Grupos, Jugadores, el mapa y el buscador general, «sin nombre» encuentra esos grupos y a su gente; «temp», no.
+  - **Disolver** pide escribir justo lo que enseña, «Grupo sin nombre», y manda al servidor el nombre guardado, que es con el que compara. Con cualquier otro texto no manda nada. Un grupo con nombre va como siempre.
+  - **Todos los grupos sin nombre se leen igual**, y disolver no tiene vuelta atrás: el diálogo dice además de quién es. «Se disolverá «Grupo sin nombre», de Ana (2 miembros).» Si el líder no tiene nombre, su Steam64; si no hay líder,
+    sin esa parte. Con un solo miembro, ahí y en la etiqueta de la bandera, se dice «1 miembro».
+- **G10. «Limpiar filtros» los limpia todos.** `#groups-clear` quita la búsqueda, el nivel y el tipo de cambio (`#groups-history .group-kind`), y deja el foco en el buscador. Se enciende en cuanto hay uno de los tres puesto, también si
+  el tipo es el único, y se apaga cuando no queda ninguno, también si se quita a mano. Al cambiar de servidor no queda ninguno puesto; cuando solo llegan
+  datos nuevos, siguen como estaban.
+  - El filtro de la ficha de un grupo (`#group-history .group-kind`) va por su cuenta: ni enciende ese botón ni se limpia con él.
+  - Sin coincidencias, el historial dice «Ningún cambio coincide con la búsqueda.» si solo se ha buscado, y «Ningún cambio coincide con los filtros.» si hay un tipo elegido, con búsqueda o sin ella; en la ficha, igual. Si quedan
+    páginas, sigue avisando de que solo ha mirado en lo cargado (P9).
+- **G11. Los avisos van en la zona viva y los botones, fuera.** Cada historial (`#groups-history` y `#group-history`) tiene una zona `role="status"`, siempre la misma, que está en la página desde el principio. Ahí van «Cargando historial…»,
+  «No se pudo cargar el historial.», «No hay cambios registrados desde …» y «Este servidor no ofrece historial de grupos.». «Ver más cambios» y «Reintentar» van fuera de cualquier zona viva: un lector de pantalla oye el aviso, no los
+  botones. La zona viva no se esconde cuando está vacía: con `display: none` o `hidden` sale del árbol de accesibilidad y el siguiente aviso no se oye. A la vista no cambia nada: el aviso y su botón siguen en la misma línea si
+  caben, «Ver más cambios» sigue en el centro, y sin avisos ni botones no queda un hueco. El foco se comporta como hasta ahora.
+  - **Reintentar se nota.** Al pulsarlo, el aviso pasa a «Cargando historial…» hasta que llega la respuesta, y el botón y el foco siguen donde estaban. Si vuelve a fallar, sale otra vez «No se pudo cargar el historial.» y un lector de
+    pantalla lo oye. Igual si lo que falló fue «Ver más cambios», con los cambios que ya había a la vista.

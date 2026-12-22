@@ -37,6 +37,7 @@ import urllib.request
 from typing import Any, Mapping
 
 from .. import users as users_mod
+from ..sources.groups import visible_name
 from .chat import BOT_CHANNEL, BOT_ID, BOT_NAME, mention_ids
 from .chatty import MAX_FILTER_CHANNELS
 from .tasks import COLUMNS, PANEL_BOARD_ID
@@ -1059,6 +1060,11 @@ class NexoBot:
             return {"error": f"servidor desconocido: {server_id!r}"}
         snap = self.central.store.latest(server_id)
         status = self.central.server_status(server_id)
+        incidents = self.central.store.agent_incidents(server_id)
+        for incident in incidents:
+            details = incident["details"]
+            if isinstance(details.get("group_name"), str):
+                details["group_name"] = visible_name(details["group_name"])
         base: dict[str, Any] = {
             "server_id": server_id,
             "name": spec.name,
@@ -1066,7 +1072,7 @@ class NexoBot:
             "status": status,
             "online_players": [],
             "groups": [],
-            "open_incidents": self.central.store.agent_incidents(server_id),
+            "open_incidents": incidents,
             "bans": None,
         }
         if snap is None:
@@ -1083,7 +1089,7 @@ class NexoBot:
         base["groups"] = [
             {
                 "id": str(group.get("id") or ""),
-                "name": str(group.get("name") or ""),
+                "name": visible_name(str(group.get("name") or "")),
                 "members": int(group.get("member_count") or 0),
                 "members_online": int(group.get("members_online") or 0),
             }

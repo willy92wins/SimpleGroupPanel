@@ -31,13 +31,16 @@ from sgpanel.central.chat import BOT_ID
 from sgpanel.central.nexobot import DEFAULT_AGENT_TEXT, NexoBot, UrllibNexoBotTransport
 
 from .central_helpers import (
+    T0,
     central_client,
     make_central_config,
     post,
     principal,
     wait_until,
 )
+from .chatty_helpers import Clock
 from .conftest import make_config
+from .groups_helpers import GROUP, OTHER_GROUP, TEMP, SnapshotBench, group_row, member
 
 
 # -- servidor HTTP falso ---------------------------------------------------
@@ -334,6 +337,44 @@ def test_tool_error_returns_to_the_model(tmp_path: Path) -> None:
         item for item in server.requests[1]["body"]["messages"] if item.get("role") == "tool"
     ]
     assert "ruta no permitida" in json.loads(tool_messages[0]["content"])["error"]
+
+
+def test_groups_nobody_has_named_yet_reach_the_model_without_their_placeholder(tmp_path: Path) -> None:
+    flag = {
+        "id": 7,
+        "kind": "flag_expiring",
+        "severity": "warning",
+        "title": "La bandera de Grupo sin nombre caduca en 2 h y no hay miembros conectados",
+        "opened_at": "2027-01-15T08:00:00Z",
+        "details": {"group_id": GROUP, "group_name": TEMP, "hours_left": 2.0},
+    }
+    with model_server() as server:
+        server.replies.extend(
+            [tool_call("server_state", {"server_id": "nexo-1"}), content("Hay un grupo sin nombre.")]
+        )
+        cfg = _cfg(tmp_path, server)
+        clock = Clock(T0)
+        with central_client(cfg, principal(owner=True), clock=clock) as client:
+            named = group_row([member(2)], group_id=OTHER_GROUP, name="Los Lobos")
+            SnapshotBench(client, cfg, clock).snapshot(
+                group_row([member(1)], name=TEMP), named, incidents=[flag]
+            )
+            _send(client, "@NexoBot qué grupos hay")
+            _wait_bot(client)
+            stored = client.get("/api/servers/nexo-1/incidents").json()["incidents"]
+
+    answer = next(
+        item["content"] for item in server.requests[1]["body"]["messages"] if item.get("role") == "tool"
+    )
+    state = json.loads(answer)
+    assert [(item["id"], item["name"]) for item in state["groups"]] == [
+        (GROUP, "Grupo sin nombre"),
+        (OTHER_GROUP, "Los Lobos"),
+    ]
+    assert state["open_incidents"][0]["details"] == {**flag["details"], "group_name": "Grupo sin nombre"}
+    assert "#TEMP#" not in answer
+    # Solo cambia lo que lee el modelo: la bandeja sigue sirviendo el dato guardado.
+    assert stored[0]["details"] == flag["details"]
 
 
 # -- topes y errores -------------------------------------------------------

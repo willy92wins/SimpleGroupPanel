@@ -22,6 +22,7 @@ from sgpanel.sources import adminqueue
 
 from .conftest import STEAM64, api_post, logged_client, make_config
 from .fakemod import GROUP_ID, GROUP_NAME, FakeMod
+from .groups_helpers import TEMP
 
 PLAYER_UID = STEAM64  # m_PlayerUID del mod = identity.GetPlainId() = Steam64
 
@@ -187,6 +188,19 @@ def test_wrong_confirm_name_is_400(tmp_path: Path, profile_copy: Path):
         for wrong in ("nexo", "", "Nexo "):
             response = api_post(client, f"/api/groups/{GROUP_ID}/dissolve", {"confirm_name": wrong})
             assert response.status_code == 400
+    assert not list(adminqueue.inbox_dir(profile_copy).glob("*.json"))
+
+
+def test_a_group_named_with_the_dialog_open_is_not_dissolved(tmp_path: Path, profile_copy: Path):
+    """El líder le pone nombre mientras el administrador confirma con el de antes."""
+    FakeMod(profile_copy)
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    with logged_client(cfg) as client:
+        response = api_post(client, f"/api/groups/{GROUP_ID}/dissolve", {"confirm_name": TEMP})
+    assert response.status_code == 400
+    assert response.json()["error"] == (
+        "El grupo ha cambiado de nombre y no se ha disuelto. Cierra este diálogo y vuelve a abrirlo."
+    )
     assert not list(adminqueue.inbox_dir(profile_copy).glob("*.json"))
 
 

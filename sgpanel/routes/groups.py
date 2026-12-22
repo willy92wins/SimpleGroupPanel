@@ -34,7 +34,11 @@ async def api_group_dissolve(
         return order_error("grupo desconocido en groups.json", 404)
     confirm_name = body.get("confirm_name")
     if not isinstance(confirm_name, str) or confirm_name != group.name:
-        return order_error("confirm_name no coincide con el nombre exacto del grupo", 400)
+        return order_error(
+            "El grupo ha cambiado de nombre y no se ha disuelto. "
+            "Cierra este diálogo y vuelve a abrirlo.",
+            400,
+        )
     return enqueue_order("dissolve_group", group, "", request, principal)
 
 

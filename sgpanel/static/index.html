@@ -309,7 +309,10 @@
       <article id="groups-history" class="card group-log" aria-labelledby="groups-history-title" hidden>
         <div class="card-bar"><h2 id="groups-history-title" tabindex="-1"><span data-icon="clock"></span>Historial de grupos</h2><select class="group-kind" aria-label="Filtrar cambios"><option value="">Todos</option><option value="members">Miembros</option><option value="flag">Bandera</option></select><span class="meta" data-local-zone></span></div>
         <div class="group-events"></div>
-        <div class="group-paging" role="status"></div>
+        <div class="group-footer">
+          <div class="group-status" role="status"></div>
+          <div class="group-paging"></div>
+        </div>
       </article>
       <article class="card"><div class="card-bar"><h2><span data-icon="sliders"></span>Configuración del mod</h2></div><dl class="config-grid" id="modconfig"></dl><p id="config-note" class="card-note">Cargando configuración…</p></article>
     </section>
@@ -1102,7 +1105,10 @@
     <section id="group-history" class="group-log" aria-labelledby="group-history-title" hidden>
       <div class="group-log-heading"><h3 id="group-history-title" tabindex="-1"><span data-icon="clock"></span>Historial del grupo</h3><select class="group-kind" aria-label="Filtrar cambios"><option value="">Todos</option><option value="members">Miembros</option><option value="flag">Bandera</option></select></div>
       <div class="group-events"></div>
-      <div class="group-paging" role="status"></div>
+      <div class="group-footer">
+        <div class="group-status" role="status"></div>
+        <div class="group-paging"></div>
+      </div>
     </section>
     <div id="player-sections" hidden>
       <div id="player-tabs" class="detail-tabs" role="tablist" aria-label="Ficha del jugador">

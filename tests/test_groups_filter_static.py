@@ -1,4 +1,5 @@
-"""Tabla de Grupos: la búsqueda y el nivel filtran juntos, y el contador dice cuántos se ven."""
+"""Vista Grupos: la búsqueda y el nivel filtran juntos la tabla, el contador dice cuántos se ven y «Limpiar filtros» los
+quita todos, también el tipo de cambio del historial."""
 
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ BODY = """
   state.data = { groups: data.groups, health: {} };
   $("#group-query").value = data.text;
   $("#groups-tier").value = data.tier;
+  $("#groups-history .group-kind").value = data.kind;
   renderGroups();
   const html = $("#groups-body").innerHTML;
   return {
@@ -53,8 +55,8 @@ BODY = """
 """
 
 
-def table(tmp_path: Path, text: str = "", tier: str = "", groups: list[dict[str, Any]] | None = GROUPS) -> dict[str, Any]:
-    return run(tmp_path, BODY, {"groups": groups, "text": text, "tier": tier})
+def table(tmp_path: Path, text: str = "", tier: str = "", groups: list[dict[str, Any]] | None = GROUPS, kind: str = "") -> dict[str, Any]:
+    return run(tmp_path, BODY, {"groups": groups, "text": text, "tier": tier, "kind": kind})
 
 
 def test_without_filters_every_group_shows(tmp_path: Path) -> None:
@@ -104,3 +106,87 @@ def test_a_group_without_a_tier_does_not_break_the_list(tmp_path: Path) -> None:
     groups = [*GROUPS, group("raro", "Raro", None, ANA, ANA)]
     assert table(tmp_path, groups=groups)["tiers"] == ["", "1", "2", "3"]
     assert "raro" not in table(tmp_path, "", "1", groups)["ids"]
+
+
+def test_the_kind_of_change_counts_as_a_filter_but_leaves_the_table_alone(tmp_path: Path) -> None:
+    out = table(tmp_path, kind="members")
+    assert out["clear"], "con solo el tipo puesto, «Limpiar filtros» tiene que poder pulsarse"
+    assert (out["count"], len(out["ids"])) == ("4", 4), "la tabla no se filtra por el tipo de cambio"
+    assert table(tmp_path, "hugo", "2", kind="flag")["ids"] == ["norte"]
+
+
+CONTROLS = """
+  const on = {}, kind = $("#groups-history .group-kind"), filters = [$("#group-query"), $("#groups-tier"), kind];
+  for (const selector of ["#groups-clear", "#groups-history .group-kind", "#group-history .group-kind"]) {
+    $(selector).addEventListener = (type, handler) => { on[selector + " " + type] = handler; };
+  }
+  for (const id of ["groups-history", "group-history"]) $("#" + id).id = id;
+  document.querySelectorAll = (selector) => selector === ".group-log" ? [$("#groups-history"), $("#group-history")] : [];
+  refresh = () => {};
+  setup();
+  state.data = { groups: data.groups, health: { groups: { status: "ok" } } };
+  const off = () => $("#groups-clear").disabled, out = {};
+  renderGroups();
+  out.rest = off();
+  $("#group-history .group-kind").value = "flag";
+  on["#group-history .group-kind change"]();
+  out.card = off();
+  kind.value = "flag";
+  on["#groups-history .group-kind change"]();
+  out.kind = off();
+  $("#group-query").value = "hugo";
+  $("#groups-tier").value = "2";
+  on["#groups-clear click"]();
+  return { ...out, cleared: filters.map((item) => item.value), after: off(), left: $("#group-history .group-kind").value };
+"""
+
+
+def test_the_button_follows_the_kind_and_takes_it_away(tmp_path: Path) -> None:
+    out = run(tmp_path, CONTROLS, {"groups": GROUPS})
+    assert out["rest"] is True and out["card"] is True, "el tipo de la ficha de un grupo no es un filtro de la vista"
+    assert out["kind"] is False, "el botón se enciende al elegir el tipo, sin esperar a la siguiente actualización"
+    assert (out["cleared"], out["after"]) == (["", "", ""], True)
+    assert out["left"] == "flag", "«Limpiar filtros» no toca la ficha de un grupo"
+
+
+SWITCH = """
+  servers = [{ id: "nexo-1", name: "Uno" }, { id: "nexo-2", name: "Dos" }];
+  server = servers[0];
+  const filters = [$("#group-query"), $("#groups-tier"), $("#groups-history .group-kind")];
+  for (const filter of filters) filter.value = "1";
+  selectServer("nexo-2");
+  return [server.id, ...filters.map((filter) => filter.value)];
+"""
+
+
+def test_another_server_starts_without_filters(tmp_path: Path) -> None:
+    assert run(tmp_path, SWITCH) == ["nexo-2", "", "", ""]
+
+
+HISTORY = """
+  $("#group-query").value = data.text;
+  const node = $(data.card ? "#group-history" : "#groups-history");
+  node.querySelector(".group-kind").value = data.kind;
+  const joined = { id: 1, at: "2026-12-22T09:00:00Z", kind: "joined", group_id: "norte", group_name: "Los del Norte",
+    steam64: data.who, name: "Berto", data: {} };
+  renderGroupEvents({ node, id: data.card ? "norte" : "", items: [joined], before: data.more });
+  return node.querySelector(".group-events").innerHTML;
+"""
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "card", "says"),
+    [("zzz", "", False, "la búsqueda"), ("", "flag", False, "los filtros"), ("zzz", "flag", False, "los filtros"), ("zzz", "members", False, "los filtros"),
+     # En la ficha de un grupo no hay búsqueda: aunque la de la vista tenga texto, ahí no cuenta.
+     ("", "flag", True, "los filtros"), ("zzz", "flag", True, "los filtros")],
+)
+def test_without_matches_the_history_blames_the_right_filter(tmp_path: Path, text: str, kind: str, card: bool, says: str) -> None:
+    more, all_loaded = (run(tmp_path, HISTORY, {"text": text, "kind": kind, "card": card, "who": BERTO[0], "more": before}) for before in (9, None))
+    assert f"Ningún cambio coincide con {says}." in more and "Solo se ha buscado en lo cargado." in more
+    assert f"Ningún cambio coincide con {says}." in all_loaded and "lo cargado" not in all_loaded
+
+
+def test_changes_that_match_are_shown(tmp_path: Path) -> None:
+    for text, kind, card in [("berto", "", False), ("", "members", False), ("zzz", "", True)]:
+        html = run(tmp_path, HISTORY, {"text": text, "kind": kind, "card": card, "who": BERTO[0], "more": None})
+        assert 'data-event-id="1"' in html and "Ningún cambio" not in html

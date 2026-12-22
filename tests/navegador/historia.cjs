@@ -158,7 +158,7 @@ async function waitHistory(p) {
       const panel = document.querySelector("#map-history");
       const status = document.querySelector("#history-status");
       return !!panel && !panel.hidden && (document.querySelectorAll('#history-sessions button:not([data-session="all"])').length > 0 ||
-        (!!status && !status.hidden && status.textContent.trim().length > 0));
+        (!!status && !status.hidden && !/^(Cargando|$)/.test(status.textContent.trim())));
     });
     return ok;
   });
