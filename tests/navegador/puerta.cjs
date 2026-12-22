@@ -10,7 +10,7 @@ const ROOT = path.join(__dirname, "../.."), STATIC = path.join(ROOT, "sgpanel/st
 const args = process.argv.slice(2), old = args.includes("--viejo") || Boolean(process.env.VIEJO), only = args.filter((a) => a !== "--viejo");
 
 // En cuántos trozos se parte cada prueba, con las más largas primero para que no quede una sola al final.
-const TESTS = { comparar: 4, historia: 5, "ronda-historia": 3, ronda: 3, refresco: 4, movil: 4, grupos: 3, zonas: 2, viejos: 1, mapa: 1, humo: 1, hora: 1, logo: 1 };
+const TESTS = { comparar: 4, historia: 5, "ronda-historia": 3, ronda: 3, refresco: 4, movil: 4, grupos: 3, autor: 2, zonas: 2, viejos: 1, mapa: 1, humo: 1, hora: 1, logo: 1 };
 // Miden tiempo de procesador: van al final y de una en una, y enseñan siempre lo que han medido.
 const ALONE = ["mapa_peso", "historia_peso"];
 

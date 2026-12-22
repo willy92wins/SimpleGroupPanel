@@ -71,6 +71,60 @@ viejo; cada elemento: `id, at (ISO), not_before (ISO o null), kind, group_id, gr
   foto no traiga ningún grupo con él. `#groups-clear` «Limpiar filtros» quita los dos, deja el foco en el buscador y está apagado cuando no hay nada que limpiar. La búsqueda encuentra también al líder que no figura entre los
   miembros. En la tableta, los tres controles miden 44 px de alto.
 
+### Quién hizo cada cambio (A1 a A7, `autor.cjs`)
+
+Con los eventos encendidos en el mod, el central completa las filas del historial con quién hizo cada cambio y por qué. Sin ellos, las filas son las que el panel deduce comparando fotos de los grupos.
+Todo lo de G1 a G8 sigue valiendo. Lo que se añade a los datos:
+
+- `data.by`: quién lo hizo. Es `{steam64, name}` (el nombre puede ser `""`), `"admin"` (una orden del panel), `"system"` (el propio mod) o no está (no se sabe).
+- `data.reason` y `data.how`: el motivo. Pueden no estar.
+- `flag_raised` y `flag_lowered`: `data.percent_from` y `data.percent_to` (de 0 a 100; pueden no estar). `data.from` y `data.to` pueden ser `null`.
+- `renamed`: `data.from` puede ser `""`, el primer nombre del grupo. Un grupo que aún no tiene nombre trae uno provisional que empieza por `#TEMP#`.
+- `/state` trae `group_history_rev` (número), que cambia cuando el mod completa o añade algo en el historial, aunque la foto de los grupos sea igual. Un central anterior no lo trae.
+- Las filas vienen de la más nueva a la más vieja por `at`, que puede llevar milésimas, y a igual hora por `id`. Los `id` no van en el orden de las fechas: un evento que llega tarde trae un `id` alto y una hora
+  anterior. `next_before` es una marca opaca (un texto) que se devuelve tal cual en `before`.
+
+**A1. Frases.** Ana y Berto son enlaces a su ficha.
+
+| `kind` | datos | frase |
+|---|---|---|
+| `created` | `how: "claimed"` | Ana reclamó una bandera abandonada y creó el grupo. |
+| `created` | lo demás | Ana puso la bandera y creó el grupo. |
+| `renamed` | `by` una persona, `from` vacío o provisional | Ana le puso nombre al grupo: «Los Lobos». |
+| `renamed` | sin `by`, `from` vacío o provisional | El grupo ya tiene nombre: «Los Lobos». |
+| `renamed` | lo demás | El nombre cambió de «Lobos» a «Los Lobos». |
+| `joined` | — | Berto entró en el grupo. |
+| `left` | `reason: "kicked"`, `by` una persona | Ana expulsó a Berto del grupo. |
+| `left` | `reason: "kicked"`, sin `by` | Expulsaron a Berto del grupo. |
+| `left` | `by: "admin"` | Un administrador sacó a Berto del grupo. |
+| `left` | lo demás | Berto salió del grupo. |
+| `leader` | `reason: "transferred"` | Ana cedió el liderazgo a Berto. (Ana es `from`.) |
+| `leader` | lo demás | Berto es ahora líder del grupo en lugar de Ana. |
+| `tier` | `by` una persona | Ana mejoró la bandera del nivel 1 al 2. |
+| `tier` | lo demás | La bandera subió del nivel 1 al 2. |
+| `flag_raised`, `flag_lowered` | `by` una persona | Ana subió la bandera del 40 % al 100 %. Caduca el … · Ana bajó la bandera del 100 % al 60 %. Caduca el … |
+| `flag_raised`, `flag_lowered` | `by: "system"` | La bandera subió del 0 % al 100 %. Caduca el … · La bandera bajó del 100 % al 5 %. Caduca el … |
+| `flag_raised`, `flag_lowered` | lo demás | Subieron la bandera. Caduca el … · Bajaron la bandera. Caduca el … |
+| `dissolved` | `reason: "leader_destroy"` o `"flag_deleted"`, `by` una persona | Ana destruyó la bandera y disolvió el grupo. |
+| `dissolved` | `reason: "admin"` | Un administrador disolvió el grupo. |
+| `dissolved` | `reason: "flag_deleted"`, `by` no es una persona | Se disolvió el grupo: su bandera caducó o la destruyeron. |
+| `dissolved` | `reason: "orphan"` o `"stale"` | Se disolvió el grupo: ya no tenía bandera. |
+| `dissolved` | `reason: "last_member"` | Se disolvió el grupo al quedarse sin miembros. |
+| `dissolved` | lo demás | Se disolvió el grupo. |
+
+«Un administrador» va en `<strong>`: es quien lo hizo y pesa lo mismo que el nombre de un jugador, pero no es un enlace. Sin porcentajes, la frase de la bandera va sin ellos («Ana subió la bandera. Caduca el …»); sin `to`,
+no dice cuándo caduca. Una persona sin nombre sale con su Steam64.
+
+- **A2. Sin datos del mod.** Una fila sin `by`, sin `reason` y sin `how` se lee con la frase de «lo demás». Un `by`, `reason` o `how` que no esté en la tabla no se enseña ni rompe nada.
+- **A3. Nombre provisional.** En el historial, un grupo que empieza por `#TEMP#` se llama «Grupo sin nombre». El texto `#TEMP#` no se ve nunca.
+- **A4. Se completa solo.** Si cambia `group_history_rev`, los historiales a la vista vuelven a pedir su primera página, aunque la foto sea igual, y enseñan la fila completa. Si no cambia nada, no se pide nada.
+- **A5. Por fecha y sin huecos.** El orden es siempre el del servidor. Un evento que llega tarde se coloca en su sitio, no arriba. «Ver más cambios» añade sin repetir y deja el foco en la primera fila añadida.
+  Cuando la lista se pone al día, la primera página nueva manda en su tramo: lo cargado que caía ahí y ya no viene (el mod le puso su hora buena, de antes) se quita, y sale con su página. Lo que hay detrás se conserva solo si
+  la página nueva enlaza con ello. Si han llegado tantos cambios que no enlaza, se quita también y «Ver más cambios» sigue desde la página nueva: ni huecos en medio de la lista ni clics que no traen nada. Un clic en «Ver más
+  cambios» mientras la lista se pone al día no se pierde: la página siguiente llega en cuanto acaba.
+- **A6. Buscar.** La búsqueda de Grupos (G2) encuentra también por quien lo hizo, por nombre o por Steam64. No encuentra filas por un texto que no enseñan: «sin nombre» no saca un grupo que ya lo tiene.
+- **A7. Seguro y a mano.** Los nombres se escapan. Quien lo hizo se abre con ratón, con el dedo y con teclado. A 360 px no se sale nada.
+
 ## 3. Historia de un jugador en el mapa (`historia.cjs`)
 
 Datos: `GET /api/servers/{id}/players/{steam64}/history?since=&until=` (permiso `map.view`; horas en epoch, segundos):
