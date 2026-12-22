@@ -10,3 +10,4 @@ build/work/
 build/.venv-build/
 *.egg-info/
 build/lib/
+node_modules/

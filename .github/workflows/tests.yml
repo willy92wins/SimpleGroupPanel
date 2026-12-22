@@ -27,3 +27,42 @@ jobs:
       - name: Sintaxis del front
         shell: bash
         run: for f in sgpanel/static/*.js; do node --check "$f"; done
+
+  # La interfaz en un navegador de verdad (tests/navegador). Va aparte de pytest, a la vez, y acaba mucho antes.
+  navegador:
+    name: navegador (${{ matrix.nombre }})
+    # Windows: la interfaz usa sus fuentes, y con otras cambian las medidas.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nombre: de hoy
+            viejo: ""
+          - nombre: Safari 16.4
+            viejo: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tests/navegador/package-lock.json
+      - name: Instalar
+        run: python -m pip install -e ".[test]"
+      - name: Instalar el navegador
+        # package-lock.json fija la versión de Playwright, y Playwright la de Chromium.
+        shell: bash
+        run: |
+          npm ci --prefix tests/navegador --ignore-scripts
+          npm run --prefix tests/navegador navegador
+      - name: Puerta
+        run: node tests/navegador/puerta.cjs
+        env:
+          VIEJO: ${{ matrix.viejo }}

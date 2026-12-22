@@ -1,0 +1,1895 @@
+{
+ "GET /api/icons": {
+  "status": 200,
+  "body": {
+   "classes": []
+  }
+ },
+ "GET /api/me": {
+  "status": 200,
+  "body": {
+   "steam64": "",
+   "name": "",
+   "dayz_name": "",
+   "steam_name": "",
+   "avatar_url": "",
+   "owner": true,
+   "perms": [
+    "audit.view",
+    "chat.use",
+    "chatty.manage",
+    "chatty.view",
+    "groups.manage",
+    "incidents.manage",
+    "incidents.view",
+    "inventory.edit",
+    "inventory.view",
+    "map.view",
+    "perms.grant",
+    "players.ban",
+    "players.kick",
+    "players.notes",
+    "players.reset",
+    "players.view",
+    "priority.manage",
+    "social.badge",
+    "social.moderate",
+    "social.official",
+    "tasks.edit",
+    "tasks.view",
+    "users.view",
+    "whitelist.manage"
+   ],
+   "alts": [],
+   "session": {
+    "session_id": "dddddddddddddddd",
+    "created_at": 1797890720.6806242,
+    "idle_minutes": 43200,
+    "absolute_hours": 720
+   },
+   "cftools": false
+  }
+ },
+ "GET /api/servers": {
+  "status": 200,
+  "body": {
+   "servers": [
+    {
+     "id": "nexo-1",
+     "name": "Nexo Chernarus",
+     "map": "chernarusplus",
+     "agent_id": "agent-a",
+     "agent_version": "2.0.0a20",
+     "seq": 92,
+     "sent_at": "2026-12-21T22:09:16Z",
+     "last_snapshot_at": "2026-12-20T23:30:47Z",
+     "age_seconds": 2.1,
+     "status": "online",
+     "fps": {
+      "avg": 58.3,
+      "min": 41
+     },
+     "world_size": 15360,
+     "heartbeat": "online",
+     "counts": {
+      "players": 2,
+      "online": 1,
+      "groups": 1
+     },
+     "incidents": {
+      "open_critical": 2,
+      "open_warning": 0,
+      "open_info": 0
+     }
+    },
+    {
+     "id": "nexo-2",
+     "name": "Nexo Livonia",
+     "map": "chernarusplus",
+     "agent_id": "agent-b",
+     "agent_version": "2.0.0a20",
+     "seq": 92,
+     "sent_at": "2026-12-21T22:09:16Z",
+     "last_snapshot_at": "2026-12-20T23:30:47Z",
+     "age_seconds": 2.3,
+     "status": "online",
+     "fps": {
+      "avg": 58.3,
+      "min": 41
+     },
+     "world_size": 15360,
+     "heartbeat": "online",
+     "counts": {
+      "players": 2,
+      "online": 1,
+      "groups": 1
+     },
+     "incidents": {
+      "open_critical": 0,
+      "open_warning": 0,
+      "open_info": 0
+     }
+    }
+   ]
+  }
+ },
+ "GET /api/tasks/mentions": {
+  "status": 200,
+  "body": {
+   "unread": 0,
+   "items": []
+  }
+ },
+ "GET /api/social/alerts/count": {
+  "status": 200,
+  "body": {
+   "unread": 0
+  }
+ },
+ "GET /api/chat/unread": {
+  "status": 200,
+  "body": {
+   "mentions": 0,
+   "last_read_id": 0,
+   "latest_id": 0,
+   "unread": {
+    "admins": 0,
+    "nexobot": 0
+   }
+  }
+ },
+ "GET /api/servers/nexo-1/state": {
+  "status": 200,
+  "body": {
+   "now": 1797890956.8721728,
+   "health": {
+    "groups": {
+     "status": "ok",
+     "source": "C:\\DayZServer\\profiles\\groups.json",
+     "error": "",
+     "corrupt_marker": false,
+     "red": false
+    },
+    "vehicles": {
+     "status": "ok",
+     "error": ""
+    },
+    "rcon": {
+     "ok": false,
+     "error": "RCon no responde en 127.0.0.1:1: [WinError 10054] Se ha forzado la interrupción de una conexión existente por el host remoto",
+     "players": 0
+    },
+    "players_db": {
+     "ok": true,
+     "error": "",
+     "rows": 1
+    },
+    "adm": {
+     "status": "ok",
+     "file": "sample.ADM",
+     "last_event": "2026-12-03T18:31:18",
+     "age_seconds": 1571878.9,
+     "error": ""
+    },
+    "identities": {
+     "ok": null,
+     "matched": 0,
+     "checked": 0,
+     "text": "sin confirmar: RCon caído y sin players.json fresco (en línea según el latido: 1)"
+    },
+    "online_source": "slplayers",
+    "slplayers": {
+     "status": "missing",
+     "players": 0,
+     "identities": 0
+    },
+    "map": {
+     "world_size": 15360,
+     "world": "chernarusplus",
+     "warning": ""
+    },
+    "server": {
+     "status": "online",
+     "state": "running",
+     "seq": 400,
+     "ts_utc": "2099-01-01T00:00:00Z",
+     "age_s": 0,
+     "uptime_s": 14400,
+     "fps_avg": 58.3,
+     "fps_min": 41,
+     "players": 1,
+     "identities": 1,
+     "world": "chernarusplus",
+     "interval_s": 10,
+     "error": ""
+    },
+    "reset_mode": "delete",
+    "server_time": "2026-12-21T23:09:16"
+   },
+   "players": [
+    {
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "steam64": "76561190000000001",
+     "name": "Dev",
+     "group_id": "grp_167104_167104_96732_000001",
+     "group_name": "Nexo",
+     "role": "leader",
+     "join_uptime_ms": 167104,
+     "alive": 0,
+     "in_players_db": true,
+     "adm_name": "TestPlayerA",
+     "online": false,
+     "online_since": null,
+     "position": [
+      4319,
+      4915,
+      266.8
+     ],
+     "last_event": {
+      "kind": "disconnected",
+      "at": "2026-12-20T23:30:47Z",
+      "text": "has been disconnected",
+      "position": [
+       4319,
+       4915,
+       266.8
+      ]
+     },
+     "dead": true,
+     "dayz_name": "Dev",
+     "steam_name": "Ana",
+     "avatar_url": "",
+     "notes": {
+      "notes": "",
+      "twitch": "",
+      "alias": "",
+      "updated_at": null,
+      "updated_by": null
+     },
+     "can_edit_notes": true
+    },
+    {
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "steam64": "76561190000000002",
+     "name": "Berto",
+     "group_id": "",
+     "group_name": "",
+     "role": "",
+     "join_uptime_ms": 167104,
+     "alive": 0,
+     "in_players_db": true,
+     "adm_name": "TestPlayerA",
+     "online": true,
+     "online_since": "2026-07-20T22:30:47Z",
+     "position": [
+      4319,
+      4915,
+      266.8
+     ],
+     "last_event": {
+      "kind": "disconnected",
+      "at": "2026-12-20T23:30:47",
+      "text": "has been disconnected",
+      "position": [
+       4319,
+       4915,
+       266.8
+      ]
+     },
+     "dead": true,
+     "dayz_name": "Berto",
+     "steam_name": "",
+     "avatar_url": "",
+     "notes": {
+      "notes": "",
+      "twitch": "",
+      "alias": "",
+      "updated_at": null,
+      "updated_by": null
+     },
+     "can_edit_notes": true
+    }
+   ],
+   "groups": [
+    {
+     "id": "grp_167104_167104_96732_000001",
+     "name": "Nexo",
+     "leader_uid": "76561190000000001",
+     "leader_name": "Dev",
+     "members": [
+      {
+       "steam64": "76561190000000001",
+       "name": "Dev",
+       "join_uptime_ms": 167104,
+       "online": false
+      }
+     ],
+     "member_count": 1,
+     "members_online": 0,
+     "tier": 3,
+     "deployed_count": 0,
+     "deploy_limit": 16,
+     "garden_plot_count": 0,
+     "vehicles": 4,
+     "storage": null,
+     "flag_position": [
+      12913.6787109375,
+      5.233400344848633,
+      9299.7041015625
+     ],
+     "flag_expires_at": 0
+    }
+   ],
+   "config": {
+    "m_ConfigVersion": 5,
+    "m_MaxGroupSize": 6,
+    "m_TierDeployLimits": [
+     8,
+     12,
+     16
+    ],
+    "m_BuildRadiusMeters": 30,
+    "m_TerritoryRadiusMeters": 500,
+    "m_InviteDurationSeconds": 10,
+    "m_MaxGardenPlotsPerFlag": 3,
+    "m_ValidationTickSeconds": 60,
+    "m_RecalibrationIntervalSeconds": 1800,
+    "m_GroupNameMaxLength": 24,
+    "hot_reload": false,
+    "note": "El mod carga config.json al arrancar; no hay hot reload: los cambios requieren reiniciar el servidor.",
+    "available": true
+   },
+   "storage_meta": {
+    "written_at": "",
+    "scan_interval_s": null,
+    "scope": "",
+    "available": false
+   },
+   "admin_channel": {
+    "alive": false,
+    "reason": "storagelogger: el mod no escribe status.json: activa m_AdminQueueEnabled en config.json del mod; simplegroup: no existe la carpeta admin del mod: activa m_AdminQueueEnabled en config.json del mod",
+    "poll_seconds": null,
+    "age_seconds": null,
+    "version": null,
+    "actions": [],
+    "mod": null,
+    "channels": {
+     "storagelogger": {
+      "alive": false,
+      "reason": "el mod no escribe status.json: activa m_AdminQueueEnabled en config.json del mod",
+      "poll_seconds": null,
+      "age_seconds": null,
+      "version": null,
+      "actions": [],
+      "mod": "storagelogger"
+     },
+     "simplegroup": {
+      "alive": false,
+      "reason": "no existe la carpeta admin del mod: activa m_AdminQueueEnabled en config.json del mod",
+      "poll_seconds": null,
+      "age_seconds": null,
+      "version": null,
+      "actions": [],
+      "mod": "simplegroup"
+     }
+    }
+   },
+   "admin_channels": {
+    "storagelogger": {
+     "alive": false,
+     "reason": "el mod no escribe status.json: activa m_AdminQueueEnabled en config.json del mod",
+     "poll_seconds": null,
+     "age_seconds": null,
+     "version": null,
+     "actions": [],
+     "mod": "storagelogger"
+    },
+    "simplegroup": {
+     "alive": false,
+     "reason": "no existe la carpeta admin del mod: activa m_AdminQueueEnabled en config.json del mod",
+     "poll_seconds": null,
+     "age_seconds": null,
+     "version": null,
+     "actions": [],
+     "mod": "simplegroup"
+    }
+   },
+   "counts": {
+    "players": 2,
+    "groups": 1,
+    "online": 1
+   },
+   "incidents": {
+    "open_critical": 2,
+    "open_warning": 0,
+    "open_info": 0
+   },
+   "server_id": "nexo-1",
+   "server_name": "Nexo Chernarus",
+   "status": "online"
+  }
+ },
+ "GET /api/servers/nexo-1/cftools/info": {
+  "status": 200,
+  "body": {
+   "configured": false,
+   "uptime_s": null,
+   "gametime": null,
+   "next_restart_utc": null
+  }
+ },
+ "GET /api/servers/nexo-1/cftools/bans-online": {
+  "status": 200,
+  "body": {
+   "configured": true,
+   "detail": null,
+   "checked_at": 1797809447.0,
+   "truncated": false,
+   "unchecked": 0,
+   "clean": 1,
+   "unknown": 0,
+   "players": [
+    {
+     "steam64": "76561190000000001",
+     "name": "Ana",
+     "online": false,
+     "cftools_id": "abc123abc123abc123abc123",
+     "bans": [
+      {
+       "id": "b1",
+       "active": true,
+       "reason": "Trampas",
+       "created_at": "2026-12-20T23:30:47Z",
+       "expires_at": "2027-07-20T22:30:47Z",
+       "steam64": "76561190000000001",
+       "cftools_id": "",
+       "player_name": "Ana",
+       "status": "active"
+      },
+      {
+       "id": "b2",
+       "active": false,
+       "reason": "Trampas",
+       "created_at": "2026-07-20T22:30:47Z",
+       "expires_at": "2026-07-20T22:30:47Z",
+       "steam64": "76561190000000001",
+       "cftools_id": "",
+       "player_name": "Ana",
+       "status": "active"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "GET /api/social/me": {
+  "status": 200,
+  "body": {
+   "steam64": "emergency",
+   "handle": "jugador",
+   "display_name": "Jugador",
+   "bio": "",
+   "avatar_url": null,
+   "steam_avatar_url": null,
+   "created_at": 1797890725,
+   "handle_changed_at": null,
+   "muted_until": null,
+   "official": {
+    "steam64": "nexo",
+    "handle": "nexo",
+    "display_name": "Nexo",
+    "avatar_url": null,
+    "steam_avatar_url": null,
+    "official": true,
+    "admin": false
+   },
+   "admin": false,
+   "followers": 0,
+   "following": 0,
+   "posts_count": 0,
+   "followed_by_me": false,
+   "can_participate": false,
+   "participate_reason": "Para publicar tienes que haber jugado en algún servidor de Nexo",
+   "can_act_as_official": true,
+   "acting_as_official": false
+  }
+ },
+ "GET /api/social/alerts/count?as=nexo": {
+  "status": 200,
+  "body": {
+   "unread": 0
+  }
+ },
+ "GET /api/social/reports?state=open": {
+  "status": 200,
+  "body": {
+   "reports": []
+  }
+ },
+ "GET /api/social/feed?tab=foryou&cursor=": {
+  "status": 200,
+  "body": {
+   "posts": [],
+   "next_cursor": null
+  }
+ },
+ "GET /api/servers/nexo-1/server-events?limit=5000": {
+  "status": 200,
+  "body": {
+   "events": [
+    {
+     "t": 1796319078,
+     "kind": "disconnected",
+     "category": "disconnection",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": [
+      4319,
+      4915
+     ],
+     "text": "se desconectó",
+     "raw": "18:31:18 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4319.0, 4915.0, 266.8>) has been disconnected",
+     "cursor": "394f2072:4"
+    },
+    {
+     "t": 1796318729,
+     "kind": "emote",
+     "category": "interaction",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": [
+      4179.6,
+      7403.3
+     ],
+     "text": "emote EmoteThroat",
+     "raw": "18:25:29 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4179.6, 7403.3, 288.4>) performed EmoteThroat",
+     "cursor": "394f2072:3"
+    },
+    {
+     "t": 1796318637,
+     "kind": "connected",
+     "category": "connection",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": [
+      13387.8,
+      5864
+     ],
+     "text": "se conectó",
+     "raw": "18:23:57 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<13387.8, 5864.0, 5.6>) is connected",
+     "cursor": "394f2072:2"
+    },
+    {
+     "t": 1796318615,
+     "kind": "connecting",
+     "category": "connection",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": null,
+     "text": "conectando",
+     "raw": "18:23:35 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=) is connecting",
+     "cursor": "394f2072:1"
+    },
+    {
+     "t": 1796226667,
+     "kind": "disconnected",
+     "category": "disconnection",
+     "steam64": "",
+     "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+     "name": "TestPlayerB",
+     "pos": [
+      12953.8,
+      8421.8
+     ],
+     "text": "se desconectó",
+     "raw": "16:51:07 | Player \"TestPlayerB\" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) has been disconnected",
+     "cursor": "394f2072:7"
+    },
+    {
+     "t": 1796226472,
+     "kind": "connected",
+     "category": "connection",
+     "steam64": "",
+     "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+     "name": "TestPlayerB",
+     "pos": [
+      12953.8,
+      8421.8
+     ],
+     "text": "se conectó",
+     "raw": "16:47:52 | Player \"TestPlayerB\" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) is connected",
+     "cursor": "394f2072:6"
+    },
+    {
+     "t": 1796226446,
+     "kind": "connecting",
+     "category": "connection",
+     "steam64": "",
+     "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+     "name": "TestPlayerB",
+     "pos": null,
+     "text": "conectando",
+     "raw": "16:47:26 | Player \"TestPlayerB\" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=) is connecting",
+     "cursor": "394f2072:5"
+    }
+   ],
+   "categories": {
+    "connection": 4,
+    "disconnection": 2,
+    "death": 0,
+    "hit": 0,
+    "build": 0,
+    "item": 0,
+    "interaction": 1,
+    "other": 0
+   },
+   "matched": 7,
+   "next_before": null
+  }
+ },
+ "GET /api/servers/nexo-1/map": {
+  "status": 200,
+  "body": {
+   "ok": true,
+   "world_size": 15360,
+   "has_image": false,
+   "flags": [
+    {
+     "group_id": "grp_167104_167104_96732_000001",
+     "name": "Nexo",
+     "tier": 3,
+     "x": 12913.6787109375,
+     "z": 9299.7041015625,
+     "members": 1,
+     "online_members": null
+    }
+   ],
+   "players": [
+    {
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "steam64": "76561190000000001",
+     "name": "TestPlayerA",
+     "x": 4319,
+     "z": 4915,
+     "event": "disconnected",
+     "age_seconds": 1571652.5,
+     "online": null,
+     "group_id": "grp_167104_167104_96732_000001"
+    },
+    {
+     "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+     "steam64": null,
+     "name": "TestPlayerB",
+     "x": 12953.8,
+     "z": 8421.8,
+     "event": "disconnected",
+     "age_seconds": 1664063.5,
+     "online": null,
+     "group_id": null
+    }
+   ]
+  }
+ },
+ "GET /api/servers/nexo-1/server-events?limit=100": {
+  "status": 200,
+  "body": {
+   "events": [
+    {
+     "t": 1796319078,
+     "kind": "disconnected",
+     "category": "disconnection",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": [
+      4319,
+      4915
+     ],
+     "text": "se desconectó",
+     "raw": "18:31:18 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4319.0, 4915.0, 266.8>) has been disconnected",
+     "cursor": "394f2072:4"
+    },
+    {
+     "t": 1796318729,
+     "kind": "emote",
+     "category": "interaction",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": [
+      4179.6,
+      7403.3
+     ],
+     "text": "emote EmoteThroat",
+     "raw": "18:25:29 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<4179.6, 7403.3, 288.4>) performed EmoteThroat",
+     "cursor": "394f2072:3"
+    },
+    {
+     "t": 1796318637,
+     "kind": "connected",
+     "category": "connection",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": [
+      13387.8,
+      5864
+     ],
+     "text": "se conectó",
+     "raw": "18:23:57 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE= pos=<13387.8, 5864.0, 5.6>) is connected",
+     "cursor": "394f2072:2"
+    },
+    {
+     "t": 1796318615,
+     "kind": "connecting",
+     "category": "connection",
+     "steam64": "76561190000000001",
+     "uid": "WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=",
+     "name": "TestPlayerA",
+     "pos": null,
+     "text": "conectando",
+     "raw": "18:23:35 | Player \"TestPlayerA\" (id=WZp_byq7TJ985mzZG0hKuPk86Hve32JiIAxUJDAAmQE=) is connecting",
+     "cursor": "394f2072:1"
+    },
+    {
+     "t": 1796226667,
+     "kind": "disconnected",
+     "category": "disconnection",
+     "steam64": "",
+     "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+     "name": "TestPlayerB",
+     "pos": [
+      12953.8,
+      8421.8
+     ],
+     "text": "se desconectó",
+     "raw": "16:51:07 | Player \"TestPlayerB\" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) has been disconnected",
+     "cursor": "394f2072:7"
+    },
+    {
+     "t": 1796226472,
+     "kind": "connected",
+     "category": "connection",
+     "steam64": "",
+     "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+     "name": "TestPlayerB",
+     "pos": [
+      12953.8,
+      8421.8
+     ],
+     "text": "se conectó",
+     "raw": "16:47:52 | Player \"TestPlayerB\" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc= pos=<12953.8, 8421.8, 5.6>) is connected",
+     "cursor": "394f2072:6"
+    },
+    {
+     "t": 1796226446,
+     "kind": "connecting",
+     "category": "connection",
+     "steam64": "",
+     "uid": "JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=",
+     "name": "TestPlayerB",
+     "pos": null,
+     "text": "conectando",
+     "raw": "16:47:26 | Player \"TestPlayerB\" (id=JL2qQ5PYSSI7tCs28PtW5a3amGbqF4Oam2oiye4sQXc=) is connecting",
+     "cursor": "394f2072:5"
+    }
+   ],
+   "categories": {
+    "connection": 4,
+    "disconnection": 2,
+    "death": 0,
+    "hit": 0,
+    "build": 0,
+    "item": 0,
+    "interaction": 1,
+    "other": 0
+   },
+   "matched": 7,
+   "next_before": null
+  }
+ },
+ "GET /api/servers/nexo-1/leaderboard?stat=kills&order=-1&limit=25": {
+  "status": 200,
+  "body": {
+   "configured": false,
+   "stat": "kills",
+   "rows": [],
+   "cached_at": null
+  }
+ },
+ "GET /api/servers/nexo-1/tasks": {
+  "status": 200,
+  "body": {
+   "columns": [
+    {
+     "id": "pendiente",
+     "label": "Pendiente"
+    },
+    {
+     "id": "en_curso",
+     "label": "En curso"
+    },
+    {
+     "id": "en_pruebas",
+     "label": "En pruebas"
+    },
+    {
+     "id": "hecho",
+     "label": "Hecho"
+    }
+   ],
+   "labels": [
+    {
+     "id": "bug",
+     "label": "Bug"
+    },
+    {
+     "id": "evento",
+     "label": "Evento"
+    },
+    {
+     "id": "revision",
+     "label": "Revisión"
+    },
+    {
+     "id": "config",
+     "label": "Config"
+    },
+    {
+     "id": "otro",
+     "label": "Otro"
+    }
+   ],
+   "assignees": [
+    {
+     "steam64": "76561190000000001",
+     "name": "Dev",
+     "avatar_url": ""
+    }
+   ],
+   "tasks": []
+  }
+ },
+ "GET /api/servers/nexo-1/incidents?state=open&limit=200": {
+  "status": 200,
+  "body": {
+   "server_id": "nexo-1",
+   "incidents": [
+    {
+     "title": "panel_while_playing",
+     "note": "",
+     "closed_by": "",
+     "closed_at": null,
+     "closed_iso": null,
+     "state": "open",
+     "source": "central",
+     "server_id": "nexo-1",
+     "id": 11,
+     "rule": "panel_while_playing",
+     "severity": "critical",
+     "entity": {
+      "kind": "player",
+      "steam64": "76561190000000001"
+     },
+     "evidence": {
+      "overlap": {
+       "first_iso": "2026-12-20T23:30:47+00:00",
+       "last_iso": "2026-12-20T23:30:47+00:00",
+       "seconds": 900
+      },
+      "ips": [
+       "127.0.0.1"
+      ],
+      "sources": [
+       "rcon",
+       "adm"
+      ],
+      "health": {
+       "rcon": "ok",
+       "adm": "ok"
+      },
+      "playing": [
+       "76561190000000001"
+      ],
+      "sessions": [
+       {
+        "session_id": "aaaaaaaaaaaaaaaa",
+        "ip": "127.0.0.1",
+        "created_at": 1797809447.0
+       }
+      ],
+      "actions": [
+       {
+        "action": "kick",
+        "target": "76561190000000002",
+        "at_iso": "2026-12-20T23:30:47+00:00"
+       }
+      ],
+      "actions_total": 1
+     },
+     "opened_at": 1797809447.0,
+     "opened_iso": "2026-12-20T23:30:47+00:00",
+     "updated_at": 1797809447.0,
+     "updated_iso": "2026-12-20T23:30:47+00:00",
+     "first_event_at": 1797809447.0,
+     "first_event_iso": "2026-12-20T23:30:47+00:00",
+     "last_event_at": 1797809447.0,
+     "last_event_iso": "2026-12-20T23:30:47+00:00"
+    },
+    {
+     "title": "panel_while_playing_recent",
+     "note": "",
+     "closed_by": "",
+     "closed_at": null,
+     "closed_iso": null,
+     "state": "open",
+     "source": "central",
+     "server_id": "nexo-1",
+     "id": 12,
+     "rule": "panel_while_playing_recent",
+     "severity": "warn",
+     "entity": {
+      "kind": "player",
+      "steam64": "76561190000000002"
+     },
+     "evidence": {
+      "logout_iso": "2026-07-20T22:30:47+00:00",
+      "joined_iso": "2026-07-20T22:30:47+00:00",
+      "session_id": "bbbbbbbbbbbbbbbb"
+     },
+     "opened_at": 1784586647.0,
+     "opened_iso": "2026-07-20T22:30:47+00:00",
+     "updated_at": 1784586647.0,
+     "updated_iso": "2026-07-20T22:30:47+00:00",
+     "first_event_at": 1784586647.0,
+     "first_event_iso": "2026-07-20T22:30:47+00:00",
+     "last_event_at": 1784586647.0,
+     "last_event_iso": "2026-07-20T22:30:47+00:00"
+    },
+    {
+     "title": "stream_sniping_suspect",
+     "note": "",
+     "closed_by": "",
+     "closed_at": null,
+     "closed_iso": null,
+     "state": "open",
+     "source": "central",
+     "server_id": "nexo-1",
+     "id": 13,
+     "rule": "stream_sniping_suspect",
+     "severity": "critical",
+     "entity": {
+      "kind": "player",
+      "steam64": "76561190000000002"
+     },
+     "evidence": {
+      "channel": "canal",
+      "viewer_login": "berto",
+      "player_name": "Berto",
+      "score": 1.0,
+      "match_rule": "exact",
+      "live": true
+     },
+     "opened_at": 1797809447.0,
+     "opened_iso": "2026-12-20T23:30:47+00:00",
+     "updated_at": 1797809447.0,
+     "updated_iso": "2026-12-20T23:30:47+00:00",
+     "first_event_at": 1797809447.0,
+     "first_event_iso": "2026-12-20T23:30:47+00:00",
+     "last_event_at": 1797809447.0,
+     "last_event_iso": "2026-12-20T23:30:47+00:00"
+    },
+    {
+     "id": "agent-1",
+     "kind": "save_failed",
+     "severity": "critical",
+     "title": "save_failed",
+     "opened_at": "2026-12-20T23:30:47Z",
+     "details": {
+      "count": 3,
+      "first_iso": "2026-12-20T23:30:47+00:00",
+      "last_iso": "2026-12-20T23:30:47+00:00",
+      "last_detail": "SaveGroups fallo"
+     },
+     "source": "agent",
+     "server_id": "nexo-1"
+    },
+    {
+     "id": "agent-2",
+     "kind": "build_blocked",
+     "severity": "warn",
+     "title": "build_blocked",
+     "opened_at": "2026-12-20T23:30:47Z",
+     "details": {
+      "steam64": "76561190000000001",
+      "date": "2026-12-20",
+      "total": 40,
+      "threshold": 20,
+      "last_iso": "2026-12-20T23:30:47+00:00"
+     },
+     "source": "agent",
+     "server_id": "nexo-1"
+    },
+    {
+     "id": "agent-3",
+     "kind": "drop_blocked",
+     "severity": "warn",
+     "title": "drop_blocked",
+     "opened_at": "2026-07-20T22:30:47Z",
+     "details": {
+      "steam64": "76561190000000002",
+      "date": "2026-07-20",
+      "total": 90,
+      "threshold": 60,
+      "last_iso": "2026-07-20T22:30:47+00:00"
+     },
+     "source": "agent",
+     "server_id": "nexo-1"
+    },
+    {
+     "id": "agent-4",
+     "kind": "flag_expiring",
+     "severity": "warn",
+     "title": "flag_expiring",
+     "opened_at": "2026-12-20T23:30:47Z",
+     "details": {
+      "group_id": "grp_167104_167104_96732_000001",
+      "group_name": "Nexo",
+      "expires_iso": "2026-12-20T23:30:47+00:00",
+      "hours_left": 3.5,
+      "members": 1,
+      "members_online": 0,
+      "checked_iso": "2026-12-20T23:30:47+00:00"
+     },
+     "source": "agent",
+     "server_id": "nexo-1"
+    },
+    {
+     "id": "agent-5",
+     "kind": "read_only",
+     "severity": "critical",
+     "title": "read_only",
+     "opened_at": "2026-07-20T22:30:47Z",
+     "details": {
+      "health": {
+       "status": "unreadable",
+       "source": "groups.json",
+       "corrupt_marker": true,
+       "error": "x"
+      },
+      "event": {
+       "t": "2026-12-20T23:30:47Z",
+       "at_iso": "2026-12-20T23:30:47+00:00"
+      }
+     },
+     "source": "agent",
+     "server_id": "nexo-1"
+    }
+   ],
+   "count": 8,
+   "counts": {
+    "open_critical": 4,
+    "open_warning": 4,
+    "open_info": 0
+   }
+  }
+ },
+ "GET /api/cftools/banlist": {
+  "status": 200,
+  "body": {
+   "configured": true,
+   "unknown": false,
+   "truncated": false,
+   "bans": [
+    {
+     "id": "b1",
+     "active": true,
+     "reason": "Trampas",
+     "created_at": "2026-12-20T23:30:47Z",
+     "expires_at": "2027-07-20T22:30:47Z",
+     "steam64": "76561190000000001",
+     "cftools_id": "",
+     "player_name": "Ana",
+     "status": "active"
+    },
+    {
+     "id": "b3",
+     "active": true,
+     "reason": "Trampas",
+     "created_at": "2026-07-20T22:30:47Z",
+     "expires_at": null,
+     "steam64": "76561190000000001",
+     "cftools_id": "",
+     "player_name": "Ana",
+     "status": "active"
+    }
+   ]
+  }
+ },
+ "GET /api/servers/nexo-1/bans": {
+  "status": 200,
+  "body": {
+   "ok": false,
+   "error": "rcon_error: RCon no disponible: RCon no responde en 127.0.0.1:1: [WinError 10054] Se ha forzado la interrupción de una conexión existente por el host remoto"
+  }
+ },
+ "GET /api/servers/nexo-1/whitelist": {
+  "status": 200,
+  "body": {
+   "configured": false,
+   "entries": [],
+   "truncated": false
+  }
+ },
+ "GET /api/servers/nexo-1/priority": {
+  "status": 200,
+  "body": {
+   "configured": false,
+   "entries": [],
+   "truncated": false
+  }
+ },
+ "GET /api/chat/messages?channel=admins&limit=50": {
+  "status": 200,
+  "body": {
+   "messages": [],
+   "has_more": false,
+   "bot_busy": false,
+   "bot_phase": null,
+   "bot_tool": null
+  }
+ },
+ "GET /api/chat/participants": {
+  "status": 200,
+  "body": {
+   "participants": [
+    {
+     "id": "76561190000000001",
+     "name": "Dev",
+     "bot": false
+    }
+   ]
+  }
+ },
+ "POST /api/chat/read": {
+  "status": 200,
+  "body": {
+   "ok": true
+  }
+ },
+ "GET /api/chatty/channels": {
+  "status": 200,
+  "body": {
+   "enabled": false,
+   "channels": []
+  }
+ },
+ "GET /api/chatty/accounts": {
+  "status": 503,
+  "body": {
+   "ok": false,
+   "error": "Chatty no está activado en panel.toml"
+  }
+ },
+ "GET /api/sessions?active=1&limit=51": {
+  "status": 200,
+  "body": {
+   "sessions": [
+    {
+     "session_id": "cccccccccccccccc",
+     "steam64": "76561190000000001",
+     "kind": "steam",
+     "ip": "127.0.0.1",
+     "user_agent": "",
+     "last_activity": 1797809447.0,
+     "last_seen": 1797809447.0,
+     "name": "Ana",
+     "dayz_name": "",
+     "steam_name": "Ana",
+     "avatar_url": "",
+     "created_at": 1797809447.0,
+     "ended_at": null,
+     "end_reason": null
+    }
+   ],
+   "active": true
+  }
+ },
+ "GET /api/audit?limit=51": {
+  "status": 200,
+  "body": {
+   "entries": [
+    {
+     "id": 90,
+     "at": 1797809447.0,
+     "action": "kick",
+     "actor": "ip=127.0.0.1 session=aaaa steam=76561190000000001",
+     "steam64": "76561190000000001",
+     "session_id": "",
+     "ip": "",
+     "server_id": null,
+     "target": "76561190000000002",
+     "result": "ok",
+     "detail": "regla=panel_while_playing el solape terminó",
+     "at_iso": "2026-12-20T23:30:47Z"
+    },
+    {
+     "id": 89,
+     "at": 1784586647.0,
+     "action": "ban",
+     "actor": "ip=127.0.0.1 session=aaaa steam=76561190000000001",
+     "steam64": "76561190000000001",
+     "session_id": "",
+     "ip": "",
+     "server_id": null,
+     "target": "76561190000000002",
+     "result": "ok",
+     "detail": "regla=panel_while_playing el solape terminó",
+     "at_iso": "2026-07-20T22:30:47Z"
+    },
+    {
+     "id": 88,
+     "at": 1797809447.0,
+     "action": "login_ok",
+     "actor": "ip=127.0.0.1 session=aaaa steam=76561190000000001",
+     "steam64": "76561190000000001",
+     "session_id": "",
+     "ip": "",
+     "server_id": null,
+     "target": "",
+     "result": "ok",
+     "detail": "regla=panel_while_playing el solape terminó",
+     "at_iso": "2026-12-20T23:30:47Z"
+    }
+   ]
+  }
+ },
+ "GET /api/users": {
+  "status": 200,
+  "body": {
+   "users": [
+    {
+     "steam64": "76561190000000001",
+     "name": "Dev",
+     "dayz_name": "Dev",
+     "steam_name": "Ana",
+     "avatar_url": "",
+     "owner": true,
+     "disabled": false,
+     "last_login": 1797809447.0,
+     "perms": [
+      "audit.view",
+      "chat.use",
+      "chatty.manage",
+      "chatty.view",
+      "groups.manage",
+      "incidents.manage",
+      "incidents.view",
+      "inventory.edit",
+      "inventory.view",
+      "map.view",
+      "perms.grant",
+      "players.ban",
+      "players.kick",
+      "players.notes",
+      "players.reset",
+      "players.view",
+      "priority.manage",
+      "social.badge",
+      "social.moderate",
+      "social.official",
+      "tasks.edit",
+      "tasks.view",
+      "users.view",
+      "whitelist.manage"
+     ],
+     "alts": []
+    },
+    {
+     "steam64": "76561190000000002",
+     "name": "Berto",
+     "dayz_name": "",
+     "steam_name": "Berto",
+     "avatar_url": "",
+     "owner": false,
+     "disabled": false,
+     "last_login": 1797809447.0,
+     "perms": [],
+     "alts": []
+    }
+   ]
+  }
+ },
+ "GET /api/servers/nexo-1/players/76561190000000001/identity": {
+  "status": 200,
+  "body": {
+   "steam64": "76561190000000001",
+   "name": "Dev",
+   "dayz_name": "Dev",
+   "steam_name": "Ana",
+   "avatar_url": "",
+   "notes": {
+    "notes": "",
+    "twitch": "",
+    "alias": "",
+    "updated_at": null,
+    "updated_by": null
+   },
+   "can_edit_notes": true
+  }
+ },
+ "GET /api/servers/nexo-1/players/76561190000000001/cftools": {
+  "status": 200,
+  "body": {
+   "configured": true,
+   "cftools_id": "abc123abc123abc123abc123",
+   "stats": {
+    "first_seen": "2026-07-20T22:30:47Z",
+    "last_seen": "2026-12-20T23:30:47Z",
+    "names": [
+     "Ana"
+    ],
+    "playtime": 7200,
+    "sessions": 4,
+    "kills": 1,
+    "deaths": 1,
+    "weapons": [],
+    "zones": {}
+   },
+   "status": "ok",
+   "detail": null
+  }
+ },
+ "GET /api/cftools/bans?steam64=76561190000000001": {
+  "status": 200,
+  "body": {
+   "configured": false,
+   "bans": [],
+   "unknown": false
+  }
+ },
+ "GET /api/servers/nexo-1/players/76561190000000001/inventory": {
+  "status": 200,
+  "body": {
+   "steam64": "76561190000000001",
+   "photo": {
+    "source": "disconnect",
+    "taken_at": "2026-12-20T23:30:47Z",
+    "taken_at_tick": 987654,
+    "player": {
+     "steam64": "76561190000000001",
+     "name": "Dev",
+     "type": "SurvivorM_Mirek",
+     "pos": [
+      6712.5,
+      142.3,
+      2510.7
+     ],
+     "alive": true
+    },
+    "hands": {
+     "net": [
+      101,
+      0
+     ],
+     "path": [
+      {
+       "hands": true
+      }
+     ],
+     "type": "AKM",
+     "health01": 0.83,
+     "attachments": [
+      {
+       "net": [
+        102,
+        0
+       ],
+       "path": [
+        {
+         "hands": true
+        },
+        {
+         "slot": "Mag"
+        }
+       ],
+       "type": "Mag_AKM_30Rnd",
+       "slot": "Mag",
+       "health01": 1,
+       "quantity": 30,
+       "quantity_max": 30
+      }
+     ]
+    },
+    "attachments": [
+     {
+      "net": [
+       111,
+       0
+      ],
+      "path": [
+       {
+        "slot": "Body"
+       }
+      ],
+      "type": "Jacket_ColorBlack",
+      "slot": "Body",
+      "health01": 0.9,
+      "cargo": {
+       "w": 6,
+       "h": 6,
+       "items": [
+        {
+         "row": 1,
+         "col": 2,
+         "w": 1,
+         "h": 2,
+         "item": {
+          "net": [
+           112,
+           0
+          ],
+          "path": [
+           {
+            "slot": "Body"
+           },
+           {
+            "cargo": [
+             1,
+             2
+            ]
+           }
+          ],
+          "type": "BakedBeansCan",
+          "health01": 1,
+          "quantity": 1,
+          "quantity_max": 1
+         }
+        }
+       ]
+      }
+     },
+     {
+      "net": [
+       121,
+       0
+      ],
+      "path": [
+       {
+        "slot": "Vest"
+       }
+      ],
+      "type": "PlateCarrierVest",
+      "slot": "Vest",
+      "health01": 0.7
+     },
+     {
+      "net": [
+       122,
+       0
+      ],
+      "path": [
+       {
+        "slot": "Back"
+       }
+      ],
+      "type": "TortillaBag",
+      "slot": "Back",
+      "health01": 0.65,
+      "cargo": {
+       "w": 6,
+       "h": 7,
+       "items": [
+        {
+         "row": 0,
+         "col": 0,
+         "w": 2,
+         "h": 2,
+         "item": {
+          "net": [
+           123,
+           0
+          ],
+          "path": [
+           {
+            "slot": "Back"
+           },
+           {
+            "cargo": [
+             0,
+             0
+            ]
+           }
+          ],
+          "type": "Ammo_762x39",
+          "quantity": 60,
+          "quantity_max": 60
+         }
+        },
+        {
+         "row": 0,
+         "col": 2,
+         "w": 1,
+         "h": 1,
+         "item": {
+          "net": [
+           124,
+           0
+          ],
+          "path": [
+           {
+            "slot": "Back"
+           },
+           {
+            "cargo": [
+             0,
+             2
+            ]
+           }
+          ],
+          "type": "Rag",
+          "quantity": 3,
+          "quantity_max": 3
+         }
+        },
+        {
+         "row": 0,
+         "col": 3,
+         "w": 1,
+         "h": 2,
+         "item": {
+          "net": [
+           125,
+           0
+          ],
+          "path": [
+           {
+            "slot": "Back"
+           },
+           {
+            "cargo": [
+             0,
+             3
+            ]
+           }
+          ],
+          "type": "BandageDressing",
+          "health01": 1,
+          "quantity": 1,
+          "quantity_max": 1
+         }
+        },
+        {
+         "row": 2,
+         "col": 0,
+         "w": 3,
+         "h": 2,
+         "item": {
+          "net": [
+           126,
+           0
+          ],
+          "path": [
+           {
+            "slot": "Back"
+           },
+           {
+            "cargo": [
+             2,
+             0
+            ]
+           }
+          ],
+          "type": "FirstAidKit",
+          "health01": 1
+         }
+        },
+        {
+         "row": 2,
+         "col": 3,
+         "w": 1,
+         "h": 3,
+         "item": {
+          "net": [
+           131,
+           0
+          ],
+          "path": [
+           {
+            "slot": "Back"
+           },
+           {
+            "cargo": [
+             2,
+             3
+            ]
+           }
+          ],
+          "type": "KitchenKnife",
+          "health01": 0.4
+         }
+        }
+       ]
+      }
+     },
+     {
+      "net": [
+       141,
+       0
+      ],
+      "path": [
+       {
+        "slot": "Legs"
+       }
+      ],
+      "type": "CombatPants_Black",
+      "slot": "Legs",
+      "health01": 0.55
+     },
+     {
+      "net": [
+       151,
+       0
+      ],
+      "path": [
+       {
+        "slot": "Feet"
+       }
+      ],
+      "type": "CombatBoots_Black",
+      "slot": "Feet",
+      "health01": 0.45
+     },
+     {
+      "net": [
+       161,
+       0
+      ],
+      "path": [
+       {
+        "slot": "Headgear"
+       }
+      ],
+      "type": "MotoHelmet_Black",
+      "slot": "Headgear",
+      "health01": 0.6
+     }
+    ],
+    "truncated": false
+   },
+   "source_mod": "storagelogger",
+   "taken_at": "2026-12-12T18:00:00Z",
+   "can_refresh": false,
+   "pending": null
+  }
+ },
+ "POST /api/session/touch": {
+  "status": 200,
+  "body": {
+   "ok": true
+  }
+ },
+ "GET /api/servers/nexo-1/incidents?state=all&limit=200": {
+  "status": 200,
+  "body": {
+   "server_id": "nexo-1",
+   "incidents": [
+    {
+     "id": "1",
+     "kind": "save_failed",
+     "severity": "critical",
+     "title": "Fallo de guardado",
+     "opened_at": "2026-12-20T21:30:47Z",
+     "details": {
+      "count": 3,
+      "first_iso": "2026-12-20T21:30:47Z",
+      "last_iso": "2026-12-20T21:40:47Z",
+      "last_detail": "SaveGroups fallo"
+     },
+     "server_id": "nexo-1",
+     "source": "agent"
+    },
+    {
+     "id": "2",
+     "kind": "build_blocked",
+     "severity": "warn",
+     "title": "Colocaciones bloqueadas",
+     "opened_at": "2026-12-20T21:30:47Z",
+     "details": {
+      "steam64": "76561190000000001",
+      "date": "2026-12-20",
+      "total": 40,
+      "threshold": 20,
+      "last_iso": "2026-12-20T21:30:47Z"
+     },
+     "server_id": "nexo-1",
+     "source": "agent"
+    },
+    {
+     "id": "3",
+     "kind": "drop_blocked",
+     "severity": "warn",
+     "title": "Objetos soltados bloqueados",
+     "opened_at": "2026-07-20T20:30:47Z",
+     "details": {
+      "steam64": "76561190000000002",
+      "date": "2026-07-20",
+      "total": 90,
+      "threshold": 60,
+      "last_iso": "2026-07-20T20:30:47Z"
+     },
+     "server_id": "nexo-1",
+     "source": "agent"
+    },
+    {
+     "id": 1,
+     "rule": "panel_while_playing",
+     "severity": "critical",
+     "entity": {
+      "kind": "player",
+      "steam64": "76561190000000001"
+     },
+     "title": "Conectado al panel y jugando",
+     "evidence": "{\"overlap\": {\"first_iso\": \"2026-12-20T21:30:47Z\", \"last_iso\": \"2026-12-20T21:45:47Z\", \"seconds\": 900}, \"ips\": [\"127.0.0.1\"], \"sources\": [\"rcon\", \"adm\"], \"health\": {\"rcon\": \"ok\", \"adm\": \"ok\"}, \"playing\": [\"76561190000000001\"], \"sessions\": [{\"session_id\": \"aaaaaaaaaaaaaaaa\", \"ip\": \"127.0.0.1\", \"created_at\": 1797802247.0}], \"actions\": [{\"action\": \"kick\", \"target\": \"76561190000000002\", \"at_iso\": \"2026-12-20T21:30:47Z\"}], \"actions_total\": 1}",
+     "state": "closed",
+     "opened_at": 1797802247,
+     "opened_iso": "2026-12-20T21:30:47+00:00",
+     "updated_at": 1797890736.803376,
+     "updated_iso": "2026-12-21T22:05:36+00:00",
+     "closed_at": 1797890736.803376,
+     "closed_iso": "2026-12-21T22:05:36+00:00",
+     "closed_by": "system",
+     "note": "el solape terminó",
+     "first_event_at": 1797802247,
+     "first_event_iso": "2026-12-20T21:30:47+00:00",
+     "last_event_at": 1797802307,
+     "last_event_iso": "2026-12-20T21:31:47+00:00",
+     "server_id": "nexo-1",
+     "source": "central"
+    },
+    {
+     "id": 3,
+     "rule": "stream_sniping_suspect",
+     "severity": "critical",
+     "entity": {
+      "kind": "player",
+      "steam64": "76561190000000002:canal"
+     },
+     "title": "Stream sniping",
+     "evidence": "{\"channel\": \"canal\", \"viewer_login\": \"berto\", \"player_name\": \"Berto\", \"score\": 1.0, \"match_rule\": \"exact\", \"live\": true}",
+     "state": "open",
+     "opened_at": 1797802247,
+     "opened_iso": "2026-12-20T21:30:47+00:00",
+     "updated_at": 1797802307,
+     "updated_iso": "2026-12-20T21:31:47+00:00",
+     "closed_at": null,
+     "closed_iso": null,
+     "closed_by": "",
+     "note": "",
+     "first_event_at": 1797802247,
+     "first_event_iso": "2026-12-20T21:30:47+00:00",
+     "last_event_at": 1797802307,
+     "last_event_iso": "2026-12-20T21:31:47+00:00",
+     "server_id": "nexo-1",
+     "source": "central"
+    },
+    {
+     "id": 2,
+     "rule": "panel_while_playing_recent",
+     "severity": "warn",
+     "entity": {
+      "kind": "player",
+      "steam64": "76561190000000002"
+     },
+     "title": "Entró al juego tras salir del panel",
+     "evidence": "{\"logout_iso\": \"2026-07-20T20:30:47Z\", \"joined_iso\": \"2026-07-20T20:35:47Z\", \"session_id\": \"bbbbbbbbbbbbbbbb\"}",
+     "state": "open",
+     "opened_at": 1784579447,
+     "opened_iso": "2026-07-20T20:30:47+00:00",
+     "updated_at": 1784579507,
+     "updated_iso": "2026-07-20T20:31:47+00:00",
+     "closed_at": null,
+     "closed_iso": null,
+     "closed_by": "",
+     "note": "",
+     "first_event_at": 1784579447,
+     "first_event_iso": "2026-07-20T20:30:47+00:00",
+     "last_event_at": 1784579507,
+     "last_event_iso": "2026-07-20T20:31:47+00:00",
+     "server_id": "nexo-1",
+     "source": "central"
+    }
+   ],
+   "count": 6,
+   "counts": {
+    "open_critical": 2,
+    "open_warning": 0,
+    "open_info": 0
+   }
+  }
+ },
+ "GET /api/servers/nexo-1/incidents?state=closed&limit=200": {
+  "status": 200,
+  "body": {
+   "server_id": "nexo-1",
+   "incidents": [
+    {
+     "id": 1,
+     "rule": "panel_while_playing",
+     "severity": "critical",
+     "entity": {
+      "kind": "player",
+      "steam64": "76561190000000001"
+     },
+     "title": "Conectado al panel y jugando",
+     "evidence": "{\"overlap\": {\"first_iso\": \"2026-12-20T21:30:47Z\", \"last_iso\": \"2026-12-20T21:45:47Z\", \"seconds\": 900}, \"ips\": [\"127.0.0.1\"], \"sources\": [\"rcon\", \"adm\"], \"health\": {\"rcon\": \"ok\", \"adm\": \"ok\"}, \"playing\": [\"76561190000000001\"], \"sessions\": [{\"session_id\": \"aaaaaaaaaaaaaaaa\", \"ip\": \"127.0.0.1\", \"created_at\": 1797802247.0}], \"actions\": [{\"action\": \"kick\", \"target\": \"76561190000000002\", \"at_iso\": \"2026-12-20T21:30:47Z\"}], \"actions_total\": 1}",
+     "state": "closed",
+     "opened_at": 1797802247,
+     "opened_iso": "2026-12-20T21:30:47+00:00",
+     "updated_at": 1797890736.803376,
+     "updated_iso": "2026-12-21T22:05:36+00:00",
+     "closed_at": 1797890736.803376,
+     "closed_iso": "2026-12-21T22:05:36+00:00",
+     "closed_by": "system",
+     "note": "el solape terminó",
+     "first_event_at": 1797802247,
+     "first_event_iso": "2026-12-20T21:30:47+00:00",
+     "last_event_at": 1797802307,
+     "last_event_iso": "2026-12-20T21:31:47+00:00",
+     "server_id": "nexo-1",
+     "source": "central"
+    }
+   ],
+   "count": 1,
+   "counts": {
+    "open_critical": 2,
+    "open_warning": 0,
+    "open_info": 0
+   }
+  }
+ },
+ "GET /api/sessions?limit=51": {
+  "status": 200,
+  "body": {
+   "sessions": [
+    {
+     "session_id": "aaaaaaaaaaaaaaaa",
+     "steam64": "76561190000000001",
+     "kind": "steam",
+     "ip": "127.0.0.1",
+     "user_agent": "",
+     "last_activity": 1797809447.0,
+     "last_seen": 1797809447.0,
+     "name": "Ana",
+     "dayz_name": "",
+     "steam_name": "Ana",
+     "avatar_url": "",
+     "created_at": 1797809447.0,
+     "ended_at": 1797809447.0,
+     "end_reason": "logout"
+    },
+    {
+     "session_id": "bbbbbbbbbbbbbbbb",
+     "steam64": "76561190000000001",
+     "kind": "steam",
+     "ip": "127.0.0.1",
+     "user_agent": "",
+     "last_activity": 1797809447.0,
+     "last_seen": 1797809447.0,
+     "name": "Ana",
+     "dayz_name": "",
+     "steam_name": "Ana",
+     "avatar_url": "",
+     "created_at": 1784586647.0,
+     "ended_at": 1784586647.0,
+     "end_reason": "idle_timeout"
+    }
+   ],
+   "active": false
+  }
+ }
+}

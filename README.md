@@ -178,3 +178,36 @@ En el primer arranque se genera el certificado autofirmado y se imprime su huell
 ```powershell
 .venv\Scripts\python -m pytest -q
 ```
+
+### La interfaz, en un navegador
+
+Las pruebas de `tests/navegador` abren el panel en un Chromium sin ventana y lo manejan como una persona, con ratón, con el dedo y con teclado. No necesitan ningún servidor: las respuestas de `/api` están grabadas. El CI las pasa en cada PR dos veces, con un navegador de hoy e imitando a Safari 16.4, el más antiguo que admite el panel (iPhone con iOS 16).
+
+Hace falta Node 20 o posterior. La primera vez se instalan Playwright y su Chromium, en la versión que fija `package-lock.json`:
+
+```powershell
+npm ci --prefix tests/navegador --ignore-scripts
+npm run --prefix tests/navegador navegador
+```
+
+Después, todo se pasa con una orden, y tarda unos dos minutos:
+
+```powershell
+node tests/navegador/puerta.cjs
+node tests/navegador/puerta.cjs --viejo
+```
+
+La segunda es la de Safari 16.4. La puerta incluye los tests de los ficheros de la interfaz (`tests/test_*static*.py`) y mide si el mapa y la historia van fluidos en un móvil. Acaba en «PUERTA EN VERDE», o en rojo con lo que falla.
+
+Mientras se cambia algo basta con una prueba, o con una de sus partes:
+
+```powershell
+node tests/navegador/puerta.cjs grupos mapa
+node tests/navegador/grupos.cjs G2
+```
+
+- [`CONTRATOS.md`](tests/navegador/CONTRATOS.md) explica qué comprueba cada parte. Si un cambio lo contradice a propósito, el contrato y su prueba se cambian en la misma PR.
+- `movil.cjs` compara la posición y el tamaño de cada pieza en escritorio con `escritorio.json`. Cuando el cambio es a propósito, se vuelve a grabar con `node tests/navegador/movil.cjs M7 --actualiza`.
+- Con `$env:UI_SHOTS = ".test-data/capturas"`, cada prueba guarda capturas de pantalla en esa carpeta, que Git no sube.
+- `CHROMIUM_PATH` usa otro Chromium y `PYTHON` otro Python (por defecto, el de `.venv`).
+- Fuera de la puerta queda `toques.cjs`, que toca todos los botones de todas las secciones y busca los que solo fallan en un iPhone antiguo. Las órdenes están en su cabecera.

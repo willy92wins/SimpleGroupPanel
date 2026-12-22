@@ -1,0 +1,912 @@
+{
+ "GET /api/servers/nexo-1/group-history": {
+  "server_id": "nexo-1",
+  "started_at": "2026-12-18T09:00:00Z",
+  "items": [
+   {
+    "id": 18,
+    "at": "2026-12-21T01:00:20Z",
+    "not_before": null,
+    "kind": "dissolved",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 2,
+     "leader": {
+      "steam64": "76561190000000007",
+      "name": "Gael"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000007",
+       "name": "Gael"
+      },
+      {
+       "steam64": "76561190000000008",
+       "name": "Hugo «el Zorro»"
+      }
+     ]
+    }
+   },
+   {
+    "id": 17,
+    "at": "2026-12-21T00:00:20Z",
+    "not_before": "2026-12-20T18:00:20Z",
+    "kind": "dissolved",
+    "group_id": "grp_91322_91001_50000_000200",
+    "group_name": "Costeros",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000020",
+      "name": "Vecino 0"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000020",
+       "name": "Vecino 0"
+      }
+     ]
+    }
+   },
+   {
+    "id": 16,
+    "at": "2026-12-21T00:00:20Z",
+    "not_before": "2026-12-20T18:00:20Z",
+    "kind": "created",
+    "group_id": "grp_91322_91001_90000_000900",
+    "group_name": "Tiradores",
+    "steam64": "76561190000000009",
+    "name": "Iria",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000009",
+      "name": "Iria"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000009",
+       "name": "Iria"
+      }
+     ],
+     "flag_expires_at": "2027-02-04T00:00:20Z"
+    }
+   },
+   {
+    "id": 15,
+    "at": "2026-12-20T18:00:20Z",
+    "not_before": null,
+    "kind": "leader",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000003",
+    "name": "Carla",
+    "data": {
+     "from": {
+      "steam64": "76561190000000001",
+      "name": "Ana"
+     }
+    }
+   },
+   {
+    "id": 14,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "left",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000002",
+    "name": "Berto",
+    "data": {}
+   },
+   {
+    "id": 13,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000006",
+    "name": "Farah",
+    "data": {}
+   },
+   {
+    "id": 12,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000005",
+    "name": "Eloy",
+    "data": {}
+   },
+   {
+    "id": 11,
+    "at": "2026-12-20T17:30:20Z",
+    "not_before": null,
+    "kind": "renamed",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": "Los Lobos",
+     "to": "Los Lobos del Norte con un nombre larguísimo"
+    }
+   },
+   {
+    "id": 10,
+    "at": "2026-12-19T17:30:20Z",
+    "not_before": null,
+    "kind": "flag_raised",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": "2027-01-05T09:00:00Z",
+     "to": "2027-01-26T17:30:20Z"
+    }
+   },
+   {
+    "id": 9,
+    "at": "2026-12-19T17:00:20Z",
+    "not_before": null,
+    "kind": "flag_lowered",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": "2027-01-17T09:00:00Z",
+     "to": "2027-01-05T09:00:00Z"
+    }
+   },
+   {
+    "id": 8,
+    "at": "2026-12-18T17:00:20Z",
+    "not_before": null,
+    "kind": "tier",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": 1,
+     "to": 2
+    }
+   },
+   {
+    "id": 7,
+    "at": "2026-12-18T12:00:00Z",
+    "not_before": "2026-12-18T09:00:00Z",
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos",
+    "steam64": "76561190000000004",
+    "name": "Dani <3",
+    "data": {}
+   },
+   {
+    "id": 6,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_50003_000203",
+    "group_name": "Sin bandera",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000023",
+      "name": "Vecino 3"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000023",
+       "name": "Vecino 3"
+      }
+     ],
+     "flag_expires_at": "2027-01-07T09:00:00Z"
+    }
+   },
+   {
+    "id": 5,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_50002_000202",
+    "group_name": "Tisy Boys",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000022",
+      "name": "Vecino 2"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000022",
+       "name": "Vecino 2"
+      }
+     ],
+     "flag_expires_at": "2027-01-07T09:00:00Z"
+    }
+   },
+   {
+    "id": 4,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_50001_000201",
+    "group_name": "La Granja",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000021",
+      "name": "Vecino 1"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000021",
+       "name": "Vecino 1"
+      }
+     ],
+     "flag_expires_at": "2027-01-07T09:00:00Z"
+    }
+   },
+   {
+    "id": 3,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_50000_000200",
+    "group_name": "Costeros",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000020",
+      "name": "Vecino 0"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000020",
+       "name": "Vecino 0"
+      }
+     ],
+     "flag_expires_at": "2027-01-07T09:00:00Z"
+    }
+   },
+   {
+    "id": 2,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 2,
+     "leader": {
+      "steam64": "76561190000000007",
+      "name": "Gael"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000007",
+       "name": "Gael"
+      },
+      {
+       "steam64": "76561190000000008",
+       "name": "Hugo «el Zorro»"
+      }
+     ],
+     "flag_expires_at": "2027-01-17T09:00:00Z"
+    }
+   },
+   {
+    "id": 1,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000001",
+      "name": "Ana"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000001",
+       "name": "Ana"
+      },
+      {
+       "steam64": "76561190000000002",
+       "name": "Berto"
+      },
+      {
+       "steam64": "76561190000000003",
+       "name": "Carla"
+      }
+     ],
+     "flag_expires_at": "2027-01-27T09:00:00Z"
+    }
+   }
+  ],
+  "next_before": null
+ },
+ "GET /api/servers/nexo-1/group-history?limit=8": {
+  "server_id": "nexo-1",
+  "started_at": "2026-12-18T09:00:00Z",
+  "items": [
+   {
+    "id": 18,
+    "at": "2026-12-21T01:00:20Z",
+    "not_before": null,
+    "kind": "dissolved",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 2,
+     "leader": {
+      "steam64": "76561190000000007",
+      "name": "Gael"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000007",
+       "name": "Gael"
+      },
+      {
+       "steam64": "76561190000000008",
+       "name": "Hugo «el Zorro»"
+      }
+     ]
+    }
+   },
+   {
+    "id": 17,
+    "at": "2026-12-21T00:00:20Z",
+    "not_before": "2026-12-20T18:00:20Z",
+    "kind": "dissolved",
+    "group_id": "grp_91322_91001_50000_000200",
+    "group_name": "Costeros",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000020",
+      "name": "Vecino 0"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000020",
+       "name": "Vecino 0"
+      }
+     ]
+    }
+   },
+   {
+    "id": 16,
+    "at": "2026-12-21T00:00:20Z",
+    "not_before": "2026-12-20T18:00:20Z",
+    "kind": "created",
+    "group_id": "grp_91322_91001_90000_000900",
+    "group_name": "Tiradores",
+    "steam64": "76561190000000009",
+    "name": "Iria",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000009",
+      "name": "Iria"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000009",
+       "name": "Iria"
+      }
+     ],
+     "flag_expires_at": "2027-02-04T00:00:20Z"
+    }
+   },
+   {
+    "id": 15,
+    "at": "2026-12-20T18:00:20Z",
+    "not_before": null,
+    "kind": "leader",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000003",
+    "name": "Carla",
+    "data": {
+     "from": {
+      "steam64": "76561190000000001",
+      "name": "Ana"
+     }
+    }
+   },
+   {
+    "id": 14,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "left",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000002",
+    "name": "Berto",
+    "data": {}
+   },
+   {
+    "id": 13,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000006",
+    "name": "Farah",
+    "data": {}
+   },
+   {
+    "id": 12,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000005",
+    "name": "Eloy",
+    "data": {}
+   },
+   {
+    "id": 11,
+    "at": "2026-12-20T17:30:20Z",
+    "not_before": null,
+    "kind": "renamed",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": "Los Lobos",
+     "to": "Los Lobos del Norte con un nombre larguísimo"
+    }
+   }
+  ],
+  "next_before": 11
+ },
+ "GET /api/servers/nexo-1/group-history?group_id=grp_91322_91001_40817_000101": {
+  "server_id": "nexo-1",
+  "started_at": "2026-12-18T09:00:00Z",
+  "items": [
+   {
+    "id": 15,
+    "at": "2026-12-20T18:00:20Z",
+    "not_before": null,
+    "kind": "leader",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000003",
+    "name": "Carla",
+    "data": {
+     "from": {
+      "steam64": "76561190000000001",
+      "name": "Ana"
+     }
+    }
+   },
+   {
+    "id": 14,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "left",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000002",
+    "name": "Berto",
+    "data": {}
+   },
+   {
+    "id": 13,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000006",
+    "name": "Farah",
+    "data": {}
+   },
+   {
+    "id": 12,
+    "at": "2026-12-20T17:45:20Z",
+    "not_before": null,
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "76561190000000005",
+    "name": "Eloy",
+    "data": {}
+   },
+   {
+    "id": 11,
+    "at": "2026-12-20T17:30:20Z",
+    "not_before": null,
+    "kind": "renamed",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos del Norte con un nombre larguísimo",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": "Los Lobos",
+     "to": "Los Lobos del Norte con un nombre larguísimo"
+    }
+   },
+   {
+    "id": 8,
+    "at": "2026-12-18T17:00:20Z",
+    "not_before": null,
+    "kind": "tier",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": 1,
+     "to": 2
+    }
+   },
+   {
+    "id": 7,
+    "at": "2026-12-18T12:00:00Z",
+    "not_before": "2026-12-18T09:00:00Z",
+    "kind": "joined",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos",
+    "steam64": "76561190000000004",
+    "name": "Dani <3",
+    "data": {}
+   },
+   {
+    "id": 1,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_40817_000101",
+    "group_name": "Los Lobos",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 1,
+     "leader": {
+      "steam64": "76561190000000001",
+      "name": "Ana"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000001",
+       "name": "Ana"
+      },
+      {
+       "steam64": "76561190000000002",
+       "name": "Berto"
+      },
+      {
+       "steam64": "76561190000000003",
+       "name": "Carla"
+      }
+     ],
+     "flag_expires_at": "2027-01-27T09:00:00Z"
+    }
+   }
+  ],
+  "next_before": null
+ },
+ "GET /api/servers/nexo-1/group-history?group_id=grp_91322_91001_77123_000901": {
+  "server_id": "nexo-1",
+  "started_at": "2026-12-18T09:00:00Z",
+  "items": [
+   {
+    "id": 18,
+    "at": "2026-12-21T01:00:20Z",
+    "not_before": null,
+    "kind": "dissolved",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 2,
+     "leader": {
+      "steam64": "76561190000000007",
+      "name": "Gael"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000007",
+       "name": "Gael"
+      },
+      {
+       "steam64": "76561190000000008",
+       "name": "Hugo «el Zorro»"
+      }
+     ]
+    }
+   },
+   {
+    "id": 10,
+    "at": "2026-12-19T17:30:20Z",
+    "not_before": null,
+    "kind": "flag_raised",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": "2027-01-05T09:00:00Z",
+     "to": "2027-01-26T17:30:20Z"
+    }
+   },
+   {
+    "id": 9,
+    "at": "2026-12-19T17:00:20Z",
+    "not_before": null,
+    "kind": "flag_lowered",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "from": "2027-01-17T09:00:00Z",
+     "to": "2027-01-05T09:00:00Z"
+    }
+   },
+   {
+    "id": 2,
+    "at": "2026-12-18T09:00:00Z",
+    "not_before": null,
+    "kind": "first_seen",
+    "group_id": "grp_91322_91001_77123_000901",
+    "group_name": "Cuervos de Livonia",
+    "steam64": "",
+    "name": "",
+    "data": {
+     "tier": 2,
+     "leader": {
+      "steam64": "76561190000000007",
+      "name": "Gael"
+     },
+     "members": [
+      {
+       "steam64": "76561190000000007",
+       "name": "Gael"
+      },
+      {
+       "steam64": "76561190000000008",
+       "name": "Hugo «el Zorro»"
+      }
+     ],
+     "flag_expires_at": "2027-01-17T09:00:00Z"
+    }
+   }
+  ],
+  "next_before": null
+ },
+ "groups": [
+  {
+   "id": "grp_91322_91001_40817_000101",
+   "name": "Los Lobos del Norte con un nombre larguísimo",
+   "leader_uid": "76561190000000003",
+   "leader_name": "Carla",
+   "members": [
+    {
+     "steam64": "76561190000000001",
+     "name": "Ana",
+     "join_uptime_ms": 0,
+     "online": true
+    },
+    {
+     "steam64": "76561190000000003",
+     "name": "Carla",
+     "join_uptime_ms": 0,
+     "online": true
+    },
+    {
+     "steam64": "76561190000000004",
+     "name": "Dani <3",
+     "join_uptime_ms": 0,
+     "online": false
+    },
+    {
+     "steam64": "76561190000000005",
+     "name": "Eloy",
+     "join_uptime_ms": 0,
+     "online": true
+    },
+    {
+     "steam64": "76561190000000006",
+     "name": "Farah",
+     "join_uptime_ms": 0,
+     "online": false
+    }
+   ],
+   "member_count": 5,
+   "members_online": 3,
+   "tier": 2,
+   "deployed_count": 0,
+   "flag_position": [
+    4500.0,
+    300.0,
+    8200.0
+   ],
+   "flag_expires_at": 1801501220
+  },
+  {
+   "id": "grp_91322_91001_90000_000900",
+   "name": "Tiradores",
+   "leader_uid": "76561190000000009",
+   "leader_name": "Iria",
+   "members": [
+    {
+     "steam64": "76561190000000009",
+     "name": "Iria",
+     "join_uptime_ms": 0,
+     "online": true
+    }
+   ],
+   "member_count": 1,
+   "members_online": 1,
+   "tier": 1,
+   "deployed_count": 0,
+   "flag_position": [
+    4500.0,
+    300.0,
+    8200.0
+   ],
+   "flag_expires_at": 1801699220
+  },
+  {
+   "id": "grp_91322_91001_50001_000201",
+   "name": "La Granja",
+   "leader_uid": "76561190000000021",
+   "leader_name": "Vecino 1",
+   "members": [
+    {
+     "steam64": "76561190000000021",
+     "name": "Vecino 1",
+     "join_uptime_ms": 0,
+     "online": true
+    }
+   ],
+   "member_count": 1,
+   "members_online": 1,
+   "tier": 1,
+   "deployed_count": 0,
+   "flag_position": [
+    4500.0,
+    300.0,
+    8200.0
+   ],
+   "flag_expires_at": 1799312400
+  },
+  {
+   "id": "grp_91322_91001_50002_000202",
+   "name": "Tisy Boys",
+   "leader_uid": "76561190000000022",
+   "leader_name": "Vecino 2",
+   "members": [
+    {
+     "steam64": "76561190000000022",
+     "name": "Vecino 2",
+     "join_uptime_ms": 0,
+     "online": true
+    }
+   ],
+   "member_count": 1,
+   "members_online": 1,
+   "tier": 1,
+   "deployed_count": 0,
+   "flag_position": [
+    4500.0,
+    300.0,
+    8200.0
+   ],
+   "flag_expires_at": 1799312400
+  },
+  {
+   "id": "grp_91322_91001_50003_000203",
+   "name": "Sin bandera",
+   "leader_uid": "76561190000000023",
+   "leader_name": "Vecino 3",
+   "members": [
+    {
+     "steam64": "76561190000000023",
+     "name": "Vecino 3",
+     "join_uptime_ms": 0,
+     "online": true
+    }
+   ],
+   "member_count": 1,
+   "members_online": 1,
+   "tier": 1,
+   "deployed_count": 0,
+   "flag_position": [
+    4500.0,
+    300.0,
+    8200.0
+   ],
+   "flag_expires_at": 1799312400
+  }
+ ],
+ "incident": {
+  "id": 41,
+  "source": "central",
+  "rule": "group_online_limit",
+  "severity": "critical",
+  "state": "open",
+  "title": "Los Lobos del Norte con un nombre larguísimo: 5 conectados (máximo 4)",
+  "entity": {
+   "kind": "group",
+   "id": "grp_91322_91001_40817_000101"
+  },
+  "opened_iso": "2026-12-21T21:05:30Z",
+  "updated_iso": "2026-12-21T21:12:00Z",
+  "first_event_iso": "2026-12-21T21:00:20Z",
+  "last_event_iso": "2026-12-21T21:12:00Z",
+  "server_id": "nexo-1",
+  "evidence": {
+   "server_id": "nexo-1",
+   "group_id": "grp_91322_91001_40817_000101",
+   "group_name": "Los Lobos del Norte con un nombre larguísimo",
+   "limit": 4,
+   "minutes": 5.0,
+   "online": 5,
+   "peak": 6,
+   "since": 1797886820.0,
+   "checked_at": 1797887520.0,
+   "members": [
+    {
+     "steam64": "76561190000000001",
+     "name": "Ana"
+    },
+    {
+     "steam64": "76561190000000003",
+     "name": "Carla"
+    },
+    {
+     "steam64": "76561190000000004",
+     "name": "Dani <3"
+    },
+    {
+     "steam64": "76561190000000005",
+     "name": "Eloy"
+    },
+    {
+     "steam64": "76561190000000006",
+     "name": "Farah"
+    }
+   ]
+  }
+ }
+}
