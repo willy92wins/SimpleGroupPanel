@@ -205,6 +205,45 @@ def test_check_config_invalid_exits_2_with_startup_message(tmp_path, capsys):
     assert "auth.password_hash" in err
 
 
+@pytest.mark.parametrize(
+    ("bind", "tls_mode", "url", "loopback"),
+    [
+        ("0.0.0.0", "self", "https://127.0.0.1:18443", False),
+        ("192.0.2.7", "self", "https://192.0.2.7:18443", False),
+        ("::", "self", "https://[::1]:18443", False),
+        ("127.0.0.1", "proxy", "http://127.0.0.1:18443", True),
+        ("::1", "proxy", "http://[::1]:18443", True),
+    ],
+)
+def test_check_config_json_tells_the_installer_where_the_panel_answers(
+    tmp_path, capsys, bind, tls_mode, url, loopback
+):
+    hashed = hash_password("x-valid-password")
+    path = _write_toml(tmp_path, password_hash=hashed)
+    text = path.read_text(encoding="utf-8").replace('bind = "127.0.0.1"', f'bind = "{bind}"\ntls = "{tls_mode}"')
+    path.write_text(text.replace((tmp_path / "data").as_posix(), "./datos del año"), encoding="utf-8")
+
+    assert main(["check-config", "--config", str(path), "--json"]) == 0
+    out = capsys.readouterr().out
+    summary = json.loads(out)
+
+    assert summary == {
+        "role": "standalone", "url": url, "port": 18443, "loopback": loopback, "tls": tls_mode, "public_url": "",
+        "data_dir": str(tmp_path / "datos del año"),
+    }
+    # PowerShell 5.1 lee la salida con la página de códigos de la consola: nada fuera de ASCII. Ni claves.
+    assert out.isascii()
+    assert hashed not in out and "test-rcon-not-real" not in out
+
+
+def test_check_config_json_prints_nothing_for_an_invalid_file(tmp_path, capsys):
+    path = _write_toml(tmp_path, password_hash="")
+    assert main(["check-config", "--config", str(path), "--json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "auth.password_hash" in captured.err
+
+
 # ---------------------------------------------------------------------------
 # Huella y proxy
 # ---------------------------------------------------------------------------

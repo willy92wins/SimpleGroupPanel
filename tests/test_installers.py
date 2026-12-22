@@ -3,8 +3,7 @@
 Cubre lo que se puede comprobar sin administrador ni una máquina de verdad:
 
 - los `.ps1` parsean en Windows PowerShell 5.1 y llevan BOM si tienen no-ASCII;
-- `Set-PrivateAcl` deja ACL en un **fichero** (el fallo dejaba `panel.toml` sin ACE) y
-  pone la herencia `(OI)(CI)` solo en carpetas;
+- `Set-PrivateAcl` deja solo a SYSTEM y a Administradores, en ficheros y en carpetas;
 - la comprobación final del panel no usa `curl.exe` (Schannel) y fija el certificado;
 - `install-agent.ps1` deriva carpeta/tarea/puerto/id del `-ServerId`, escribe
   `[map] world_size` con su tabla y para el proceso por ruta exacta;
@@ -18,10 +17,11 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-import zipfile
 from pathlib import Path
 
 import pytest
+
+from .installer_helpers import accounts, permissions, powershell, run_installer, shared_functions, unzipped_release
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy"
@@ -82,46 +82,54 @@ def test_installer_scripts_with_non_ascii_are_saved_as_utf8_with_bom(script: Pat
 # -- Set-PrivateAcl ----------------------------------------------------------
 
 
-def _call_private_acl(tmp_path: Path) -> tuple[str, str]:
-    """Aplica el `Set-PrivateAcl` del instalador a una carpeta y a un fichero temporales."""
-    folder = tmp_path / "data"
-    folder.mkdir()
-    file = tmp_path / "panel.toml"
-    file.write_text("[server]\nport = 8443\n", encoding="utf-8")
+@needs_windows
+@pytest.mark.parametrize("shell", ["powershell", "pwsh"])
+def test_private_means_only_system_and_administrators(tmp_path: Path, shell: str):
+    """Tampoco entra quien tuviera acceso por la carpeta de arriba.
 
-    script = f"""
-$errors = $null
-$ast = [System.Management.Automation.Language.Parser]::ParseFile('{INSTALL_WINDOWS.as_posix()}', [ref]$null, [ref]$errors)
-if ($errors.Count -gt 0) {{ throw 'el instalador no parsea' }}
-$found = $ast.FindAll({{ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Set-PrivateAcl' }}, $true)
-function Write-Warn([string]$msg) {{ Write-Output "AVISO: $msg" }}
-. ([scriptblock]::Create($found[0].Extent.Text))
-Set-PrivateAcl '{folder.as_posix()}'
-Set-PrivateAcl '{file.as_posix()}'
-Write-Output '== CARPETA =='
-icacls '{folder.as_posix()}'
-Write-Output '== FICHERO =='
-icacls '{file.as_posix()}'
-Write-Output '== FIN =='
-"""
-    result = _run(script)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "AVISO:" not in result.stdout, f"icacls avisó de un fallo: {result.stdout}"
-    body = result.stdout.split("== CARPETA ==")[1].split("== FIN ==")[0]
-    folder_out, file_out = body.split("== FICHERO ==")
-    return folder_out, file_out
+    Con `icacls /inheritance:r` ese acceso se quedaba en Windows Server 2025. Y con `(OI)(CI)` en un
+    fichero, `panel.toml` se quedaba sin ningún permiso que valiera y `check-config` no podía leerlo.
+    """
+    if shutil.which(shell) is None:
+        pytest.skip(f"hace falta {shell}")
+    folder, file = tmp_path / "SGPanel" / "data", tmp_path / "SGPanel" / "panel.toml"
+    folder.mkdir(parents=True)
+    powershell("icacls $env:TARGET /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null", TARGET=str(folder.parent))
+    file.write_text("[server]\nport = 8443\n", encoding="utf-8")
+    inside = folder / "panel.db"
+    inside.write_bytes(b"")
+    assert all("BU" in accounts(path) for path in (file, folder, inside))
+
+    script = tmp_path / "privado.ps1"
+    script.write_text(
+        'function Write-Warn([string]$msg) { Write-Host "AVISO: $msg" }\n#' + shared_functions(INSTALL_WINDOWS.name)
+        + f"Set-PrivateAcl '{folder}'\nSet-PrivateAcl '{file}'\n",
+        encoding="utf-8-sig",
+    )
+    try:
+        result = run_installer(script, shell=shutil.which(shell))
+        assert result.returncode == 0 and not result.stdout.strip(), result.stdout + result.stderr
+        assert all(accounts(path) == {"SY", "BA"} for path in (file, folder, inside))
+        # Lo que se cree después en la carpeta también queda así; en un fichero no hay nada que heredar.
+        assert "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" in permissions(folder)
+        assert "(A;;FA;;;SY)(A;;FA;;;BA)" in permissions(file)
+    finally:
+        powershell("icacls $env:TARGET /reset /T /C /Q | Out-Null", TARGET=str(folder.parent))
 
 
 @needs_windows
-def test_private_acl_keeps_an_ace_on_a_file_and_inherits_only_in_folders(tmp_path: Path):
-    """El fallo: `(OI)(CI)` sobre un fichero dejaba `panel.toml` sin ACL y `check-config` fallaba."""
-    folder_out, file_out = _call_private_acl(tmp_path)
+def test_the_guide_leaves_the_token_of_a_manual_agent_private(tmp_path: Path):
+    """Los comandos de la guía, tal cual, en una carpeta en la que puede leer el grupo Usuarios."""
+    commands = re.findall(r"^icacls C:\\SGPanel-Agent\\agent\.token .*$", _text(INSTALAR_MD), re.MULTILINE)
+    powershell("icacls $env:TARGET /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null", TARGET=str(tmp_path))
+    token = tmp_path / "agent.token"
+    token.write_text("un-token", encoding="ascii")
+    assert commands and "BU" in accounts(token)
 
-    # La carpeta recibe el permiso heredable para sus hijos nuevos.
-    assert "(OI)(CI)(F)" in folder_out, folder_out
-    # El fichero recibe un permiso explícito, sin banderas de herencia.
-    assert "(F)" in file_out, file_out
-    assert "(OI)" not in file_out and "(CI)" not in file_out, file_out
+    for command in commands:
+        powershell(command.replace("C:\\SGPanel-Agent\\agent.token", f"'{token}'"))
+
+    assert {"SY", "BA"} <= accounts(token) and "BU" not in accounts(token)
 
 
 # -- Comprobación final sin curl.exe ----------------------------------------
@@ -242,7 +250,7 @@ def test_service_account_offers_the_password_logon_prompted_never_as_a_plain_par
 
 
 def test_service_account_grants_read_on_panel_toml_of_a_non_inheriting_install():
-    """El instalador V2 deja panel.toml con /inheritance:r: hay que darlo explícito."""
+    """El instalador deja panel.toml sin heredar permisos: hay que darlo explícito."""
     script = _text(SERVICE_PS1)
 
     assert re.search(r'Join-Path \$InstallDir "panel\.toml"', script)
@@ -283,31 +291,12 @@ def test_installer_docs_have_no_personal_paths():
         assert not personal.search(_text(path)), f"{path.name}: ruta personal"
 
 
-# -- Prueba en seco con el exe (si está construido) -------------------------
-
-
-def _dist_exe(tmp_path: Path) -> Path | None:
-    """Saca `sgpanel-server.exe` del zip de distribución, si existe."""
-    zips = sorted((ROOT / "dist").glob("SGPanel-Server-*.zip"))
-    if not zips:
-        return None
-    target = tmp_path / "zip-exe"
-    target.mkdir()
-    with zipfile.ZipFile(zips[-1]) as archive:
-        for info in archive.infolist():
-            if info.filename.endswith("sgpanel-server.exe"):
-                archive.extract(info, target)
-                return target / info.filename
-    return None
+# -- Prueba en seco con dos agentes ----------------------------------------
 
 
 @needs_powershell
 def test_two_agents_dry_run_do_not_collide_and_write_world_size(tmp_path: Path):
     """Dos agentes en una carpeta: cada uno con su puerto, su id y su `[map] world_size`."""
-    exe = _dist_exe(tmp_path)
-    if exe is None:
-        pytest.skip("hace falta dist/SGPanel-Server-*.zip (build/build.ps1)")
-
     dayz = tmp_path / "DayZServer"
     (dayz / "mpmissions" / "dayzOffline.namalsk" / "storage_1").mkdir(parents=True)
     (dayz / "mpmissions" / "dayzOffline.namalsk" / "storage_1" / "players.db").write_bytes(b"")
@@ -318,25 +307,18 @@ def test_two_agents_dry_run_do_not_collide_and_write_world_size(tmp_path: Path):
     shutil.copy(ROOT / "tests" / "fixtures" / "groups.json", profiles / "SimpleGroup" / "groups.json")
     shutil.copy(ROOT / "tests" / "fixtures" / "sample.ADM", profiles / "sample.ADM")
 
-    # El script copia el exe desde su propia carpeta: se monta el zip descomprimido.
-    stage = tmp_path / "SGPanel-Server"
-    stage.mkdir()
-    shutil.copy(INSTALL_AGENT, stage / "install-agent.ps1")
-    shutil.copy(exe, stage / "sgpanel-server.exe")
+    release = unzipped_release(tmp_path / "SGPanel-Server")
 
-    def install(server_id: str, mission: str, extra: str = "") -> subprocess.CompletedProcess:
-        install_dir = (tmp_path / "agents" / f"SGPanel-Agent-{server_id}").as_posix()
-        return _run(
-            f"& '{stage.as_posix()}/install-agent.ps1' -NoTask -ServerId {server_id} -Mission {mission} "
-            f"-CentralUrl https://panel.example.duckdns.org "
-            f"-DayZDir '{dayz.as_posix()}' -ProfileDir '{profiles.as_posix()}' "
-            f"-InstallDir '{install_dir}' {extra}",
-            timeout=240.0,
+    def install(server_id: str, mission: str, *extra: object) -> subprocess.CompletedProcess:
+        return run_installer(
+            release / "install-agent.ps1", "-NoTask", "-ServerId", server_id, "-Mission", mission,
+            "-CentralUrl", "https://panel.example.duckdns.org", "-DayZDir", dayz, "-ProfileDir", profiles,
+            "-InstallDir", tmp_path / "agents" / f"SGPanel-Agent-{server_id}", *extra,
         )
 
     first = install("nexo-1", "dayzOffline.namalsk")
     assert first.returncode == 0, first.stdout + first.stderr
-    second = install("nexo-2", "dayzOffline.deerisle", "-WorldSize 16384 -InstanceId 73")
+    second = install("nexo-2", "dayzOffline.deerisle", "-WorldSize", 16384, "-InstanceId", 73)
     assert second.returncode == 0, second.stdout + second.stderr
 
     one = _text(tmp_path / "agents" / "SGPanel-Agent-nexo-1" / "panel.toml")

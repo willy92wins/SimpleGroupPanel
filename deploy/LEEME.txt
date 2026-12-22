@@ -2,19 +2,22 @@ SimpleGroup Panel — servidor (Windows)
 ======================================
 
 1. Descomprime el zip completo en el servidor DayZ.
-2. Doble clic en install.cmd. Pide la carpeta del servidor DayZ y la de -profiles=.
+2. Doble clic en install.cmd. Pide la carpeta del servidor DayZ y la de -profiles=. Si el
+   panel ya está en C:\SGPanel, no pregunta nada: lo actualiza.
 3. El panel se copia a C:\SGPanel y arranca con Windows como tarea programada (SYSTEM).
 4. No hace falta Python: todo va dentro de sgpanel-server.exe.
 5. Panel: https://<IP-del-servidor>:8443/login
-6. Configuración editable: C:\SGPanel\panel.toml. Repetir install.cmd la escribe de nuevo
-   y solo conserva la contraseña.
+6. Configuración editable: C:\SGPanel\panel.toml. Repetir install.cmd no la cambia: si
+   cambias la clave de RCon en BattlEye, cámbiala también ahí.
 7. Datos: C:\SGPanel\data\ — certificado, panel.db, backups y panel.log.
 8. Huella SHA-256 del certificado: C:\SGPanel\data\cert-fingerprint.txt
    Pásasela a los admins: el cliente la compara antes de enviar la contraseña.
-9. Actualizar = repetir install.cmd; no pierde la contraseña ni data\. Si has editado
-   panel.toml, guarda antes una copia.
+9. Actualizar = repetir install.cmd desde el zip nuevo. Cambia el programa y conserva
+   panel.toml y data\. Deja una copia al lado: panel.toml.<fecha>.bak.
 10. Desinstalar = uninstall.cmd; también conserva panel.toml y data\.
 11. El instalador añade la regla de firewall local; si hay router, abre allí TCP 8443.
-12. Con -NoTask -NoFirewall (PowerShell) se instala sin tocar tarea ni firewall.
-13. install.cmd es para el panel local. No lo pases sobre un central: borraría sus
-    servidores y agentes. Cómo se actualiza está en INSTALAR-2.0.md.
+12. Con -NoTask -NoFirewall (PowerShell) se instala sin tocar tarea ni firewall. Con
+    -RewriteConfig se escribe panel.toml de nuevo y solo se conserva la contraseña; no
+    vale para un central ni para un panel detrás de Caddy.
+13. install.cmd también actualiza un central que esté en C:\SGPanel. Los pasos están en
+    INSTALAR-2.0.md.

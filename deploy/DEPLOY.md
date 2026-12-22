@@ -268,7 +268,7 @@ nombre, el login falla con 403.
 ## 5. Cuenta de servicio sin privilegios
 
 En la V2 la tarea programada arrancaba el panel como SYSTEM
-(`deploy/install-windows.ps1:222`), con acceso total al servidor. En V3 el panel
+(`deploy/install-windows.ps1`), con acceso total al servidor. En V3 el panel
 corre con una cuenta local normal, sin inicio de sesión interactivo y solo con
 permisos sobre lo que lee y escribe.
 
@@ -293,7 +293,7 @@ Qué puede tocar la cuenta (y nada más):
 | Ruta | Permiso | Para qué |
 |---|---|---|
 | `C:\SGPanel` | Lectura y ejecución | el `.exe`, los estáticos y `panel.toml` |
-| `C:\SGPanel\panel.toml` | Lectura (explícita) | el instalador V2 le quita la herencia (`icacls /inheritance:r`), así que el permiso de la carpeta no le llega: el script lo concede aparte |
+| `C:\SGPanel\panel.toml` | Lectura (explícita) | el instalador lo deja solo para Administradores y SYSTEM, así que el permiso de la carpeta no le llega: el script lo concede aparte |
 | `C:\SGPanel\data` | Modificar | `panel.db`, `backups\`, `panel.log` |
 | `C:\DayZServer\profiles` | Lectura | `SimpleGroup/config.json`, `SimpleGroup/events/`, `.ADM` |
 | `SimpleGroup/` junto a `players.db` | Lectura | `groups.json`, copias de recuperación y `vehicles.json` del guardado activo |
@@ -451,6 +451,7 @@ volver a entrar por IP. La huella del certificado vuelve a estar en
 - 8443 deja de estar expuesto; el panel escucha en loopback y Caddy ocupa 80/443.
 - El proceso deja de ser SYSTEM: cuenta local con permisos mínimos (paso 5).
 - El login es con Steam; la contraseña queda solo para el rollback (§9a).
-- La tarea programada de la V2 se reemplaza por la que crea el script. Volver a
-  ejecutar `install.cmd` de la V2 deshace parte de esto (vuelve a SYSTEM y a
-  8443): no lo ejecutes después.
+- La tarea programada de la V2 se reemplaza por la que crea el script. Para
+  actualizar, `install.cmd` la respeta: arranca la misma tarea con la misma cuenta
+  y deja `panel.toml` como está. Los instaladores hasta la 2.0.0a22 no lo hacen
+  (vuelven a SYSTEM y a 8443): no los ejecutes después.

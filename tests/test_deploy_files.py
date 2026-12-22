@@ -348,6 +348,4 @@ def test_the_loot_zones_named_in_the_example_config_are_in_the_zip():
     assert "maps/chernarus-loot/loot-tiers.json" in named
     assert (root / "maps/chernarus-loot/loot-tiers.json").is_file()
     assert "maps\\chernarus-loot" in build
-    # El instalador copia junto a panel.toml todo lo que trae el zip, menos la configuración y los datos.
-    installer = (root / "deploy" / "install-windows.ps1").read_text(encoding="utf-8-sig")
-    assert '($_.Name -ne "panel.toml") -and ($_.Name -ne "data")' in installer
+    # Que el instalador la deje junto a panel.toml se prueba en test_installers_repeat.py.

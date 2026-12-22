@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -217,9 +218,32 @@ def test_check_config_validates_the_agent_section(
     assert main(["check-config", "--config", str(missing)]) == 2
 
 
-def test_agent_token_cli_prints_token_and_sha256(capsys: pytest.CaptureFixture[str]) -> None:
-    import hashlib
+def test_check_config_json_of_an_agent_has_what_the_central_needs_but_not_the_token(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sgpanel.__main__ import main
 
+    monkeypatch.delenv(TOKEN_ENV, raising=False)
+    token_file = _token_file(tmp_path)
+    path = _toml(tmp_path, agent=_valid_agent(), server_extra="port = 8461")
+
+    assert main(["check-config", "--config", str(path), "--json"]) == 0
+    out = capsys.readouterr().out
+    summary = json.loads(out)
+    assert (summary["role"], summary["agent_id"], summary["server_id"]) == ("agent", "machine-a", "nexo-1")
+    assert summary["url"] == "http://127.0.0.1:8461"  # /healthz va siempre en claro
+    assert summary["token_file"] == str(token_file)
+    assert summary["token_sha256"] == hashlib.sha256(TOKEN.encode()).hexdigest()
+    assert TOKEN not in out
+
+    # La variable manda sobre el fichero: el hash es el del token que usa el agente.
+    monkeypatch.setenv(TOKEN_ENV, OTHER_TOKEN)
+    assert main(["check-config", "--config", str(path), "--json"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["token_sha256"] == hashlib.sha256(OTHER_TOKEN.encode()).hexdigest()
+
+
+def test_agent_token_cli_prints_token_and_sha256(capsys: pytest.CaptureFixture[str]) -> None:
     from sgpanel.__main__ import main
 
     assert main(["agent-token"]) == 0

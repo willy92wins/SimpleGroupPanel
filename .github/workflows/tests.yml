@@ -12,7 +12,7 @@ jobs:
   pytest:
     # Windows: el panel y los instaladores son de Windows y varios tests usan PowerShell.
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

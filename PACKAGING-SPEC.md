@@ -16,9 +16,9 @@ SGPanel-Server/
 - **Sin Python en el servidor.** `install-windows.ps1` deja de crear venv y usa `sgpanel-server.exe`.
 - Añadir a `sgpanel/__main__.py` dos subcomandos no interactivos (con tests):
   - `hash-stdin`: lee una línea de stdin, imprime el hash argon2. (Lo usa el instalador; la contraseña nunca va en argumentos.)
-  - `check-config --config X`: carga + `validate()`; exit 0/2 con el mismo mensaje que el arranque.
-- El instalador copia el contenido a `C:\SGPanel\` por defecto (`-InstallDir`), escribe `panel.toml` y `data\` allí, ACL solo Administradores+SYSTEM (SIDs), tarea programada como SYSTEM al arranque con reinicio, regla de firewall, espera a `/login` 200 con `curl.exe -sk` e imprime la huella. Reejecutarlo = actualizar (conserva `panel.toml` y `data\`). Conserva toda la lógica de `deploy/install-windows.ps1` (lectura de `BEServer_x64*.cfg`, avisos, `-Uninstall`, `-NoTask`, `-NoFirewall`), compatible con **Windows PowerShell 5.1**.
-- `install.cmd` pide `-DayZDir` y `-ProfileDir` si no se pasan (Read-Host), y `Mission` por defecto `dayzOffline.chernarusplus`.
+  - `check-config --config X`: carga + `validate()`; exit 0/2 con el mismo mensaje que el arranque. Con `--json` imprime lo que los instaladores necesitan saber de un `panel.toml` que ya existe, sin claves.
+- El instalador copia el contenido a `C:\SGPanel\` por defecto (`-InstallDir`), escribe `panel.toml` y `data\` allí, ACL solo Administradores+SYSTEM (SIDs), tarea programada como SYSTEM al arranque con reinicio, regla de firewall, espera a `/login` 200 con `curl.exe -sk` e imprime la huella. Reejecutarlo = actualizar: conserva `panel.toml` (con una copia `panel.toml.<fecha>.bak`), `data\` y la tarea con su cuenta; `-RewriteConfig` lo escribe de nuevo. Conserva toda la lógica de `deploy/install-windows.ps1` (lectura de `BEServer_x64*.cfg`, avisos, `-Uninstall`, `-NoTask`, `-NoFirewall`), compatible con **Windows PowerShell 5.1**.
+- `install.cmd` pide `-DayZDir` y `-ProfileDir` si no se pasan (Read-Host) ni hay ya un panel en `C:\SGPanel`, y `Mission` por defecto `dayzOffline.chernarusplus`.
 
 ## B. Cliente portable: `SGPanel-Client-<ver>.zip` → `sgpanel-client.exe`
 

@@ -3,7 +3,7 @@
 - `sgpanel` / `sgpanel-server` — sirve el panel (o el agente con `[role] mode = "agent"`).
 - `sgpanel set-password` — genera un hash argon2 interactivamente.
 - `sgpanel hash-stdin` — lee una línea de stdin e imprime el hash argon2 (instalador).
-- `sgpanel check-config --config X` — carga y valida `panel.toml` sin arrancar.
+- `sgpanel check-config --config X` — carga y valida `panel.toml` sin arrancar (`--json`: qué dice, sin claves).
 - `sgpanel emergency-link --config X` — enlace de un solo uso para entrar sin Steam (V3 §12).
 - `sgpanel map-from-game --out mapa.png` — PNG del mapa desde el DayZ local.
 - `sgpanel map-loot-tiers` — capas de botín del mapa desde un proyecto de CE Tool.
@@ -15,13 +15,14 @@ from __future__ import annotations
 import argparse
 import getpass
 import hashlib
+import json
 import secrets
 import sys
 import time
 
 from . import __version__, audit, emergency, tls
 from .auth import hash_password
-from .config import ConfigError, load_config
+from .config import Config, ConfigError, _is_loopback, load_config
 
 
 def _report_config_error(exc: ConfigError) -> None:
@@ -178,12 +179,29 @@ def _hash_stdin(argv: list[str]) -> int:
     return 0
 
 
+def _config_summary(cfg: Config) -> dict[str, object]:
+    """Lo que leen los instaladores para actualizar sin reescribir `panel.toml`. Sin claves."""
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(cfg.server.bind, cfg.server.bind)
+    scheme = "http" if cfg.role == "agent" or cfg.server.tls == "proxy" else "https"
+    return {
+        "role": cfg.role,
+        "url": f"{scheme}://{f'[{host}]' if ':' in host else host}:{cfg.server.port}",
+        "port": cfg.server.port,
+        "loopback": _is_loopback(cfg.server.bind),
+        "tls": cfg.server.tls,
+        "public_url": cfg.server.public_url,
+        "data_dir": str(cfg.data_dir),
+    }
+
+
 def _check_config(argv: list[str]) -> int:
     """Carga y valida la configuración; mismos mensajes y códigos que el arranque."""
     parser = argparse.ArgumentParser(prog="sgpanel check-config")
     parser.add_argument("--config", default="panel.toml", help="ruta de panel.toml")
+    parser.add_argument("--json", action="store_true", help="imprime lo que dice, sin claves (instaladores)")
     args = parser.parse_args(argv)
 
+    agent: dict[str, object] = {}
     try:
         cfg = load_config(args.config)
         cfg.validate()
@@ -192,7 +210,13 @@ def _check_config(argv: list[str]) -> int:
             # debe avisar de lo mismo que impediría arrancar.
             from .agent.config import load_agent_config
 
-            load_agent_config(cfg)
+            loaded = load_agent_config(cfg)
+            agent = {
+                "agent_id": loaded.id,
+                "server_id": loaded.server_id,
+                "token_file": str(loaded.token_file) if loaded.token_file else None,
+                "token_sha256": hashlib.sha256(loaded.token.encode("utf-8")).hexdigest(),
+            }
         elif cfg.role == "central":
             # Igual para el central: [central], [[servers]] y [[agents]].
             from .central import config as central_config
@@ -201,7 +225,11 @@ def _check_config(argv: list[str]) -> int:
     except ConfigError as exc:
         _report_config_error(exc)
         return 2
-    print(f"config válida: {cfg.path}")
+    if args.json:
+        # Solo ASCII: PowerShell 5.1 lee la salida con la página de códigos de la consola.
+        print(json.dumps({**_config_summary(cfg), **agent}))
+    else:
+        print(f"config válida: {cfg.path}")
     return 0
 
 

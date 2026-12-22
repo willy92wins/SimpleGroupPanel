@@ -431,7 +431,7 @@ function Invoke-Main {
 
     Write-Step "Permisos: solo lo que el panel necesita"
     Grant-PathAcl -Path $InstallDir -AccountSid $sid -Rights "RX"
-    # El instalador V2 deja panel.toml con /inheritance:r (solo Administradores y SYSTEM):
+    # El instalador deja panel.toml sin heredar (solo Administradores y SYSTEM):
     # lo que se concede a la carpeta no llega al fichero, asi que se da de forma explicita.
     $panelToml = Join-Path $InstallDir "panel.toml"
     if (Test-Path -LiteralPath $panelToml) {

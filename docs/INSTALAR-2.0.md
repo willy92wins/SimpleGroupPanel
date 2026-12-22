@@ -77,11 +77,21 @@ jugadores siempre en movimiento, unos 180 MB en 30 días. Si tu `panel.toml` ya 
 
 ### Actualizar el central
 
-Detenlo, guarda una copia de su `panel.toml` y de su carpeta de datos entera, cambia `sgpanel-server.exe` por el del
-zip nuevo y vuelve a arrancarlo.
+1. Detenlo y guarda una copia de su carpeta de datos entera (`[server] data_dir`).
+2. Descomprime el zip nuevo. Si el central está en `C:\SGPanel`, ejecuta `install.cmd`. Si está en otra carpeta, en una
+   PowerShell **de administrador**, desde la carpeta descomprimida:
 
-**No pases `install.cmd` sobre un central.** Es el instalador del panel local: escribe `panel.toml` desde cero, solo
-conserva la contraseña y borraría tus servidores y agentes.
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 -InstallDir "C:\SGPanel-Central"
+   ```
+
+El instalador cambia el programa y arranca la misma tarea programada con la misma cuenta. **`panel.toml` se queda como
+está**, con una copia al lado (`panel.toml.<fecha>.bak`). Si no vale para la versión nueva, dice por qué y se para antes de
+tocar nada. Si no puede cambiar el programa, vuelve a arrancar el de antes. Si al central no lo arranca una tarea
+programada, añade `-NoTask -NoFirewall` y arráncalo tú.
+
+**Para volver a una versión anterior, cambia solo `sgpanel-server.exe`.** Los instaladores hasta la 2.0.0a22 escriben
+`panel.toml` desde cero y borrarían tus servidores y agentes.
 
 ### Fondo del mapa
 
@@ -107,8 +117,8 @@ sgpanel-server.exe map-from-game --out chernarus.png --max-size 4096
 ### Zonas de botín en el mapa (opcional)
 
 El mapa puede pintar encima los niveles de botín de la misión. Las de Chernarus van en el zip, en
-`maps\chernarus-loot`. Copia a mano la carpeta `maps` junto al `panel.toml` del central y asóciala al nombre de mapa
-de `[[servers]]`; si el nombre no coincide, las zonas no salen:
+`maps\chernarus-loot`. El instalador deja la carpeta `maps` junto al `panel.toml` cuando actualiza el central; si lo
+has puesto a mano, cópiala tú. Asóciala al nombre de mapa de `[[servers]]`; si no coincide, las zonas no salen:
 
 ```toml
 [central.loot_tiers]
@@ -247,14 +257,27 @@ El script:
   se reinicia si cae) y comprueba `/healthz`;
 - al terminar **imprime los bloques `[[servers]]` y `[[agents]]`** para el central.
 
-No abre ningún puerto de entrada. Reejecutarlo actualiza el exe y la config y conserva el token
-(`-RotateToken` para cambiarlo). `-Uninstall` quita la tarea (pasa el mismo `-ServerId`).
+No abre ningún puerto de entrada. `-Uninstall` quita la tarea (pasa el mismo `-ServerId`).
+
+**Para actualizar el agente**, repítelo desde el zip nuevo. Basta con su `-ServerId`, o con `-InstallDir` si lo pusiste en
+otra carpeta:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 -ServerId "nexo-1"
+```
+
+Cambia el exe y arranca la misma tarea con la misma cuenta. El token no cambia, y **`panel.toml` se queda como está**, con
+una copia al lado (`panel.toml.<fecha>.bak`). Si no vale para la versión nueva, dice por qué y se para antes de tocar nada.
+
+Al actualizar manda `panel.toml`: si pasas otros valores, el script avisa de que no los usa. Para cambiar algo, edita el
+fichero y reinicia la tarea. Eso incluye la clave de RCon, que solo se lee de BattlEye en la instalación nueva. Con
+`-RewriteConfig` se escribe de nuevo con los parámetros que pases, y solo se conservan el puerto, el id y el token.
 
 | Parámetro | Para qué | Por defecto |
 |---|---|---|
-| `-DayZDir`, `-ProfileDir` | Carpeta del servidor y su `-profiles=` | obligatorios |
-| `-CentralUrl` | URL del central (https) | obligatorio |
-| `-ServerId` | Id corto y único del servidor (minúsculas, cifras, `-`, `_`) | obligatorio |
+| `-DayZDir`, `-ProfileDir` | Carpeta del servidor y su `-profiles=` | obligatorios al instalar |
+| `-CentralUrl` | URL del central (https) | obligatorio al instalar |
+| `-ServerId` | Id corto y único del servidor (minúsculas, cifras, `-`, `_`) | obligatorio al instalar |
 | `-ServerName` | Nombre que se ve en el central | `-ServerId` |
 | `-Mission` | Misión, para encontrar `players.db` y el mapa | `dayzOffline.chernarusplus` |
 | `-Map` | Nombre del mapa (el `map =` del central) | el sufijo de `-Mission` |
@@ -264,6 +287,8 @@ No abre ningún puerto de entrada. Reejecutarlo actualiza el exe y la config y c
 | `-TaskName` | Nombre de la tarea programada | `SimpleGroupPanel-Agent-<ServerId>` |
 | `-InstallDir` | Carpeta del agente | `C:\SGPanel-Agent-<ServerId>` |
 | `-BattlEyeCfg` | Ruta del `BEServer_x64*.cfg` si no la encuentra | búsqueda automática |
+| `-RewriteConfig` | Escribir `panel.toml` de nuevo en un agente ya instalado | se deja como está |
+| `-RotateToken` | Cambiar el token de un agente ya instalado (§4) | se conserva |
 
 Todo lo que no pases se deriva de `-ServerId`, así que **dos agentes en la misma máquina** solo
 necesitan otro `-ServerId` (ver «Dos agentes en la misma máquina», más abajo). Si `-InstallDir`
@@ -272,7 +297,8 @@ apunta a la carpeta de un agente de **otro** servidor, el script se niega y dice
 
 Un agente instalado con los valores de la 2.0 (`C:\SGPanel-Agent`, tarea `SimpleGroupPanel-Agent`,
 puerto 8444) se reconoce por el `server_id` de su `panel.toml` y se actualiza donde está: no hay que
-migrarlo a mano.
+migrarlo a mano. Si a su fichero le faltan `[map] world_size` y `[dayz] server_dir`, añádelos, o repite con
+`-RewriteConfig` y todos los parámetros.
 
 ### `-WorldSize`: tamaño del mundo
 
@@ -388,7 +414,12 @@ Deja `agent.token` legible solo por la cuenta que ejecuta el agente:
 
 ```powershell
 icacls C:\SGPanel-Agent\agent.token /inheritance:r /grant:r "*S-1-5-18:R" "*S-1-5-32-544:R"
+icacls C:\SGPanel-Agent\agent.token /remove:g "*S-1-5-32-545" "*S-1-5-11"
+icacls C:\SGPanel-Agent\agent.token
 ```
+
+La última línea enseña quién puede leerlo: solo SYSTEM y Administradores. La segunda hace falta en Windows Server 2025,
+donde la primera no quita el acceso que tenía el grupo Usuarios por la carpeta.
 
 > **Alternativa al fichero:** la variable de entorno `SGPANEL_AGENT_TOKEN`, que tiene preferencia sobre el
 > fichero.
@@ -488,9 +519,9 @@ En los dos casos el agente reintenta cada 60 s.
 ## 4. Cambiar o retirar un agente
 
 - **Rotar el token:**
-  1. genera uno nuevo con `agent-token`;
-  2. cambia el `token_sha256` en el central y reinicia el central;
-  3. sustituye `agent.token` en la máquina del agente y reinicia su tarea.
+  1. en la máquina del agente, `install-agent.ps1 -ServerId <id> -RotateToken`: cambia `agent.token`, reinicia el
+     agente e imprime el `token_sha256` nuevo;
+  2. ponlo en el `[[agents]]` del central y reinicia el central. Hasta entonces el agente recibe un 401.
 - **Retirarlo:**
   1. quita sus bloques del central y reinícialo;
   2. en la máquina del agente: `Unregister-ScheduledTask -TaskName "SimpleGroupPanel-Agent-<id>"` (o
