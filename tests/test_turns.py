@@ -133,15 +133,38 @@ def test_el_estado_y_el_mapa_se_leen_sin_parar_a_los_demas(tmp_path: Path, monke
             assert held.result(10).status_code == 200
 
 
+async def leave_one_thread() -> None:
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
+
+
+def test_la_foto_de_un_agente_entra_aunque_cftools_no_conteste(tmp_path: Path, monkeypatch):
+    """Una pregunta a CFTools puede tardar 10 segundos: mientras, el servidor saldría caído."""
+    with central_client(make_central_config(tmp_path), principal("players.view")) as client, ThreadPoolExecutor(1) as admin:
+        client.portal.call(leave_one_thread)
+        asked, answered = threading.Event(), threading.Event()
+
+        def lookup(_steam64):
+            asked.set()
+            answered.wait(10)
+            return "a" * 24
+
+        monkeypatch.setattr(client.app.state.central.cftools, "lookup", lookup)
+        held = admin.submit(client.get, f"/api/cftools/{PLAYER}")
+        try:
+            assert asked.wait(10)
+            sent = client.post("/agent/v1/snapshot", json=snapshot_payload("nexo-1"), headers=bearer(TOKEN_A))
+            assert sent.status_code == 200
+            assert not held.done()
+        finally:
+            answered.set()
+        assert held.result(10).status_code == 200
+
+
 def test_la_respuesta_del_agente_entra_aunque_no_queden_hilos(tmp_path: Path, monkeypatch):
     """En una máquina de dos núcleos son seis, y los agentes que esperan órdenes ya tienen uno cada uno."""
     cfg = make_central_config(tmp_path, central={"command_wait_seconds": 6})
     with central_client(cfg, principal("players.kick")) as client, ThreadPoolExecutor(1) as admin:
-
-        async def leave_one() -> None:
-            asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
-
-        client.portal.call(leave_one)
+        client.portal.call(leave_one_thread)
         commands, waiting = client.app.state.central.commands, threading.Event()
         real = commands.wait_result
         monkeypatch.setattr(commands, "wait_result", lambda *args: waiting.set() or real(*args))

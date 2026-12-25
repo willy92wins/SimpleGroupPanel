@@ -23,6 +23,7 @@ import hmac
 import json
 import logging
 import math
+from functools import partial
 from typing import Any, Iterable
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -884,16 +885,7 @@ async def api_cftools_banlist(
                 "bans": [],
             }
         )
-    # Los nombres de los baneados que CFTools solo identifica por `cftools_id`
-    # se piden aparte, sin retrasar esta respuesta (BRIEF v2.2 §4). Se lanza
-    # antes de montar las filas: lo que la tanda aprenda ya sale en esta respuesta.
-    _refresh_cftools_names(
-        request,
-        central,
-        [str(row.get("identifier") or "") for row in snapshot.rows],
-        now(request),
-    )
-    bans = await _in_thread(_banlist_bans, snapshot.rows, central)
+    bans = await asyncio.to_thread(_banlist_bans, request, central, snapshot.rows)
     return JSONResponse(
         {
             "configured": True,
@@ -963,8 +955,7 @@ async def api_cftools_profile(
         raise HTTPException(403, "permiso requerido: players.view")
     client = _central(request).cftools
     try:
-        # La consulta es HTTP: fuera del bucle de eventos.
-        cftools_id = await asyncio.to_thread(client.lookup, steam64)
+        cftools_id = await _in_thread(client.lookup, steam64)
     except CftoolsError as exc:
         raise HTTPException(exc.status_code, exc.detail) from None
     return JSONResponse({"url": profile_url(cftools_id)})
@@ -1088,8 +1079,8 @@ def _future_expiry(value: Any, request: Request) -> str | None:
 
 
 async def _in_thread(fn: Any, *args: Any) -> Any:
-    """La llamada a CFTools es HTTP: fuera del bucle de eventos."""
-    return await asyncio.to_thread(fn, *args)
+    """Pregunta a CFTools, que puede tardar 10 s: ni en el bucle ni en los hilos que guardan las fotos."""
+    return await wait_apart(fn, *args)
 
 
 # -- 1. estadísticas y estado de un jugador ----------------------------------
@@ -1534,6 +1525,12 @@ async def api_server_cftools_bans_online(
                 "unknown": 0,
             }
         )
+    found = await asyncio.to_thread(_banned_players, central, snap, snapshot, moment)
+    return JSONResponse({"configured": True, "detail": None, "checked_at": moment, "truncated": snapshot.truncated, **found})
+
+
+def _banned_players(central: Any, snap: dict[str, Any], snapshot: BanList, moment: float) -> dict[str, Any]:
+    """Los de la foto que tienen algún ban, y cuántos no lo tienen o no se sabe."""
     players = _photo_players(central, snap)
     identities = getattr(central, "identities", None)
     known_ids = (
@@ -1575,18 +1572,12 @@ async def api_server_cftools_bans_online(
                 ],
             }
         )
-    return JSONResponse(
-        {
-            "configured": True,
-            "detail": None,
-            "checked_at": moment,
-            "players": listed,
-            "truncated": snapshot.truncated,
-            "unchecked": unmatched if snapshot.truncated else 0,
-            "clean": 0 if snapshot.truncated else unmatched,
-            "unknown": unknown,
-        }
-    )
+    return {
+        "players": listed,
+        "unchecked": unmatched if snapshot.truncated else 0,
+        "clean": 0 if snapshot.truncated else unmatched,
+        "unknown": unknown,
+    }
 
 
 def _ban_active_at(expires_at: Any, moment: float) -> bool:
@@ -1602,7 +1593,7 @@ def _ban_active_at(expires_at: Any, moment: float) -> bool:
 # -- 4. whitelist y cola de prioridad ---------------------------------------
 
 
-def _list_entries(central: Any, client: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _list_entries(request: Request, central: Any, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Entradas con `steam64`/`name` de la tabla `cftools_identities` (BRIEF v2.2).
 
     El Steam64 sale de la tabla persistente y, si no, de la caché en memoria del
@@ -1611,8 +1602,9 @@ def _list_entries(central: Any, client: Any, entries: list[dict[str, Any]]) -> l
     `name_source` dice de dónde salió (``"steam"``, ``"dayz"``, ``"cftools"`` o
     `None`); no se quita ni se renombra ningún campo de antes.
 
-    Sin red: la tanda de nombres (`_refresh_cftools_names`) la lanza la ruta.
+    No espera a CFTools: los nombres que faltan se piden en segundo plano.
     """
+    _refresh_cftools_names(request, central, [str(entry.get("cftools_id") or "") for entry in entries], now(request))
     names_by_id = _known_names(central)
     identities = getattr(central, "identities", None)
     known_rows = (
@@ -1624,7 +1616,7 @@ def _list_entries(central: Any, client: Any, entries: list[dict[str, Any]]) -> l
     for entry in entries:
         cftools_id = str(entry.get("cftools_id") or "")
         row = known_rows.get(cftools_id) or {}
-        steam64 = str(row.get("steam64") or "") or client.steam64_of(cftools_id)
+        steam64 = str(row.get("steam64") or "") or central.cftools.steam64_of(cftools_id)
         known_name, known_source = (
             names_by_id.get(steam64, ("", "")) if steam64 else ("", "")
         )
@@ -1688,19 +1680,8 @@ async def _list_response(request: Request, server_id: str, kind: str) -> JSONRes
         )
     except CftoolsError as exc:
         raise _cftools_http(exc) from None
-    _refresh_cftools_names(
-        request,
-        central,
-        [str(entry.get("cftools_id") or "") for entry in entries],
-        now(request),
-    )
-    return JSONResponse(
-        {
-            "configured": True,
-            "entries": _list_entries(central, client, entries),
-            "truncated": bool(truncated),
-        }
-    )
+    named = await asyncio.to_thread(_list_entries, request, central, entries)
+    return JSONResponse({"configured": True, "entries": named, "truncated": bool(truncated)})
 
 
 async def _list_add(
@@ -1974,12 +1955,14 @@ def _banlist_item(
     }
 
 
-def _banlist_bans(rows: list[dict[str, Any]], central: Any) -> list[dict[str, Any]]:
+def _banlist_bans(request: Request, central: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Filas de la lista entera, ordenadas y con la forma pública.
 
     `_known_names` (usuarios y últimas fotos) es una lectura local, sin red; la
-    tabla de identidades de CFTools cubre lo que la fila no traiga.
+    tabla de identidades de CFTools cubre lo que la fila no traiga. Los nombres
+    que falten se piden en segundo plano, y antes: lo que se aprenda ya sale aquí.
     """
+    _refresh_cftools_names(request, central, [str(row.get("identifier") or "") for row in rows], now(request))
     ordered = sorted(rows, key=_ban_order)
     known = _known_names(central)
     identities = getattr(central, "identities", None)
@@ -2422,7 +2405,7 @@ async def _ban_via_cftools(
             raise _cftools_http(exc) from None
         try:
             # Sin caché: un 404 de hace una hora no deja el ban solo en local.
-            cftools_id = await asyncio.to_thread(client.lookup, steam64, refresh=True)
+            cftools_id = await _in_thread(partial(client.lookup, steam64, refresh=True))
         except CftoolsError as again:
             if again.status_code == 404 or again.retryable:
                 return None, again.detail
