@@ -6,6 +6,8 @@ Sin red y sin `time.sleep`: peer, cabecera y `now` son parámetros. Las IPs sale
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import pytest
 
 from sgpanel import netguard
@@ -250,6 +252,28 @@ def test_a_full_table_keeps_buckets_with_pending_refill():
     # El saldo de "a" sigue siendo suyo, no de la clave que no entró.
     assert limiter.allow("a", 0.0) is True
     assert limiter.allow("a", 0.0) is False
+
+
+def test_a_flood_of_new_keys_does_not_walk_the_table_for_each_one():
+    """Cien mil direcciones en un minuto paraban el panel 83 segundos: cada una recorría las 10.000 guardadas."""
+
+    class Table(OrderedDict):
+        walks = 0
+
+        def items(self):
+            self.walks += 1
+            return super().items()
+
+    limiter = RateLimiter(per_minute=60, burst=5)  # 1 ficha/s
+    limiter.max_keys = 50
+    limiter._buckets = table = Table()
+    limiter._sweep_if_due(0.0)
+    table.walks = 0
+    for index in range(1000):
+        limiter.allow(f"key-{index}", 0.5)
+    assert len(limiter) == 50 and table.walks <= 1
+    # Un segundo después los 50 están llenos y ceden su sitio, uno por clave nueva.
+    assert [limiter.allow(f"later-{index}", 1.5) for index in range(50)] == [True] * 50
 
 
 def test_a_fully_refilled_bucket_can_still_be_evicted():

@@ -129,6 +129,9 @@ class RateLimiter:
         # con recarga pendiente: (fichas, ultima). Arranca vacío, capacidad 1.
         self._shared: tuple[float, float] | None = None
         self._next_sweep = float("-inf")
+        # Antes de esta hora no hay ningún cubo lleno. Gastar fichas solo lo retrasa, así que basta con
+        # mirarla al meter uno: sin ella, con la tabla llena, cada clave nueva la recorría entera.
+        self._none_full_before = float("inf")
 
     def __len__(self) -> int:
         """Claves vivas (para tests de memoria acotada)."""
@@ -169,7 +172,11 @@ class RateLimiter:
         if allowed:
             tokens -= 1.0
         self._buckets[key] = (tokens, last)
+        self._none_full_before = min(self._none_full_before, self._full_at(tokens, last))
         return allowed
+
+    def _full_at(self, tokens: float, last: float) -> float:
+        return last + (self._capacity - tokens) / self._rate
 
     def _fully_refilled_key(self, now: float) -> str | None:
         """Primera clave cuyo cubo ya está lleno (recargado hasta ``now``), si la hay.
@@ -177,12 +184,12 @@ class RateLimiter:
         Un cubo lleno es indistinguible de una clave nueva: ceder su hueco no
         regala ninguna ficha. Los que aún pueden recargar no se tocan.
         """
+        if now < self._none_full_before:
+            return None
         for key, (tokens, last) in self._buckets.items():
-            refilled = tokens
-            if now > last:
-                refilled = min(self._capacity, tokens + (now - last) * self._rate)
-            if refilled >= self._capacity:
+            if self._full_at(tokens, last) <= now:
                 return key
+        self._none_full_before = min((self._full_at(*bucket) for bucket in self._buckets.values()), default=float("inf"))
         return None
 
     def _allow_shared(self, now: float) -> bool:
