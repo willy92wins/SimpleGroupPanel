@@ -548,7 +548,7 @@ Lo que trajeron juntas las once PR de la 91 a la 101. Los filtros y el orden se 
 - **F3. Grupos con miembros en línea.** `#groups-online` deja solo los que tienen a alguien conectado. Cuenta como un filtro más de los de G10: enciende «Limpiar filtros», y ese botón lo quita.
 - **F4. Sin saber quién está en línea, no se inventa nada.** Si RCon deja de contestar, los filtros y el orden que dependen de ello se quedan en pausa: se ve la lista entera, un aviso lo dice, y no se pueden pulsar. Al volver, siguen puestos como estaban.
 - **F5. Cada servidor, lo suyo.** Al cambiar de servidor no queda puesto ningún filtro, ni el orden, ni la búsqueda de bans, ni una medida a medias. Las capas del mapa y los niveles que se apagan se recuerdan por servidor en ese navegador (`sgp-map-layers:server:<id>`): no salen en otro,
-  y siguen así al volver y al recargar. Si el navegador no deja guardar, todo funciona igual hasta que se recarga.
+  y siguen así al volver y al recargar. Si el almacenamiento está lleno o no se puede usar, las capas funcionan igual hasta que se recarga.
 - **F6. La ficha de un grupo.**
   - **Desplegables.** Desde el 80 % del límite, en ámbar, «Cerca del límite»; al llegar, en rojo, «Límite alcanzado»; por encima, «Límite superado». En la tabla se ve el icono, y el motivo va en el `title` y para un lector de pantalla. Sin límite, o por debajo del 80 %, no hay aviso.
   - **Cuándo caduca la bandera.** Debajo de la fecha, `[data-flag-expiry]` dice lo que queda: «Caduca en 24 min», «Caduca en menos de 1 min» y «Plazo vencido». Va bajando sola, sin esperar a que lleguen datos.

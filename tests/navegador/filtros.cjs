@@ -164,6 +164,13 @@ bench("FILTROS (F1 a F9)", async ({ open: rawOpen, part }) => {
     await p.frame();
     check(!await layer("flags") && !await tier(), "al recargar no se acuerda de sus capas");
     await p.close();
+    const full = await openMap({ init: () => { Storage.prototype.setItem = () => { throw new DOMException("lleno", "QuotaExceededError"); }; } });
+    const flags = () => full.page.locator("#markers .marker.flag:visible").count();
+    check(await flags() > 0, "la prueba necesita banderas a la vista");
+    await full.page.uncheck('#map-layers input[data-layer="flags"]');
+    await full.frame();
+    check(!await flags(), "con el almacenamiento lleno, la capa no se apaga");
+    await full.close();
   });
 
   await part("F6", async (check) => {
