@@ -495,6 +495,7 @@ body:has(dialog[open]) { overflow: hidden; }
 .row-link[data-group-card]:not(:hover) { text-decoration: underline; text-decoration-style: dotted; text-decoration-color: var(--edge); text-underline-offset: 3px; }
 .row-link[data-group-card], .group-log .row-link, .group-online .row-link { max-width: 100%; }
 .leader-label { display: none; }
+.group-copy { vertical-align: middle; margin-left: 4px; }
 .group-id { margin-top: var(--s4); overflow-wrap: anywhere; }
 #detail-back { margin-left: auto; min-width: 0; max-width: 65%; white-space: normal; overflow-wrap: anywhere; }
 #detail-kind, #detail-close { flex-shrink: 0; }

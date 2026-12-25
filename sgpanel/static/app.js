@@ -1927,6 +1927,16 @@ function storageDetail(group) {
     <h4>Vehículos por tipo</h4>${storageBreakdown(storage.vehicles_by_type, "Sin vehículos por tipo.")}
     ${unbound > 0 ? '<p class="notice warn">' + icon("alert") + reading(unbound) + (unbound === 1 ? " vehículo sin vincular" : " vehículos sin vincular") + "</p>" : ""}`;
 }
+function groupCopy(value, label) {
+  return `<button type="button" class="icon-button group-copy" data-copy-id="${esc(value)}"
+    title="${label}" aria-label="${label}">${icon("copy")}</button>`;
+}
+function groupIdentifier(id) {
+  return `<p class="secondary mono group-id">${esc(id)} ${groupCopy(id, "Copiar ID del grupo")}</p>`;
+}
+function groupCoordinates(value) {
+  return esc(value) + " " + groupCopy(value, "Copiar coordenadas de la bandera");
+}
 function groupDetail(g) {
   const gate = server || state.data.admin_channel.alive ? "" : channelOff;
   const isLeader = (m) => !!g.leader_uid && m.steam64 === g.leader_uid;
@@ -1944,7 +1954,7 @@ function groupDetail(g) {
     ["Líder", g.leader_name || g.leader_uid, false, (name) => playerLink(g.leader_uid, name, "group-leader:" + g.id)],
     ["Nivel", g.tier], ["Caduca la bandera", g.flag_expires_at || null, false, localTime],
     ["Miembros", g.member_count], ["Desplegables", g.deployed_count, false, () => groupDeployments(g, true)], ["Parcelas", g.garden_plot_count],
-    ["Vehículos protegidos", g.vehicles], ["Bandera (X, Z, altura)", flagPosition(g.flag_position || []), true],
+    ["Vehículos protegidos", g.vehicles], ["Bandera (X, Z, altura)", flagPosition(g.flag_position || []), true, groupCoordinates],
   ];
   return `<h2 id="detail-title">${esc(groupName(g.name) || g.id)}</h2>` + groupMapButton(g.id, g.name) +
     facts(fields.filter(([, value]) => value != null && value !== "" && value !== "—")) +
@@ -1952,7 +1962,7 @@ function groupDetail(g) {
     `<div class="group-members-heading"><h3>Miembros del grupo</h3>${server && allowedView("groups") ? '<button type="button" class="button" id="jump-group-history">' + icon("clock") + 'Ver historial</button>' : ""}</div><ul class="member-list">${members || '<li class="muted">Sin miembros.</li>'}</ul>
       ${!server && has("groups.manage") ? '<h3>Administración del grupo</h3><div class="actions">' + actionButton("dissolve", "Disolver grupo", g.id, gate) + "</div>" : ""}
       ${has("groups.manage") && gate ? '<p class="secondary">' + esc(gate) + "</p>" : ""}
-      <p class="secondary mono group-id">${esc(g.id)}</p>`;
+      ${groupIdentifier(g.id)}`;
 }
 const unavailable = "No disponible";
 const validSteam = (steam) => typeof steam === "string" && /^7656119\d{10}$/.test(steam);
@@ -2825,12 +2835,12 @@ function renderDetail() {
       selected.name = g ? groupName(g.name) || g.id : groupName(selected.name);
       syncGroupHistory($("#group-history"), id);
       if (!g && server && selected.name && state.data && !["missing", "unreadable"].includes(state.health?.groups?.status)) {
-        put($("#detail-overview"), `<h2 id="detail-title">${esc(selected.name)}</h2>${badge("Grupo disuelto")}<p class="secondary mono group-id">${esc(id)}</p>`);
+        put($("#detail-overview"), `<h2 id="detail-title">${esc(selected.name)}</h2>${badge("Grupo disuelto")}${groupIdentifier(id)}`);
         return;
       }
     }
     const fallback = kind === "group" ? "Grupo no disponible" : server ? "Jugador no disponible en la última foto." : selected.error || "Cargando personaje…";
-    put($("#detail-overview"), g ? groupDetail(g) : flag ? '<h2 id="detail-title">' + esc(groupName(flag.name)) + "</h2>" + groupMapButton(id, flag.name) + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", "X " + flag.x + " · Z " + flag.z]]) : '<h2 id="detail-title" role="status">' + esc(fallback) + "</h2>");
+    put($("#detail-overview"), g ? groupDetail(g) : flag ? '<h2 id="detail-title">' + esc(groupName(flag.name)) + "</h2>" + groupMapButton(id, flag.name) + facts([["Nivel", flag.tier], ["Miembros", flag.members], ["Bandera", "X " + flag.x + " · Z " + flag.z, true, groupCoordinates]]) : '<h2 id="detail-title" role="status">' + esc(fallback) + "</h2>");
     return;
   }
   put($("#detail-overview"), characterOverview(card));
