@@ -363,15 +363,13 @@ class CatalogManager:
         except Exception as exc:  # noqa: BLE001 - el catálogo nunca tumba al agente
             self._failed(f"{type(exc).__name__}: {exc}", signature)
             return
-        if self._stop.is_set():
-            # Parada pedida mientras se construía: no se publica ni se escribe
-            # más caché (Neon P1 #3).
-            with self._lock:
-                self.state = "error"
-                self.error = "detenido"
-            return
         state = str(getattr(built, "state", "error") or "error")
         with self._lock:
+            if self._stop.is_set():
+                # Parada pedida mientras se construía: no se publica (Neon P1 #3).
+                self.state = "error"
+                self.error = "detenido"
+                return
             self._catalog = built if state == "ready" else None
             self.state = "ready" if state == "ready" else "error"
             self.error = None if state == "ready" else str(getattr(built, "error", "") or "")
@@ -442,13 +440,12 @@ class CatalogManager:
                 return False
             # Solo se reconstruye si cambió el conjunto de PBO desde el último
             # intento: con el catálogo roto (`error`) y los mismos ficheros no
-            # se reintenta en cada orden.
+            # se reintenta en cada orden. Lo apunta la construcción al empezar.
             if signature == self._signature:
                 return False
             self._scheduled = True
             self._catalog = None
             self.state = "building"
-            self._signature = signature
         logger.info("catálogo del servidor: los PBO cambiaron, se reconstruye")
         return self._spawn()
 
@@ -699,9 +696,9 @@ class SavedWatcher:
             thread = threading.Thread(
                 target=self._run, args=(stop_event,), name="sgpanel-agent-saved", daemon=True
             )
+            thread.start()  # si no hay hilos, otro `start()` vuelve a probar
             self._stop = stop_event
             self._thread = thread
-        thread.start()
 
     def stop(self, timeout: float = 2.0) -> None:
         with self._lock:

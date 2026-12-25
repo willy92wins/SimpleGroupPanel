@@ -211,6 +211,48 @@ def test_p1_2_a_failed_spawn_does_not_leave_the_catalog_building(
     assert manager.revalidate() is False
 
 
+def test_a_rebuild_whose_thread_does_not_start_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = make_server(tmp_path)
+    manager = invdb.CatalogManager(server, tmp_path / "cache", builder=stub_builder())
+    manager.build()
+    pbo = next(server.rglob("*.pbo"))
+    pbo.write_bytes(pbo.read_bytes() + b"otra version")
+
+    def boom(self) -> None:
+        raise RuntimeError("no se pudo crear el hilo")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", boom)
+        assert manager.revalidate() is False
+    assert manager.revalidate() is True, "el catálogo se queda roto hasta que cambie otro PBO"
+    manager.join(10)
+    assert manager.meta()["state"] == "ready"
+
+
+def test_the_watcher_starts_after_a_thread_that_could_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = invdb.SavedWatcher(tmp_path / "players.db", period=0.01, online_uids=set, clock=lambda: NOW)
+
+    def boom(self) -> None:
+        raise RuntimeError("no se pudo crear el hilo")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", boom)
+        with pytest.raises(RuntimeError):
+            watch.start()
+    watch.start()
+    try:
+        limit = time.monotonic() + 10
+        while not watch.ticks and time.monotonic() < limit:
+            time.sleep(0.01)
+        assert watch.ticks
+    finally:
+        watch.stop()
+
+
 def test_p1_2_an_abnormal_thread_exit_is_not_stuck_in_building(tmp_path: Path) -> None:
     class Boom(BaseException):
         """Salida anómala del hilo: no la atrapa `except Exception`."""
@@ -428,7 +470,7 @@ UNSAFE_ENTRIES = [
     "//host-inaccesible/share/@Mod",
 ]
 
-WINDOWS_ONLY_ENTRIES = ["/Windows", "\\\\Windows", "D:foo"]
+WINDOWS_ONLY_ENTRIES = ["/Windows", "\\Windows", "D:foo"]
 
 
 @pytest.mark.parametrize("entry", UNSAFE_ENTRIES)
