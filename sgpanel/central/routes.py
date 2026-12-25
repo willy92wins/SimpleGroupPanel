@@ -2544,7 +2544,7 @@ def _command_without_positions(command: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/api/servers/{server_id}/commands/{command_id}")
-async def api_server_command(
+def api_server_command(
     server_id: str,
     command_id: str,
     request: Request,

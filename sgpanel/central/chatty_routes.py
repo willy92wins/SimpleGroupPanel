@@ -133,7 +133,7 @@ def _channels_body(request: Request) -> dict[str, Any]:
 
 
 @router.get("/api/chatty/channels")
-async def api_chatty_channels(
+def api_chatty_channels(
     request: Request,
     principal: Principal = Depends(require_perm(VIEW_PERM)),
 ) -> JSONResponse:
@@ -410,7 +410,7 @@ def _parse_channels(
 
 
 @router.get("/api/chatty/channels/{channel_id}/present")
-async def api_chatty_present(
+def api_chatty_present(
     channel_id: int,
     request: Request,
     q: str | None = Query(None),
@@ -427,7 +427,7 @@ async def api_chatty_present(
 
 
 @router.get("/api/chatty/present")
-async def api_chatty_present_channels(
+def api_chatty_present_channels(
     request: Request,
     channel: list[str] | None = Query(None),
     q: str | None = Query(None),
@@ -518,7 +518,7 @@ def _parse_filters(
 
 
 @router.get("/api/chatty/events")
-async def api_chatty_events(
+def api_chatty_events(
     request: Request,
     channel: list[str] | None = Query(None),
     kinds: str | None = Query(None),
@@ -771,7 +771,7 @@ def _jsonl_stream(rows: Iterable[dict[str, Any]]) -> Iterator[str]:
 
 
 @router.get("/api/chatty/matches")
-async def api_chatty_matches(
+def api_chatty_matches(
     request: Request,
     channel: list[str] | None = Query(None),
     steam64: str | None = Query(None),
@@ -809,9 +809,7 @@ async def api_chatty_matches(
         limit=min(int(limit), 1000),
         kind=selected_kind,
     )
-    profiles = await run_in_threadpool(
-        _central(request).identities.ids_by_steam64, [row["steam64"] for row in items]
-    )
+    profiles = _central(request).identities.ids_by_steam64(row["steam64"] for row in items)
     for row in items:
         row["cftools_id"] = profiles.get(row["steam64"])
     return JSONResponse({"matches": items})
@@ -821,7 +819,7 @@ async def api_chatty_matches(
 
 
 @router.get("/api/chatty/accounts")
-async def api_chatty_accounts(
+def api_chatty_accounts(
     request: Request,
     principal: Principal = Depends(require_perm(VIEW_PERM)),
 ) -> JSONResponse:

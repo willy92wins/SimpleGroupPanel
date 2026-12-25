@@ -339,39 +339,37 @@ class Central:
         resolved = names.resolve(dayz.get(steam64), profile.get("name", ""))
         return {"id": steam64, "name": resolved["name"] or steam64, "bot": False}
 
+    def _accounts_with(self, perm: str) -> set[str]:
+        """Cuentas activas con ese permiso, más los dueños."""
+        allowed = {
+            str(item).strip() for item in self.cfg.auth.owner_steam64 if str(item).strip()
+        }
+        try:
+            granted = users.grants_map(self.cfg.db_path)
+            for record in users.list_users(self.cfg.db_path):
+                steam64 = str(record.get("steam64") or "")
+                if not record.get("disabled") and perm in granted.get(steam64, ()):
+                    allowed.add(steam64)
+        except sqlite3.OperationalError:  # modo password / BD sin `grants`
+            pass
+        return allowed
+
     def chat_participants(self) -> list[dict[str, Any]]:
         """Cuentas con `chat.use`, más los dueños, más NexoBot si está activado.
 
         El nombre sigue la regla única `names.resolve` (DayZ y, si no, Steam);
         sin ninguno de los dos, el Steam64.
         """
-        owners = {
-            str(item).strip() for item in self.cfg.auth.owner_steam64 if str(item).strip()
-        }
         dayz = self.dayz_names()
         profiles = self.steam_profiles()
-        entries: dict[str, dict[str, Any]] = {}
-        try:
-            records = users.list_users(self.cfg.db_path)
-        except sqlite3.OperationalError:
-            records = []
-        for record in records:
-            steam64 = str(record.get("steam64") or "")
-            if not steam64 or record.get("disabled"):
-                continue
-            try:
-                grants = users.grants_of(self.cfg.db_path, steam64)
-            except sqlite3.OperationalError:
-                grants = frozenset()
-            if "chat.use" not in grants and steam64 not in owners:
-                continue
-            entries[steam64] = self._chat_participant(steam64, dayz, profiles)
-        for owner in owners:
-            entries.setdefault(owner, self._chat_participant(owner, dayz, profiles))
+        entries = [
+            self._chat_participant(steam64, dayz, profiles)
+            for steam64 in self._accounts_with("chat.use")
+        ]
         if self.nexobot.enabled:
-            entries[BOT_ID] = {"id": BOT_ID, "name": BOT_NAME, "bot": True}
+            entries.append({"id": BOT_ID, "name": BOT_NAME, "bot": True})
         return sorted(
-            entries.values(),
+            entries,
             # NexoBot va **primero**: `mention_ids` resuelve por nombre y, a
             # igualdad de longitud, respeta este orden (sort estable), así que
             # `@NexoBot` es siempre del bot y un humano con ese nombre no puede
@@ -395,38 +393,20 @@ class Central:
             "avatar_url": resolved["avatar_url"],
         }
 
-    def task_assignees(self) -> list[dict[str, Any]]:
+    def _task_assignees(
+        self, dayz: dict[str, str], profiles: dict[str, dict[str, str]]
+    ) -> list[dict[str, Any]]:
         """Cuentas activas con `tasks.view`, más los dueños (sin NexoBot).
 
         Misma regla que `chat_participants`; el nombre sale de `names.resolve`
         y la foto del perfil guardado. Ordenadas por nombre sin distinguir
         mayúsculas y luego por Steam64.
         """
-        owners = {
-            str(item).strip() for item in self.cfg.auth.owner_steam64 if str(item).strip()
-        }
-        dayz = self.dayz_names()
-        profiles = self.steam_profiles()
-        entries: dict[str, dict[str, Any]] = {}
-        try:
-            records = users.list_users(self.cfg.db_path)
-        except sqlite3.OperationalError:
-            records = []
-        for record in records:
-            steam64 = str(record.get("steam64") or "")
-            if not steam64 or record.get("disabled"):
-                continue
-            try:
-                grants = users.grants_of(self.cfg.db_path, steam64)
-            except sqlite3.OperationalError:
-                grants = frozenset()
-            if "tasks.view" not in grants and steam64 not in owners:
-                continue
-            entries[steam64] = self._task_assignee(steam64, dayz, profiles)
-        for owner in owners:
-            entries.setdefault(owner, self._task_assignee(owner, dayz, profiles))
         return sorted(
-            entries.values(),
+            (
+                self._task_assignee(steam64, dayz, profiles)
+                for steam64 in self._accounts_with("tasks.view")
+            ),
             key=lambda item: (str(item["name"]).lower(), str(item["steam64"])),
         )
 
@@ -440,9 +420,9 @@ class Central:
         directorio incluye perfiles no asignables (p. ej. quien perdió el
         acceso) para que su nombre y foto se sigan resolviendo al leer.
         """
-        assignees = self.task_assignees()
         dayz = self.dayz_names()
         profiles = self.steam_profiles()
+        assignees = self._task_assignees(dayz, profiles)
         directory: dict[str, dict[str, Any]] = {}
         for steam64, profile in profiles.items():
             resolved = names.resolve(

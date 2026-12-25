@@ -408,7 +408,7 @@ def api_social_me(
 
 
 @router.get("/api/social/profiles/{handle}")
-async def api_social_profile(
+def api_social_profile(
     handle: str,
     request: Request,
     cursor: str | None = Query(None),
@@ -439,7 +439,7 @@ async def api_social_profile(
 
 
 @router.get("/api/social/posts/{post_id}")
-async def api_social_post_get(
+def api_social_post_get(
     post_id: int,
     request: Request,
     acting_as: str | None = Query(None, alias="as"),
@@ -460,7 +460,7 @@ async def api_social_post_get(
 
 
 @router.get("/api/social/media/{media_id}")
-async def api_social_media(
+def api_social_media(
     media_id: int,
     request: Request,
     acting_as: str | None = Query(None, alias="as"),
@@ -483,7 +483,7 @@ async def api_social_media(
 
 
 @router.get("/api/social/reports")
-async def api_social_reports(
+def api_social_reports(
     request: Request,
     state: str = Query("open"),
     principal: Principal = Depends(require_perm(MODERATE_PERM)),
@@ -1146,7 +1146,7 @@ def api_social_unmute(
 
 
 @router.get("/api/social/posts/{post_id}/comments")
-async def api_social_comments_list(
+def api_social_comments_list(
     post_id: int,
     request: Request,
     cursor: str | None = Query(None),
@@ -1442,7 +1442,7 @@ def api_social_unrepost(
 
 
 @router.get("/api/social/tags/{tag}")
-async def api_social_tag(
+def api_social_tag(
     tag: str,
     request: Request,
     cursor: str | None = Query(None),
@@ -1468,7 +1468,7 @@ async def api_social_tag(
 
 
 @router.get("/api/social/alerts")
-async def api_social_alerts(
+def api_social_alerts(
     request: Request,
     cursor: str | None = Query(None),
     acting_as: str | None = Query(None, alias="as"),
@@ -1489,7 +1489,7 @@ async def api_social_alerts(
 
 
 @router.get("/api/social/alerts/count")
-async def api_social_alerts_count(
+def api_social_alerts_count(
     request: Request,
     acting_as: str | None = Query(None, alias="as"),
     principal: Principal = Depends(current_principal),
@@ -1557,7 +1557,7 @@ def api_social_alerts_read(
 
 
 @router.get("/api/social/handles")
-async def api_social_handles(
+def api_social_handles(
     request: Request,
     q: str = Query(""),
     acting_as: str | None = Query(None, alias="as"),

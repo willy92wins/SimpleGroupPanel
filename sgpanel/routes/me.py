@@ -204,7 +204,7 @@ def _alt_from_body(body: dict[str, Any]) -> str:
 
 
 @router.get("/api/me/alts")
-async def api_my_alts(request: Request, principal: Principal = Depends(current_principal)):
+def api_my_alts(request: Request, principal: Principal = Depends(current_principal)):
     """Las cuentas de juego que declaró la propia cuenta, ordenadas."""
     require_steam_mode(request)
     own = _own_steam64(principal)

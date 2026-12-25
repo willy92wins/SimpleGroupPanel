@@ -177,13 +177,14 @@ def _audit(
 
 
 @router.get(MENTIONS_PATH)
-async def api_task_mentions(
+def api_task_mentions(
     request: Request,
     principal: Principal = Depends(require_perm(VIEW_PERM)),
 ) -> JSONResponse:
     """Alertas de mención sin leer del que pregunta, más recientes primero."""
-    _, directory, _ = _people(request)
     rows = _unread_mentions(request, _account(principal))
+    # Lo pide cada panel abierto, y casi siempre sin nada que enseñar.
+    directory = _people(request)[1] if rows else {}
     items: list[dict[str, Any]] = []
     for row in rows[:MENTIONS_LIMIT]:
         author = row["author"]
@@ -211,7 +212,7 @@ async def api_task_mentions(
 
 
 @router.get(TASKS_BASE)
-async def api_tasks_list(
+def api_tasks_list(
     server_id: str,
     request: Request,
     assignee: str | None = None,
@@ -249,7 +250,7 @@ async def api_tasks_list(
 # Va antes que `GET …/tasks/{task_id}`: si no, «attachments» entraría por el
 # parámetro de la ruta de la tarea.
 @router.get(TASKS_BASE + "/attachments/{attachment_id}")
-async def api_task_attachment(
+def api_task_attachment(
     server_id: str,
     attachment_id: int,
     request: Request,
@@ -272,7 +273,7 @@ async def api_task_attachment(
 
 
 @router.get(TASKS_BASE + "/{task_id}")
-async def api_task_detail(
+def api_task_detail(
     server_id: str,
     task_id: int,
     request: Request,

@@ -442,7 +442,7 @@ def _checked_alt(value: str) -> str:
 
 
 @router.get("/api/users/{steam64}/alts")
-async def api_user_alts(
+def api_user_alts(
     steam64: str,
     request: Request,
     principal: Principal = Depends(require_perm("perms.grant")),
