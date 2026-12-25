@@ -26,6 +26,7 @@ from fastapi import APIRouter
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
+from sgpanel import __version__
 from sgpanel import audit, deps, routes as routes_mod, sessions, users
 from sgpanel import __main__ as panel_main
 from sgpanel.app import create_app, unprotected_routes
@@ -217,7 +218,9 @@ def test_valid_steam_cookie_reaches_the_panel(tmp_path: Path):
     with steam_client(cfg, app=app) as (_app, client):
         use_cookie(client, token)
         assert client.get("/api/state").status_code == 200
-        assert client.get("/").status_code == 200
+        page = client.get("/")
+        assert page.status_code == 200
+        assert f">v{__version__}<" in page.text
 
 
 # -- 2. sesión: deshabilitado, inactividad, touch, logout (§5) -------------

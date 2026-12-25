@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import audit, sessions
+from .. import __version__, audit, sessions
 from ..auth import csrf_matches, new_csrf_token
 from ..deps import (
     CSRF_COOKIE,
@@ -162,7 +162,7 @@ def logout(request: Request, session: Any = Depends(require_session)):
 
 @router.get("/", dependencies=[Depends(require_session)])
 def index():
-    return HTMLResponse(render("index.html", {}))
+    return HTMLResponse(render("index.html", {"panel_version": __version__}))
 
 
 @router.post("/api/session/touch", dependencies=[Depends(current_principal)])

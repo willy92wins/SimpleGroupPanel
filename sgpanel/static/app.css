@@ -125,7 +125,7 @@ kbd { background: var(--inset); border: 1px solid var(--line); }
 .statusline kbd { font-size: 11px; }
 .poll { margin-left: auto; }
 .poll .icon, .clock .icon { width: 13px; height: 13px; }
-.clock { white-space: nowrap; }
+.clock, .panel-version { white-space: nowrap; }
 .server-time-label { font-family: var(--sans); color: var(--dim); }
 #shortcut-list { margin-top: var(--s4); }
 #shortcut-list div, #source-summary > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 32px; border-top: 1px solid var(--soft-line); }
@@ -1969,6 +1969,7 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
   .brand small, .metric-note, #quick-search { display: none; }
   #local-title { font-size: 12px; gap: 5px; }
   .statusline kbd { display: none; }
+  .panel-version { margin-left: auto; }
   .statusline .poll { gap: 4px; }
   main { padding-block: 13px 20px; }
   .view-title { margin-bottom: 11px; gap: 6px; }
