@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 
 from .. import audit
 from ..deps import client_ip, get_config
-from ..turns import run_in_turn
+from ..turns import run_in_turn, wait_apart
 from .config import COMMAND_WAIT_MAX, AgentSpec
 
 router = APIRouter()
@@ -181,7 +181,7 @@ async def api_agent_commands(
         raise HTTPException(400, "wait inválido") from None
     seconds = max(0.0, min(seconds, COMMAND_WAIT_MAX))
     central = _central(request)
-    commands = await asyncio.to_thread(central.commands.wait_commands, server_id, seconds)
+    commands = await wait_apart(central.commands.wait_commands, server_id, seconds)
     return JSONResponse({"commands": commands})
 
 

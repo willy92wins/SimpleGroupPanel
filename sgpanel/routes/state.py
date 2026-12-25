@@ -79,6 +79,11 @@ def minimal_health(request: Request) -> dict[str, Any]:
     }
 
 
+def _without(doc: dict[str, Any], key: str) -> dict[str, Any]:
+    """Copia sin esa clave: en el central, lo de dentro del estado es la foto guardada, que ven los demás."""
+    return {name: value for name, value in doc.items() if name != key}
+
+
 def strip_positions(state: dict[str, Any]) -> dict[str, Any]:
     """Quita las posiciones de terceros (§8) de un estado completo.
 
@@ -90,12 +95,12 @@ def strip_positions(state: dict[str, Any]) -> dict[str, Any]:
             continue
         row.pop("position", None)
         row.pop("live_position", None)
-        event = row.get("last_event")
-        if isinstance(event, dict):
-            event.pop("position", None)
-    for group in state.get("groups") or []:
-        if isinstance(group, dict):
-            group.pop("flag_position", None)
+        if isinstance(row.get("last_event"), dict):
+            row["last_event"] = _without(row["last_event"], "position")
+    if isinstance(state.get("groups"), list):
+        state["groups"] = [
+            _without(group, "flag_position") if isinstance(group, dict) else group for group in state["groups"]
+        ]
     return state
 
 

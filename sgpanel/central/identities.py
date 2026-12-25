@@ -67,12 +67,8 @@ def _remember_chatty_name(conn: Any, steam64: str, name: str, now: float) -> Non
 
 def _valid_ids(cftools_ids: Iterable[Any]) -> list[str]:
     """`cftools_id` válidos, sin repetidos y en su orden (nada de basura a SQL)."""
-    out: list[str] = []
-    for value in cftools_ids:
-        text = str(value or "").strip()
-        if CFTOOLS_ID_RE.fullmatch(text) and text not in out:
-            out.append(text)
-    return out
+    unique = dict.fromkeys(str(value or "").strip() for value in cftools_ids)
+    return [text for text in unique if CFTOOLS_ID_RE.fullmatch(text)]
 
 
 def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:

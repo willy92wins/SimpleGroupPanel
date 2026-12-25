@@ -88,6 +88,23 @@ def test_without_map_view_positions_are_stripped(tmp_path: Path):
         assert payload["groups"][0]["flag_position"] == [12913.0, 5.0, 9299.0]
 
 
+def test_hiding_positions_from_one_does_not_take_them_from_the_rest(tmp_path: Path):
+    """La foto guardada es una para todos: la respuesta de cada uno no puede tocarla."""
+    cfg = make_central_config(tmp_path)
+    with central_client(cfg, principal("players.view")) as client:
+        _send(
+            client,
+            "nexo-1",
+            "tok-machine-a",
+            players=[online_player(PLAYER, position=[100.0, 200.0, 3.0])],
+            groups=[_group_with_flag()],
+        )
+        store = client.app.state.central.store
+        before = store.latest("nexo-1")
+        assert "flag_position" not in client.get("/api/servers/nexo-1/state").json()["groups"][0]
+        assert store.photo("nexo-1") == before
+
+
 def test_without_players_kick_is_403(tmp_path: Path):
     cfg = make_central_config(tmp_path)
     with central_client(cfg, principal("players.view")) as client:

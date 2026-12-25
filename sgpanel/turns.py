@@ -9,6 +9,9 @@ dos órdenes).
 
 Los cálculos largos tienen el suyo. Python solo corre un hilo a la vez: con varios calculando, tardan
 más todos ellos y también el bucle, que es lo que atiende a los demás.
+
+Quien espera a un agente también tiene los suyos. Con los de `asyncio.to_thread`, que en una máquina
+de dos núcleos son seis, las esperas ocupaban el sitio de lo que esperaban: la respuesta del agente.
 """
 
 from __future__ import annotations
@@ -27,12 +30,18 @@ T = TypeVar("T")
 
 _THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sgpanel-acciones")
 _LONG = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sgpanel-calculos")
+_WAITING = ThreadPoolExecutor(max_workers=256, thread_name_prefix="sgpanel-esperas")
 
 
 async def run_in_turn(func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     """Corre `func` cuando le toque, sin parar el bucle. Para un handler que además espera a alguien."""
     call = functools.partial(func, *args, **kwargs)
     return await asyncio.get_running_loop().run_in_executor(_THREAD, call)
+
+
+async def wait_apart(func: Callable[..., T], /, *args: Any) -> T:
+    """Espera a otro (una orden, la respuesta de un agente) sin ocupar los hilos que trabajan."""
+    return await asyncio.get_running_loop().run_in_executor(_WAITING, func, *args)
 
 
 async def compute_in_turn(request: Request, func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T | None:

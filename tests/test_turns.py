@@ -20,7 +20,17 @@ from sgpanel import sessions
 from sgpanel.app import create_app
 from sgpanel.turns import compute_in_turn, run_in_turn
 
-from .central_helpers import OTHER, PLAYER, TOKEN_A, bearer, central_client, make_central_config, principal, snapshot_payload
+from .central_helpers import (
+    OTHER,
+    PLAYER,
+    TOKEN_A,
+    bearer,
+    central_client,
+    make_central_config,
+    post,
+    principal,
+    snapshot_payload,
+)
 from .conftest import ROOT
 from .test_authcore import MEMBER, NOW, OWNER, build_app, open_steam_session, seed_user, steam_config
 from .test_session_check import CSRF, Call
@@ -94,6 +104,55 @@ def test_mientras_se_miran_muchos_eventos_se_contesta_a_los_demas(tmp_path: Path
             finally:
                 go.set()
             assert held.result(10).status_code == 200
+
+
+def test_el_estado_y_el_mapa_se_leen_sin_parar_a_los_demas(tmp_path: Path, monkeypatch):
+    """Lo pide cada administrador cada pocos segundos: si se atasca uno, los demás siguen."""
+    with central_client(make_central_config(tmp_path), principal("players.view", "map.view")) as client:
+        sent = client.post("/agent/v1/snapshot", json=snapshot_payload("nexo-1"), headers=bearer(TOKEN_A))
+        assert sent.status_code == 200
+        central = client.app.state.central
+        started, disk = threading.Event(), threading.Event()
+        real = central.steam_profiles
+
+        def on_a_stopped_disk():
+            started.set()
+            disk.wait(10)
+            return real()
+
+        monkeypatch.setattr(central, "steam_profiles", on_a_stopped_disk)
+        with ThreadPoolExecutor(2) as admins:
+            held = admins.submit(client.get, "/api/servers/nexo-1/state")
+            try:
+                assert started.wait(10)
+                for other in ("/api/servers", "/api/servers/nexo-1/map"):
+                    assert admins.submit(client.get, other).result(5).status_code == 200, other
+                assert not held.done()
+            finally:
+                disk.set()
+            assert held.result(10).status_code == 200
+
+
+def test_la_respuesta_del_agente_entra_aunque_no_queden_hilos(tmp_path: Path, monkeypatch):
+    """En una máquina de dos núcleos son seis, y los agentes que esperan órdenes ya tienen uno cada uno."""
+    cfg = make_central_config(tmp_path, central={"command_wait_seconds": 6})
+    with central_client(cfg, principal("players.kick")) as client, ThreadPoolExecutor(1) as admin:
+
+        async def leave_one() -> None:
+            asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
+
+        client.portal.call(leave_one)
+        commands, waiting = client.app.state.central.commands, threading.Event()
+        real = commands.wait_result
+        monkeypatch.setattr(commands, "wait_result", lambda *args: waiting.set() or real(*args))
+        kick = admin.submit(post, client, f"/api/servers/nexo-1/players/{PLAYER}/kick", {"reason": "x"})
+        [order] = commands.wait_commands("nexo-1", 10)
+        assert waiting.wait(10)
+        result = {"server_id": "nexo-1", "agent_id": "machine-a", "results": [{"id": order["id"], "ok": True}]}
+        assert client.post("/agent/v1/results", json=result, headers=bearer(TOKEN_A)).status_code == 200
+        done = kick.result(10)
+
+    assert (done.status_code, done.json().get("ok")) == (200, True)
 
 
 class Asked:

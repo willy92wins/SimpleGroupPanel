@@ -46,7 +46,7 @@ from ..routes.orders import actor_text
 from ..routes.state import me_payload, strip_positions
 from ..sources import mapdata
 from ..sources.serverlog import CATEGORIES
-from ..turns import ActionRoute, run_in_turn
+from ..turns import ActionRoute, run_in_turn, wait_apart
 from .api_agent import _bearer, token_digest
 from .cftools import BAN_ID_RE, CFTOOLS_ID_RE, BanList, CftoolsError, profile_url
 from .commands import (
@@ -258,7 +258,7 @@ async def legacy_my_card(request: Request, principal: Principal = Depends(curren
 
 
 @router.get("/api/servers")
-async def api_servers(
+def api_servers(
     request: Request, principal: Principal = Depends(current_principal)
 ) -> JSONResponse:
     """Lista de servidores con el estado del lateral (tabla del contrato)."""
@@ -267,6 +267,11 @@ async def api_servers(
 
 
 # -- estado ------------------------------------------------------------------
+
+
+def _own_players(players: Any) -> list[Any]:
+    """Los jugadores de una foto, para añadirles campos. La foto es de todos: lo de dentro solo se lee."""
+    return [dict(player) if isinstance(player, dict) else player for player in players]
 
 
 def _fill_players(
@@ -323,7 +328,9 @@ def _fill_state(
 ) -> dict[str, Any]:
     """Estado de la foto con lo que solo sabe el central: nombres, fotos y contadores."""
     raw = snap.get("state")
-    state: dict[str, Any] = copy.deepcopy(raw) if isinstance(raw, dict) else {}
+    state: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    if isinstance(state.get("players"), list):
+        state["players"] = _own_players(state["players"])
     _fill_players(central, state, central.steam_profiles(), principal)
     raw_map = snap.get("map")
     world_size = raw_map.get("world_size") if isinstance(raw_map, dict) else None
@@ -374,7 +381,7 @@ def _refresh_steam_profiles(request: Request, steam64s: Iterable[str], moment: f
 
 
 @router.get("/api/servers/{server_id}/state")
-async def api_server_state(
+def api_server_state(
     server_id: str,
     request: Request,
     principal: Principal = Depends(current_principal),
@@ -429,12 +436,7 @@ def _photo_players(
         profiles = central.steam_profiles()
     raw = snap.get("state")
     rows = raw.get("players") if isinstance(raw, dict) else None
-    try:
-        copied = copy.deepcopy(rows) if isinstance(rows, list) else []
-    except RecursionError:
-        # Una foto manipulada (anidamiento enorme) no puede tumbar la ficha.
-        copied = []
-    state: dict[str, Any] = {"players": copied}
+    state: dict[str, Any] = {"players": _own_players(rows) if isinstance(rows, list) else []}
     _fill_players(central, state, profiles, principal)
     raw_map = snap.get("map")
     world_size = raw_map.get("world_size") if isinstance(raw_map, dict) else None
@@ -451,7 +453,7 @@ def _photo_players(
 
 
 @router.get("/api/servers/{server_id}/me/card")
-async def api_server_my_card(
+def api_server_my_card(
     server_id: str,
     request: Request,
     principal: Principal = Depends(current_principal),
@@ -571,9 +573,7 @@ async def _agent_command(
         command = central.commands.submit(server_id, kind, args, issued_by=_issued_by(principal))
     except InvalidCommand as exc:  # pragma: no cover - args fijos y validados
         raise HTTPException(400, str(exc)) from None
-    state = await asyncio.to_thread(
-        central.commands.wait_result, command.id, central.spec.command_wait_seconds
-    )
+    state = await wait_apart(central.commands.wait_result, command.id, central.spec.command_wait_seconds)
     return command, state
 
 
@@ -1151,7 +1151,7 @@ def _entry_status(
 
 
 @router.get("/api/servers/{server_id}/players/{steam64}/identity")
-async def api_server_player_identity(
+def api_server_player_identity(
     server_id: str,
     steam64: str,
     request: Request,
@@ -1989,7 +1989,7 @@ def _banlist_bans(rows: list[dict[str, Any]], central: Any) -> list[dict[str, An
 
 
 @router.get("/api/servers/{server_id}/map")
-async def api_server_map(
+def api_server_map(
     server_id: str,
     request: Request,
     principal: Principal = Depends(require_perm("map.view")),
@@ -2156,7 +2156,7 @@ def _central_incident_rows(request: Request, server_id: str, state: str, severit
 
 
 @router.get("/api/servers/{server_id}/incidents")
-async def api_server_incidents(
+def api_server_incidents(
     server_id: str,
     request: Request,
     state: str = "open",
@@ -2322,9 +2322,7 @@ async def _run_command(
             request, principal, server_id, kind, command.args, command.id, extra=audit_extra
         )
 
-    state = await asyncio.to_thread(
-        central.commands.wait_result, command.id, central.spec.command_wait_seconds
-    )
+    state = await wait_apart(central.commands.wait_result, command.id, central.spec.command_wait_seconds)
     if state is None:
         return JSONResponse({"command_id": command.id}, status_code=202)
     result = state.get("result") or {}
@@ -2370,9 +2368,7 @@ async def api_server_bans(
         )
     except InvalidCommand as exc:  # pragma: no cover - args fijos
         raise HTTPException(400, str(exc)) from None
-    state = await asyncio.to_thread(
-        central.commands.wait_result, command.id, central.spec.command_wait_seconds
-    )
+    state = await wait_apart(central.commands.wait_result, command.id, central.spec.command_wait_seconds)
     if state is None:
         return JSONResponse({"command_id": command.id}, status_code=202)
     return JSONResponse(_bans_payload(state))
