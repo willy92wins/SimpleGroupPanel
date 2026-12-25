@@ -529,6 +529,49 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
     await p.close();
   });
 
+  await part("R7 textos", async check => {
+    let round = 0;
+    const p = await panel({
+      [state]: () => {
+        const data = photo();
+        data.health.server_time = `2026-07-14T10:0${round}:00Z`;
+        Object.assign(data.health.server, { status: "online", fps_avg: 900 + round, age_s: 2 + round });
+        return data;
+      },
+      [map]: () => { const data = points(); data.players[0].x += round * 40; return data; } });
+    await showMap(p);
+    await refresh(p);
+    await p.page.evaluate(() => {
+      window.replaced = new Set();
+      new MutationObserver(list => { for (const { target } of list) replaced.add(target.id || target.className || target.nodeName); }).observe(document.body, { childList: true, subtree: true });
+    });
+    const texts = () => p.page.evaluate(() => ["#clock", "#server-list .snapshot-age", "#map-player-list .map-player-meta"].map(s => document.querySelector(s).textContent));
+    const before = await texts();
+    round = 1;
+    await refresh(p);
+    await p.advance(3000);
+    const after = await texts(), same = after.filter((t, i) => t === before[i]);
+    check(!same.length, "no cambia la hora, la antigüedad o la posición: " + same.join(" | "));
+    const replaced = await p.page.evaluate(() => [...window.replaced]);
+    check(!replaced.length, "cambia un texto quitando el nodo y poniendo otro, o rehace algo que no se ve: " + replaced.join(", "));
+    // La salud y las cifras de Jugadores no se tocan sin verlas; al abrirlas salen con lo último, y ahí sí siguen al día.
+    const health = () => text(p, "#health");
+    await click(p, "#open-health");
+    check((await health()).includes("901"), "la salud del servidor se abre con lo de antes: " + await health());
+    round = 2;
+    await refresh(p);
+    check((await health()).includes("902"), "con la salud del servidor abierta no llega lo nuevo: " + await health());
+    await p.page.keyboard.press("Escape");
+    round = 3;
+    await refresh(p);
+    await p.tab("players");
+    check((await text(p, "#performance")).includes("903"), "Jugadores se abre con los FPS de antes: " + await text(p, "#performance"));
+    round = 4;
+    await refresh(p);
+    check((await text(p, "#performance")).includes("904"), "con Jugadores a la vista no llegan los FPS nuevos: " + await text(p, "#performance"));
+    await p.close();
+  });
+
   await part("Versiones anteriores y permisos", async check => {
     const p = await panel({ [state]: recorded[state].body, [map]: recorded[map].body });
     check((await text(p, "#players-body")).includes("4319, 4915, 267"), "pierde la posición sin live_position");

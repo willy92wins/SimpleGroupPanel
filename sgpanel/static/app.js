@@ -116,7 +116,7 @@ function renderServerAge() {
   const elapsed = (performance.now() - receivedAt) / 1000;
   $$("#server-list .snapshot-age").forEach((node, i) => {
     const seconds = servers[i].age_seconds;
-    node.textContent = seconds == null ? "Sin foto" : "Hace " + age(seconds + elapsed);
+    putText(node, seconds == null ? "Sin foto" : "Hace " + age(seconds + elapsed));
   });
 }
 function renderServers(me = state.me) {
@@ -276,7 +276,7 @@ function accountAccess({ name, dayz_name, steam_name, avatar_url, alts, ...accou
 }
 function renderAccountIdentity(me) {
   put($("#account-avatar"), steamAvatar(me.avatar_url));
-  $("#account-name").textContent = me.name || (me.steam64 ? "Cuenta de Steam" : isPassword() ? "Administración local" : "Acceso de emergencia");
+  putText($("#account-name"), me.name || (me.steam64 ? "Cuenta de Steam" : isPassword() ? "Administración local" : "Acceso de emergencia"));
 }
 // Quien abre un enlace sin haber entrado pasa antes por la entrada y por Steam: login.js lo guarda y aquí se recupera.
 function recoverLink() {
@@ -380,7 +380,7 @@ function syncMobileCounts() {
     const source = tab.querySelector(".count");
     badge.hidden = source.hidden || source.textContent === "0";
     badge.className = source.className;
-    badge.textContent = source.textContent;
+    putText(badge, source.textContent);
     if (tab.title) button.setAttribute("aria-label", tab.title);
   }
 }
@@ -554,6 +554,13 @@ function recoverFocus(node) {
   if (!target && node.id) target = document.getElementById(node.id);
   if (!target && node.dataset.focus) target = document.querySelector(`[data-focus="${CSS.escape(node.dataset.focus)}"]`);
   if (target && !target.disabled && target.getClientRects().length) target.focus({ preventScroll: true });
+}
+// Con miles de filas en la página, textContent cuesta caro aunque ponga lo mismo: quita el nodo de texto, y las reglas :has obligan a
+// repasarla entera. Cambiar las letras del nodo que ya hay, no.
+function putText(node, text) {
+  const letters = node.firstChild;
+  if (text && letters?.nodeType === 3 && !letters.nextSibling) { if (letters.data !== text) letters.data = text; }
+  else if (node.textContent !== text) node.textContent = text;
 }
 function put(node, html) {
   if (node.renderedHTML === html) return;
@@ -776,8 +783,7 @@ function flagExpiry(value) {
 function updateFlagExpiry() {
   const node = $("#detail[open] [data-flag-expiry]");
   if (!node) return;
-  const text = flagCountdown(Number(node.dataset.flagExpiry));
-  if (node.textContent !== text) node.textContent = text;
+  putText(node, flagCountdown(Number(node.dataset.flagExpiry)));
 }
 function whenJoined(ms) { return ms >= 1000 ? " · Alta: " + age(ms / 1000) + " desde el arranque" : ""; }
 function badge(label, tone = "") { return `<span class="badge ${tone}">${esc(label)}</span>`; }
@@ -805,7 +811,7 @@ function updateOnlineTimes() {
   for (const node of document.querySelectorAll("[data-online-since]")) {
     if (state.tab !== "players" && node.closest("#players-body")) continue;
     const text = onlineLabel(node.dataset.onlineSince);
-    if (text && node.textContent !== text) node.textContent = text;
+    if (text) putText(node, text);
   }
 }
 // Quién está conectado lo decide el agente (`online_source`): `players.json` de
@@ -826,9 +832,8 @@ function facts(items) {
     `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${render(value ?? "—")}</dd></div>`).join("") + "</dl>";
 }
 function setCount(id, count, total = null) {
-  const node = $(id), text = count == null ? "—" : number.format(count) + (total == null ? "" : " de " + number.format(total));
   // Varios son zonas vivas: un refresco sin cambios no se anuncia.
-  if (node.textContent !== text) node.textContent = text;
+  putText($(id), count == null ? "—" : number.format(count) + (total == null ? "" : " de " + number.format(total)));
 }
 function showDialog(dialog, opener) {
   if (dialog.open) return;
@@ -871,7 +876,7 @@ function renderDiagnostics(heartbeat, rows) {
   $(".diagnostics").hidden = !hasData;
   $("#local-monitor").hidden = !!server || !hasData;
   const live = hasData && heartbeat.status === "online" && (!server || server.status === "online");
-  $("#metric-uptime").textContent = live ? reading(heartbeat.uptime_s, age) : "—";
+  putText($("#metric-uptime"), live ? reading(heartbeat.uptime_s, age) : "—");
   if (!hasData) return;
   const [label, tone] = heartbeatStatus(heartbeat.status);
   if (!server) {
@@ -879,6 +884,7 @@ function renderDiagnostics(heartbeat, rows) {
       <div class="server-line">${badge(label, tone)}${fpsTrend(null)}</div>
       <div class="server-meta"><span>Tiempo activo</span>${esc($("#metric-uptime").textContent)}</div>`);
   }
+  if (state.tab !== "players") return; // El resto está en Jugadores: switchTab lo pinta al abrirla.
   // La escala engloba las dos medidas de la misma foto. No presupone un tope de FPS.
   const values = [heartbeat.fps_avg, heartbeat.fps_min].filter(Number.isFinite);
   const scale = Math.max(10, Math.ceil(Math.max(...values) / 10) * 10);
@@ -903,7 +909,7 @@ function renderHealth() {
   const online = state.tab === "bans" && state.bansRcon !== null ? state.bansRcon : health?.rcon?.ok;
   const node = $("#rcon-status");
   node.className = "badge" + (online == null ? "" : online ? " good" : " bad");
-  node.textContent = online == null ? "RCon sin datos" : online ? "RCon conectado" : "RCon sin conexión";
+  putText(node, online == null ? "RCon sin datos" : online ? "RCon conectado" : "RCon sin conexión");
   const dot = $("#health-dot");
   dot.className = "signal";
   const pill = $("#server-heartbeat");
@@ -920,7 +926,7 @@ function renderHealth() {
     $("#open-health").title = "Estado sin actualizar";
     $("#open-health").setAttribute("aria-label", "Salud del servidor · Estado sin actualizar");
     put($("#health"), '<p class="notice error">Estado del servidor sin actualizar.</p>');
-    $("#clock").textContent = "—";
+    putText($("#clock"), "—");
     return;
   }
 
@@ -928,11 +934,10 @@ function renderHealth() {
   const [label, tone] = heartbeatStatus(heartbeat?.status);
   const fps = reading(heartbeat?.fps_avg), uptime = reading(heartbeat?.uptime_s, age);
   pill.className = "badge heartbeat" + (tone ? " " + tone : "");
-  const status = $("#heartbeat-status");
-  if (status.textContent !== label) status.textContent = label;
+  putText($("#heartbeat-status"), label);
   const metrics = $("#heartbeat-metrics");
   metrics.hidden = heartbeat?.status !== "online";
-  metrics.textContent = metrics.hidden ? "" : fps + " FPS · " + uptime;
+  putText(metrics, metrics.hidden ? "" : fps + " FPS · " + uptime);
 
   const details = facts([["FPS medio", fps], ["FPS mínimo", reading(heartbeat?.fps_min)],
     ["Jugadores en línea", reading(heartbeat?.identities)], ["Mapa", heartbeat?.world || "—"],
@@ -945,11 +950,16 @@ function renderHealth() {
   if (overall) dot.classList.add(overall);
   $("#open-health").title = { bad: "Hay fuentes con errores", warn: "Hay avisos", good: "Fuentes operativas" }[overall] || "Estado sin confirmar";
   $("#open-health").setAttribute("aria-label", "Salud del servidor · " + $("#open-health").title);
-  $("#clock").textContent = dateTime(health.server_time);
+  putText($("#clock"), dateTime(health.server_time));
+  if (!$("#health-dialog").open) return;
   put($("#health"), "<dl>" + serverRow + rows.map(([name, value, tone, note]) =>
     `<div class="health-row"><dt>${esc(name)}</dt><dd>${badge(value, tone)}${note ? '<span class="secondary">' + esc(note) + "</span>" : ""}</dd></div>`).join("") + "</dl>");
 }
 
+function openHealth(event) {
+  showDialog($("#health-dialog"), event.currentTarget);
+  renderHealth();
+}
 function playerKey(player) { return player.uid || player.steam64; }
 const snapshotPlayers = new Map(), steamByUid = new Map(), snapshotGroups = new Map();
 const playerSearch = new WeakMap();
@@ -1279,7 +1289,7 @@ function renderGroups() {
   const cfg = state.data?.config;
   put($("#modconfig"), cfg?.available ? Object.entries(configLabels).filter(([key]) => key in cfg).map(([key, label]) =>
     `<div><dt>${label}</dt><dd>${esc(Array.isArray(cfg[key]) ? cfg[key].join(" / ") : cfg[key])}</dd></div>`).join("") : "");
-  $("#config-note").textContent = cfg?.available ? "Los cambios en config.json se aplican al reiniciar el servidor." : cfg?.error || (state.error ? "Configuración sin actualizar." : "Cargando configuración…");
+  putText($("#config-note"), cfg?.available ? "Los cambios en config.json se aplican al reiniciar el servidor." : cfg?.error || (state.error ? "Configuración sin actualizar." : "Cargando configuración…"));
 }
 // Solo estos cambios de la foto producen eventos. Conectarse y desconectarse no cambia el grupo.
 function groupSignature(g) {
@@ -1566,9 +1576,9 @@ function renderIncidentCounts() {
   $("#nav-incidents").setAttribute("aria-label", label);
   $("#nav-incidents").title = label;
   $("#open-incidents").setAttribute("aria-label", label);
-  $("#header-incidents-count").textContent = mobileScreen.matches ? (total == null ? "—" : number.format(total)) : open;
+  putText($("#header-incidents-count"), mobileScreen.matches ? (total == null ? "—" : number.format(total)) : open);
   $("#header-critical").hidden = !critical;
-  $("#header-critical").textContent = breakdown;
+  putText($("#header-critical"), breakdown);
 }
 function incidentEntity(item) {
   const entity = item.entity;
@@ -3270,8 +3280,7 @@ function updateInventoryAge() {
   const time = $("#inventory-age");
   if (!time) return;
   const seconds = Math.max(0, (Date.now() - Date.parse(time.dateTime)) / 1000);
-  const text = "hace " + age(seconds);
-  if (time.textContent !== text) time.textContent = text;
+  putText(time, "hace " + age(seconds));
 }
 function inventoryOrigin(photo, stale = false) {
   const offline = photo.source === "disconnect";
@@ -4737,7 +4746,7 @@ function renderMapPlayers() {
   const query = searchText($("#map-player-query").value).trim(), onlineOnly = $("#map-players-online").checked;
   const online = players.filter((p) => p.online).length;
   const count = $("#map-players-count");
-  count.textContent = state.map ? `${number.format(online)}/${number.format(players.length)}` : "—";
+  putText(count, state.map ? `${number.format(online)}/${number.format(players.length)}` : "—");
   count.title = state.map ? `${online} en línea de ${players.length} con posición` : "";
   // Con la pestaña cerrada basta el contador; al abrirla switchMapSide vuelve a pintar.
   if ($("#map-side-players").hidden) return;
@@ -4771,8 +4780,8 @@ function renderMapPlayers() {
     if (row.painted === painted) return row;
     row.painted = painted;
     button.querySelector("i").className = "key " + playerLayer(p);
-    button.querySelector(".map-player-name").textContent = p.name || "Sin nombre";
-    button.querySelector(".map-player-meta").textContent = meta;
+    putText(button.querySelector(".map-player-name"), p.name || "Sin nombre");
+    putText(button.querySelector(".map-player-meta"), meta);
     const compare = row.querySelector(".map-compare");
     if (compare) {
       compare.disabled = !canSeeHistory(p.steam64);
@@ -6586,9 +6595,7 @@ function historyDistance([a, b]) {
   const label = distance == null ? "Distancia desconocida" : (near ? "Cerca · " : "Distancia · ") +
     (meters < 1000 ? meters + " m" : (distance / 1000).toFixed(1).replace(".", ",") + " km");
   node.toggleAttribute("data-near", near);
-  // Reemplazar el nodo en cada paso obliga a recalcular estilos del panel entero.
-  if (!node.firstChild) node.append(document.createTextNode(label));
-  else if (node.firstChild.data !== label) node.firstChild.data = label;
+  putText(node, label);
   return label;
 }
 function showHistorySelection(h) {
@@ -7695,7 +7702,7 @@ function renderImageStatus() {
   if (window.HeatMap?.active) return HeatMap.imageChanged();
   const phase = mapReady() ? background.phase : "idle";
   const labels = { idle: "Sin datos", loading: "Cargando fondo…", server: "Imagen del servidor", portable: "Imagen de DayZ", waiting: "Rejilla", missing: "Rejilla" };
-  $("#map-source").textContent = playerHistory && !state.map && !background.bitmap ? "Rejilla" : labels[phase];
+  putText($("#map-source"), playerHistory && !state.map && !background.bitmap ? "Rejilla" : labels[phase]);
   const note = phase === "waiting" ? "Generando mapa desde tu DayZ…" : phase === "missing" ?
     server ? "Para añadir el fondo, configura la imagen del terreno en [central.maps] del panel.toml del central" +
       (portableWorld() ? " o abre el panel con el cliente portable y DayZ instalado." : ".") :
@@ -8012,7 +8019,7 @@ function updateMap(data, error, retryImage) {
   mapText = text;
   if (data && !state.map) restoreMapLayers();
   state.map = data;
-  $("#world-size").textContent = data ? "Mundo de " + number.format(data.world_size / 1000) + " km por lado" : "";
+  putText($("#world-size"), data ? "Mundo de " + number.format(data.world_size / 1000) + " km por lado" : "");
   if (data) {
     if (camera.size !== data.world_size) {
       camera.size = data.world_size;
@@ -10262,6 +10269,7 @@ function setupConsole() {
   $$(".view > .card > .table-wrap table").forEach(prepareTable);
   const themes = $$(".theme-switch input"), enabled = $("#shortcuts-enabled");
   function showPreferences() {
+    document.documentElement.dataset.theme = $(".theme-switch input:checked").value;
     document.body.classList.toggle("no-keys", !enabled.checked);
     $("#global-search").setAttribute("aria-keyshortcuts", (enabled.checked ? "/ " : "") + "Control+k Meta+k");
   }
@@ -10273,6 +10281,7 @@ function setupConsole() {
   } catch { /* Las preferencias son opcionales. */ }
   showPreferences();
   $(".theme-switch").addEventListener("change", (event) => {
+    showPreferences();
     try { localStorage.setItem("sgp-theme", event.target.value); } catch { /* Solo esta página. */ }
     scheduleMap();
   });
@@ -10281,7 +10290,7 @@ function setupConsole() {
     showPreferences();
     try { localStorage.setItem("sgp-shortcuts", enabled.checked ? "on" : "off"); } catch { /* Solo esta página. */ }
   });
-  $("#inspect-health").addEventListener("click", (event) => showDialog($("#health-dialog"), event.currentTarget));
+  $("#inspect-health").addEventListener("click", openHealth);
   $("#shortcuts").addEventListener("click", (event) => showDialog($("#shortcut-dialog"), event.currentTarget));
   $("#quick-search").addEventListener("click", globalSearch.open);
   let prefix = 0;
@@ -10596,7 +10605,7 @@ function setup() {
     const link = event.target.closest("button[data-card]");
     if (link) openDetail("player", link.dataset.card, link);
   });
-  $("#open-health").addEventListener("click", () => showDialog($("#health-dialog"), $("#open-health")));
+  $("#open-health").addEventListener("click", openHealth);
   for (const dialog of $$("dialog")) {
     $$("[data-close]", dialog).forEach((b) => b.addEventListener("click", () => dialog.close()));
     dialog.addEventListener("keydown", (event) => {

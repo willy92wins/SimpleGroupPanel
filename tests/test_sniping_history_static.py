@@ -75,7 +75,7 @@ const ctx = vm.createContext({
   ResizeObserver: Observer, IntersectionObserver: Observer,
   document: {
     cookie: "sgp_csrf=prueba", querySelector: query, addEventListener() {},
-    body: element("body"), activeElement: element("body"),
+    body: element("body"), documentElement: element("html"), activeElement: element("body"),
     querySelectorAll: s => s === "dialog" ? [element("#incident-detail")] : s === "#incident-actions button" ?
       ["#incident-seen", "#incident-ignore", "#incident-close"].map(element) : [],
   },

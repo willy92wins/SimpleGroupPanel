@@ -46,9 +46,11 @@
   background: var(--bg);
   color: var(--text);
 }
-:root:has(.theme-switch [value="light"]:checked) { color-scheme: light; --light: initial; --dark: ; }
+/* El panel dice su tema en data-theme (app.js): con :has, cada texto que cambia obliga a recalcular la página entera. */
+:root[data-theme=light], :root:not([data-theme]):has(.theme-switch [value="light"]:checked) { color-scheme: light; --light: initial; --dark: ; }
 @media (prefers-color-scheme: light) {
-  :root:has(.theme-switch [value="system"]:checked), :root:not(:has(.theme-switch)) { color-scheme: light; --light: initial; --dark: ; }
+  :root[data-theme=system], :root:not([data-theme]):has(.theme-switch [value="system"]:checked),
+  :root:not([data-theme]):not(:has(.theme-switch)) { color-scheme: light; --light: initial; --dark: ; }
 }
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
