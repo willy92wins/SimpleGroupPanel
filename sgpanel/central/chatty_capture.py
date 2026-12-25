@@ -648,6 +648,8 @@ class ChattyService:
             self._send("PING :tmi.twitch.tv")
             self._last_ping = now
         for _ in range(200):
+            if self._irc is None:
+                return  # se ha cerrado al mandar el PING o por un RECONNECT, y ya está programado cuándo volver
             try:
                 line = self._irc.read(0.2)
             except OSError as exc:
@@ -666,9 +668,10 @@ class ChattyService:
     def _drain_irc(self, now: float) -> None:
         """Procesa lo que ya llegó al socket antes de cerrarlo.
 
-        Se usa al reconectar por un cambio de identidad: los mensajes que el
-        servidor ya entregó están en el socket y no pueden perderse por la
-        reconexión (REVIEW-R2, P1). Si la conexión se rompe a mitad, se deja.
+        Se usa al reconectar por un cambio de identidad o porque Twitch lo pide:
+        los mensajes que el servidor ya entregó están en el socket y no pueden
+        perderse por la reconexión (REVIEW-R2, P1). Si la conexión se rompe a
+        mitad, se deja.
         """
         conn = self._irc
         if conn is None:
@@ -781,6 +784,7 @@ class ChattyService:
             self._send("PONG :tmi.twitch.tv")
             return doc
         if command == "RECONNECT":
+            self._drain_irc(now)
             self._schedule_reconnect(now)
             self._next_connect = now
             return doc

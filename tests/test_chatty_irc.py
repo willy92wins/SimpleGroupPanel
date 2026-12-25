@@ -223,6 +223,25 @@ def test_reconnect_no_espera(tmp_path: Path):
     assert service._next_connect == moment
 
 
+def test_reconnect_en_marcha_no_pierde_mensajes_ni_falla(tmp_path: Path):
+    service, store, clock = _service(tmp_path)
+    store.add_channel(login="canal_demo")
+    service._refresh_channels()
+    instances: list[FakeIrc] = []
+    service._irc_factory = irc_factory(instances)
+    service._connect(clock())
+    instances[0].feed(
+        privmsg("canal_demo", "ana", "antes", msg_id="m-1"),
+        ":tmi.twitch.tv RECONNECT",
+        privmsg("canal_demo", "bea", "después", msg_id="m-2"),
+    )
+    service._irc_step(clock())
+    service.flush(clock())
+    assert sorted(row["text"] for row in store.events()["events"]) == ["antes", "después"]
+    service._irc_step(clock())
+    assert len(instances) == 2 and service._irc is instances[1]
+
+
 def test_ping_contesta_pong(tmp_path: Path):
     service, _store, clock = _service(tmp_path)
     instances: list[FakeIrc] = []
