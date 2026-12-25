@@ -250,9 +250,9 @@
     <section id="tab-players" class="view" role="tabpanel" aria-labelledby="nav-players" hidden>
       <div class="view-title"><h1>Jugadores</h1><div class="view-meta"><span id="rcon-status" class="badge">Consultando RCon…</span><span class="meta" data-local-zone>Hora local</span></div></div>
       <dl class="metrics">
-        <div><dt><span data-icon="pulse"></span>En línea <span class="metric-note">RCon</span></dt><dd id="metric-online">—</dd></div>
-        <div><dt><span data-icon="users"></span>Registrados</dt><dd id="metric-players">—</dd></div>
-        <div id="metric-groups-tile"><dt><span data-icon="layers"></span>Grupos</dt><dd id="metric-groups">—</dd></div>
+        <div><dt><span data-icon="pulse"></span>En línea <span class="metric-note">RCon</span></dt><dd><button type="button" class="metric-link" id="show-online" aria-label="Ver jugadores en línea" title="Ver jugadores en línea" disabled><span id="metric-online">—</span></button></dd></div>
+        <div><dt><span data-icon="users"></span>Registrados</dt><dd><button type="button" class="metric-link" id="show-players" aria-label="Ver todos los jugadores" title="Ver todos los jugadores" disabled><span id="metric-players">—</span></button></dd></div>
+        <div id="metric-groups-tile"><dt><span data-icon="layers"></span>Grupos</dt><dd><button type="button" class="metric-link" id="show-groups" aria-label="Ver grupos" title="Ver grupos" disabled><span id="metric-groups">—</span></button></dd></div>
         <div><dt><span data-icon="clock"></span>Tiempo activo</dt><dd id="metric-uptime">—</dd></div>
       </dl>
       <article id="server-bans" class="card" hidden>
@@ -270,9 +270,21 @@
         </div>
       </article>
       <article class="card directory">
-        <div class="card-bar"><h2><span data-icon="users"></span>Directorio <span id="players-count" class="count">—</span></h2>
-          <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar por nombre, Steam64, UID o grupo</span><input id="search" type="search" placeholder="Nombre, Steam64, UID o grupo"></label>
+        <div class="card-bar"><h2><span data-icon="users"></span>Directorio <span id="players-count" class="count" aria-live="polite">—</span></h2>
+          <div class="directory-tools" role="search" aria-label="Directorio de jugadores">
+            <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar por nombre, Steam64, UID o grupo</span><input id="search" type="search" placeholder="Nombre, Steam64, UID o grupo"></label>
+            <label class="meta" for="player-filter">Conexión</label>
+            <select id="player-filter" aria-controls="players-body">
+              <option value="">Todos</option>
+              <option value="online">En línea</option>
+              <option value="offline">Desconectados</option>
+              <option value="unknown">Sin confirmar</option>
+            </select>
+            <label class="players-ungrouped"><input id="players-ungrouped" type="checkbox" aria-controls="players-body" disabled>Sin grupo</label>
+            <button type="button" class="button" id="players-clear" aria-controls="players-body" disabled>Limpiar filtros</button>
+          </div>
         </div>
+        <p id="player-filter-note" class="notice warn" role="status" hidden></p>
         <p class="meta sort-note">Primero, quienes llevan más tiempo en línea.</p>
         <div class="table-wrap" role="region" aria-label="Directorio de jugadores" tabindex="0"><table aria-label="Directorio de jugadores">
           <thead><tr><th scope="col">Jugador</th><th scope="col">Steam64</th><th scope="col" title="Conectados primero, de más a menos tiempo en el servidor">Conexión <span class="sort-note">· por tiempo</span></th><th scope="col" id="players-group-col">Grupo / Rol</th><th scope="col">Personaje</th><th scope="col">Último evento</th><th scope="col">Posición</th></tr></thead>
