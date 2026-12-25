@@ -27,6 +27,7 @@ que conserva la interpretación vieja (UTC) es la clave de idempotencia de
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import re
 import threading
@@ -344,6 +345,17 @@ class AdmTailer:
         self.last_event = None
         self._last_event_epoch = None
 
+    def _unread(self, path: Path) -> bytes:
+        """Las líneas completas que hay detrás de lo ya leído; la que está a medias, en el siguiente sondeo.
+
+        Solo se lee lo nuevo: el `.ADM` de un día pasa de 30 MB y esto se pide
+        varias veces cada pocos segundos, en la máquina del servidor.
+        """
+        with path.open("rb") as handle:
+            handle.seek(self._offset)
+            data = handle.read()
+        return data[: data.rfind(b"\n") + 1]
+
     def poll(self, now: float | None = None) -> AdmState:
         """Lee lo nuevo. Lo piden a la vez el bucle (estado, mapa) y el hilo de las acciones (`turns`)."""
         with self._lock:
@@ -365,14 +377,20 @@ class AdmTailer:
         if not files:
             return AdmState(status="missing", error=f"sin ficheros {self.pattern}")
 
-        path = files[0]
-        if self._path is None:
-            self._reset(path)
-        elif path != self._path:
-            self._reset(path)  # el servidor rotó: empezar el nuevo desde cero
-
+        path, previous, data = files[0], self._path, b""
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            if previous is not None and previous != path:
+                # El servidor rotó: antes se acaba el fichero anterior, que al parar
+                # escribe las desconexiones. El nuevo espera al siguiente sondeo, y
+                # así cada línea sale con el suyo (`admstore` los distingue).
+                with contextlib.suppress(OSError):
+                    data = self._unread(previous)
+            if data and previous is not None:
+                path = previous
+            else:
+                if path != previous or path.stat().st_size < self._offset:
+                    self._reset(path)  # nuevo o truncado: desde el principio
+                data = self._unread(path)
         except OSError as exc:
             self.error = str(exc)
             return AdmState(
@@ -384,20 +402,9 @@ class AdmTailer:
                 header=self.header,
             )
 
-        if len(text) < self._offset:  # truncado: releer desde el principio
-            self._reset(path)
-            text = path.read_text(encoding="utf-8", errors="replace")
-
-        if self._offset == 0:
-            chunk = text
-        else:
-            chunk = text[self._offset:]
-            cut = chunk.rfind("\n")
-            chunk = chunk[: cut + 1] if cut >= 0 else ""
-
         raw: list[RawLine] | None = [] if self.raw_sink is not None else None
-        new_events = self._parser.feed(chunk, raw) if chunk else []
-        self._offset += len(chunk)
+        new_events = self._parser.feed(data.decode("utf-8", errors="replace"), raw)
+        self._offset += len(data)
         for event in new_events:
             self.events.append(event)
             self.latest[event.uid] = event

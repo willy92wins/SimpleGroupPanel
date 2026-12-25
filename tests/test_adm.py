@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -335,6 +336,105 @@ def test_un_hueco_de_una_hora_de_noche_tambien_cambia_de_dia():
 
     assert [event.at.date() for event in events] == [dt.date(2026, 7, 1), dt.date(2026, 7, 2)]
     assert events[-1].at.fold == 0
+
+
+def _linea(hora: str, nombre: str, que: str) -> str:
+    return f'{hora} | Player "{nombre}" (id={PLAYER_UID} pos=<1, 2, 3>) {que}\n'
+
+
+def test_cada_sondeo_lee_solo_lo_nuevo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """El `.ADM` de un día pasa de 30 MB: releerlo en cada sondeo se lo quita a DayZ."""
+    log = tmp_path / "server.ADM"
+    log.write_text((FIXTURES / "sample.ADM").read_text(encoding="utf-8"), encoding="utf-8", newline="")
+    tailer = adm.AdmTailer(tmp_path, "*.ADM")
+    before = len(tailer.poll().events)
+
+    read: list[int] = []
+    real_open = Path.open
+
+    def spy(path: Path, *args: Any, **kwargs: Any) -> Any:
+        handle = real_open(path, *args, **kwargs)
+        real_read = handle.read
+
+        def counted(*size: int) -> Any:
+            data = real_read(*size)
+            read.append(len(data))
+            return data
+
+        handle.read = counted  # type: ignore[method-assign]
+        return handle
+
+    line = _linea("20:00:00", "Ñandú", "is connected")
+    with log.open("a", encoding="utf-8", newline="") as file:
+        file.write(line)
+    monkeypatch.setattr(Path, "open", spy)
+    assert len(tailer.poll().events) == before + 1 and read == [len(line.encode("utf-8"))]
+    assert len(tailer.poll().events) == before + 1 and read[1:] == [0]
+
+
+def test_la_linea_a_medias_espera_tambien_en_el_primer_sondeo(tmp_path: Path):
+    """DayZ escribe a trozos: el fichero puede acabar en mitad de una línea, y hasta de una letra."""
+    log = tmp_path / "server.ADM"
+    data = ("AdminLog started on 2026-12-25 at 10:00:00\n" + _linea("10:00:01", "Íñigo", "is connected")).encode("utf-8")
+    cut = data.index("Í".encode()) + 1
+    log.write_bytes(data[:cut])
+    tailer = adm.AdmTailer(tmp_path, "*.ADM")
+    assert tailer.poll().events == []
+    log.write_bytes(data)
+    assert [event.name for event in tailer.poll().events] == ["Íñigo"]
+
+
+def test_al_truncarse_se_lee_desde_el_principio(tmp_path: Path):
+    log = tmp_path / "server.ADM"
+    log.write_text((FIXTURES / "sample.ADM").read_text(encoding="utf-8"), encoding="utf-8")
+    tailer = adm.AdmTailer(tmp_path, "*.ADM")
+    tailer.poll()
+    log.write_text(
+        "AdminLog started on 2026-12-25 at 10:00:00\n" + _linea("10:00:01", "Nuevo", "is connected"),
+        encoding="utf-8",
+    )
+    assert [event.name for event in tailer.poll().events] == ["Nuevo"]
+
+
+def test_al_rotar_se_acaba_antes_el_fichero_anterior(tmp_path: Path):
+    """Lo último que escribe el servidor al parar son las desconexiones: no se pierden, y salen con su fichero."""
+    old, new = tmp_path / "a.ADM", tmp_path / "b.ADM"
+    old.write_text(
+        "AdminLog started on 2026-12-25 at 00:00:00\n" + _linea("00:10:00", "Ana", "is connected"),
+        encoding="utf-8",
+    )
+    seen: list[str] = []
+    tailer = adm.AdmTailer(tmp_path, "*.ADM", raw_sink=lambda raw: seen.extend(line for _at, line in raw))
+    tailer.poll()
+
+    with old.open("a", encoding="utf-8") as file:
+        file.write(_linea("00:20:00", "Ana", "has been disconnected") + "00:20:01 | a medi")
+    new.write_text(
+        "AdminLog started on 2026-12-25 at 01:00:00\n" + _linea("01:00:05", "Berto", "is connected"),
+        encoding="utf-8",
+    )
+    os.utime(old, (1000, 1000))
+    os.utime(new, (2000, 2000))
+    seen.clear()
+
+    first, second, third = tailer.poll(), tailer.poll(), tailer.poll()
+    assert (first.file, [event.kind for event in first.new_events]) == ("a.ADM", ["disconnected"])
+    assert (second.file, [event.name for event in second.new_events]) == ("b.ADM", ["Berto"])
+    assert (third.file, third.new_events) == ("b.ADM", [])
+    assert len(seen) == 2
+
+
+def test_si_el_fichero_anterior_ya_no_esta_se_pasa_al_nuevo(tmp_path: Path):
+    old, new = tmp_path / "a.ADM", tmp_path / "b.ADM"
+    old.write_text(_linea("00:10:00", "Ana", "is connected"), encoding="utf-8")
+    tailer = adm.AdmTailer(tmp_path, "*.ADM")
+    tailer.poll()
+    old.unlink()
+    new.write_text(
+        "AdminLog started on 2026-12-25 at 01:00:00\n" + _linea("01:00:05", "Berto", "is connected"),
+        encoding="utf-8",
+    )
+    assert [event.name for event in tailer.poll().events] == ["Berto"]
 
 
 def test_two_polls_at_once_do_not_repeat_events(tmp_path: Path):
