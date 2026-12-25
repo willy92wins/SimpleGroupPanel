@@ -818,7 +818,9 @@ function facts(items) {
     `<div><dt>${esc(label)}</dt><dd${mono ? ' class="mono"' : ""}>${render(value ?? "—")}</dd></div>`).join("") + "</dl>";
 }
 function setCount(id, count, total = null) {
-  $(id).textContent = count == null ? "—" : number.format(count) + (total == null ? "" : " de " + number.format(total));
+  const node = $(id), text = count == null ? "—" : number.format(count) + (total == null ? "" : " de " + number.format(total));
+  // Varios son zonas vivas: un refresco sin cambios no se anuncia.
+  if (node.textContent !== text) node.textContent = text;
 }
 function showDialog(dialog, opener) {
   if (dialog.open) return;
@@ -1945,7 +1947,7 @@ function storageDetail(group) {
     ${unbound > 0 ? '<p class="notice warn">' + icon("alert") + reading(unbound) + (unbound === 1 ? " vehículo sin vincular" : " vehículos sin vincular") + "</p>" : ""}`;
 }
 function groupCopy(value, label) {
-  return `<button type="button" class="icon-button group-copy" data-copy-id="${esc(value)}"
+  return `<button type="button" class="icon-button group-copy" data-copy-id="${esc(value)}" data-focus="${label}"
     title="${label}" aria-label="${label}">${icon("copy")}</button>`;
 }
 function groupIdentifier(id) {
