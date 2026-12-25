@@ -670,6 +670,22 @@ def test_mod_read_only_closes_itself_when_groups_are_saved_again(
     assert closed[0]["closed_at"] is not None
 
 
+def test_the_last_read_only_counts_behind_a_thousand_older_ones(tmp_path: Path, profile_copy: Path):
+    cfg = make_config(tmp_path, profile_dir=profile_copy)
+    audit.init_db(cfg.db_path)
+    times = [*(NOW - 100_000 + n for n in range(1000)), NOW - 60]
+    conn = audit.connect(cfg.db_path)
+    conn.executemany(
+        "INSERT INTO events (file, pos, at, t, type, payload) VALUES ('viejo.jsonl', ?, ?, ?, 'read_only', '{}')",
+        [(n, at, _iso(at)) for n, at in enumerate(times)],
+    )
+    conn.commit()
+    conn.close()
+    write_groups(profile_copy, mtime=NOW - 50_000)  # se guardó después de los viejos, no del último
+    make_engine(cfg).evaluate(NOW)
+    assert len(_incidents(cfg, "mod_read_only")) == 1
+
+
 def test_flag_expiring_closes_itself_when_the_condition_disappears(
     tmp_path: Path, profile_copy: Path
 ):

@@ -601,9 +601,8 @@ class Engine:
         """
         if not self.cfg.db_path.exists():
             return False
-        history = audit.events_of_type(self.cfg.db_path, EVENT_READ_ONLY, limit=1000)
-        if history:
-            latest = max(history, key=lambda row: (float(row["at"]), int(row["id"])))
+        latest = audit.latest_event(self.cfg.db_path, EVENT_READ_ONLY)
+        if latest is not None:
             mtime = self._groups_mtime(gstate)
             if mtime is None or mtime <= float(latest["at"]):
                 return True
@@ -622,10 +621,7 @@ class Engine:
             # nada y se cierra lo que hubiera quedado abierto (BRIEF §B).
             return (0, self._close_active(RULE_MOD_READ_ONLY, now, note=ABSENT_NOTE))
         red = gstate.red
-        latest = None
-        if self.cfg.db_path.exists():
-            history = audit.events_of_type(self.cfg.db_path, EVENT_READ_ONLY, limit=1000)
-            latest = max(history, key=lambda row: (float(row["at"]), int(row["id"]))) if history else None
+        latest = audit.latest_event(self.cfg.db_path, EVENT_READ_ONLY) if self.cfg.db_path.exists() else None
         recovered = False
         if latest is not None:
             mtime = self._groups_mtime(gstate)

@@ -1002,7 +1002,6 @@ class TaskStore:
                 )
             if old_column != clean_column:
                 self._renumber(conn, str(server_id), old_column)
-                self._renumber(conn, str(server_id), clean_column)
             conn.commit()
         except BaseException:
             conn.rollback()
