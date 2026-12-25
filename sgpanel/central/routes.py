@@ -892,7 +892,7 @@ async def api_cftools_banlist(
         [str(row.get("identifier") or "") for row in snapshot.rows],
         now(request),
     )
-    bans = _banlist_bans(snapshot.rows, central)
+    bans = await _in_thread(_banlist_bans, snapshot.rows, central)
     return JSONResponse(
         {
             "configured": True,
@@ -1935,7 +1935,9 @@ def _ban_order(row: dict[str, Any]) -> tuple[int, int, float, str]:
     )
 
 
-def _banlist_item(row: dict[str, Any], known: dict[str, tuple[str, str]], identities: Any) -> dict[str, Any]:
+def _banlist_item(
+    row: dict[str, Any], known: dict[str, tuple[str, str]], learned: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
     """Un ban de la lista entera con la forma del contrato (BRIEF v2.2).
 
     `cftools_id` es el `identifier` interno, solo si tiene la forma de CFTools.
@@ -1951,12 +1953,10 @@ def _banlist_item(row: dict[str, Any], known: dict[str, tuple[str, str]], identi
     cftools_id = str(row.get("identifier") or "")
     known_name, known_source = known.get(steam64, ("", "")) if steam64 else ("", "")
     row_name = names.clean_name(row.get("name"))
-    table_name = ""
-    if identities is not None and CFTOOLS_ID_RE.fullmatch(cftools_id):
-        known_row = identities.row_of(cftools_id)
-        if not steam64:
-            steam64 = str(known_row.get("steam64") or "").strip()
-        table_name = names.clean_name(known_row.get("name"))
+    learned_row = learned.get(cftools_id) or {}
+    if not steam64:
+        steam64 = str(learned_row.get("steam64") or "").strip()
+    table_name = names.clean_name(learned_row.get("name"))
     name = known_name or row_name or table_name
     return {
         "ban_id": str(row.get("ban_id") or ""),
@@ -1982,7 +1982,8 @@ def _banlist_bans(rows: list[dict[str, Any]], central: Any) -> list[dict[str, An
     ordered = sorted(rows, key=_ban_order)
     known = _known_names(central)
     identities = getattr(central, "identities", None)
-    return [_banlist_item(row, known, identities) for row in ordered]
+    learned = {} if identities is None else identities.fill(row.get("identifier") for row in ordered)
+    return [_banlist_item(row, known, learned) for row in ordered]
 
 
 # -- mapa --------------------------------------------------------------------

@@ -130,11 +130,8 @@ class CftoolsIdentities:
         `lookup` por jugador. Si un Steam64 tuviera más de una fila, gana la
         de `fetched_at` más reciente.
         """
-        valid: list[str] = []
-        for value in steam64s:
-            text = str(value or "").strip()
-            if STEAM64_RE.fullmatch(text) and text not in valid:
-                valid.append(text)
+        texts = (str(value or "").strip() for value in steam64s)
+        valid = list(dict.fromkeys(text for text in texts if STEAM64_RE.fullmatch(text)))
         found: dict[str, str] = {}
         for chunk in _chunks(valid, _CHUNK):
             placeholders = ", ".join("?" * len(chunk))
