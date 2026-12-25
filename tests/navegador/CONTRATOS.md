@@ -556,7 +556,7 @@ Lo que trajeron juntas las once PR de la 91 a la 101. Los filtros y el orden se 
 - **F7. Medir en el mapa.** `#map-measure` pone el mapa en modo medir (`aria-pressed`), y `#map-distance` dice «Marca el origen.», «Marca el destino.» y la distancia: en metros hasta 1 km y en kilómetros después. Un punto más empieza otra medida. Los puntos se marcan con el ratón, con el dedo
   o escribiendo coordenadas; las de fuera del mapa no cuentan. Mientras se mide, tocar encima de un marcador marca ese sitio y no abre nada, y ni arrastrar ni pellizcar marcan un punto. Escape, o el mismo botón, lo quita todo; pasar al mapa de calor, también (`calor.cjs`, K2).
 - **F8. Enlace a un jugador.** La ficha tiene un botón, `[data-share-player]`, que copia `#tab=players&steam64=…&server=…`. Abrirlo lleva a ese servidor y a esa ficha, también en una pestaña que ya estaba abierta. El enlace se quita de la barra de direcciones: cerrar la ficha es cerrarla,
-  y un refresco no la vuelve a abrir. Si el servidor no existe o el enlace está mal, lo dice y no abre nada.
+  y un refresco no la vuelve a abrir. Si antes hay que entrar, `login.js` lo guarda en `sgp-link` (`sessionStorage`) y se abre a la vuelta. Si el servidor no existe o el enlace está mal, lo dice y no abre nada.
 - **F9. Buscar en los bans de BattlEye.** `#be-search` busca en las dos listas a la vez por nombre, Steam64, GUID, IP o motivo, sin distinguir mayúsculas ni tildes. Los contadores dicen «1 de 12», y sin coincidencias cada lista lo dice.
 
 En el panel local todo va igual: el enlace a un jugador no lleva servidor, y las capas se guardan aparte (`sgp-map-layers:local`).

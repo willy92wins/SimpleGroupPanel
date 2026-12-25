@@ -278,6 +278,14 @@ function renderAccountIdentity(me) {
   put($("#account-avatar"), steamAvatar(me.avatar_url));
   $("#account-name").textContent = me.name || (me.steam64 ? "Cuenta de Steam" : isPassword() ? "Administración local" : "Acceso de emergencia");
 }
+// Quien abre un enlace sin haber entrado pasa antes por la entrada y por Steam: login.js lo guarda y aquí se recupera.
+function recoverLink() {
+  try {
+    const link = sessionStorage.getItem("sgp-link");
+    sessionStorage.removeItem("sgp-link");
+    if (link && !location.hash) history.replaceState(history.state, "", link);
+  } catch { /* Almacenamiento deshabilitado. */ }
+}
 function configureAccount(me) {
   state.me = me;
   if (server) {
@@ -9842,6 +9850,7 @@ async function refresh(retryImage = false) {
           return;
         }
         if (!state.me) {
+          recoverLink();
           await loadServers(me, signal);
           if (signal.aborted) return;
           configureAccount(me);

@@ -187,6 +187,11 @@ def login_css():
     return static_response("login.css", "text/css")
 
 
+@router.get("/static/login.js")
+def login_js():
+    return static_response("login.js", "application/javascript")
+
+
 @router.get("/static/app.css", dependencies=[Depends(require_session)])
 def app_css():
     return static_response("app.css", "text/css")
