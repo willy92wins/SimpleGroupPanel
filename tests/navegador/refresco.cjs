@@ -463,6 +463,39 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
     await p.close();
   });
 
+  await part("R7 muchos jugadores", async check => {
+    let version = "uno";
+    const many = () => {
+      const data = photo("Ana " + version), [, berto] = data.players;
+      data.players = Array.from({ length: 1000 }, (_, n) => ({ ...berto, uid: "p" + n, steam64: String(76561190000001000 + n * 16), name: `Persona ${n} ${version}`, dayz_name: null }));
+      return data;
+    };
+    const p = await panel({ [state]: many });
+    const rows = () => p.page.locator("#players-body tr[data-player]").count();
+    await p.page.evaluate(() => {
+      window.built = 0;
+      const link = playerLink;
+      playerLink = (...args) => { built++; return link(...args); };
+    });
+    const built = () => p.page.evaluate(() => { const n = built; built = 0; return n; });
+    check(await rows() === 200, "no empieza con 200 filas: " + await rows());
+    version = "dos";
+    await refresh(p);
+    const once = await built();
+    check(once >= 200 && once <= 400, "un refresco construye filas que no se ven: " + once);
+    check((await text(p, "#players-body")).includes("Persona 199 dos"), "con muchos jugadores no sale lo último");
+    // Al bajar, las filas nuevas salen con los datos de ahora, y un refresco no las quita.
+    await p.page.locator("#players-body tr[data-player]").last().evaluate(row => row.scrollIntoView());
+    check(await p.until(async () => await rows() === 400), "al bajar no salen más filas: " + await rows());
+    check((await text(p, "#players-body")).includes("Persona 399 dos"), "las filas nuevas salen con datos viejos");
+    version = "tres";
+    await refresh(p);
+    check(await rows() >= 400 && (await text(p, "#players-body")).includes("Persona 399 tres"), "el refresco quita filas ya desplegadas: " + await rows());
+    await p.page.fill("#search", "persona 7 tres");
+    check(await p.until(async () => await rows() === 1), "el buscador no filtra entre muchos: " + await rows());
+    await p.close();
+  });
+
   await part("Versiones anteriores y permisos", async check => {
     const p = await panel({ [state]: recorded[state].body, [map]: recorded[map].body });
     check((await text(p, "#players-body")).includes("4319, 4915, 267"), "pierde la posición sin live_position");

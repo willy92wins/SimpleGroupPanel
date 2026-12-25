@@ -1113,7 +1113,7 @@ function renderPlayers() {
     (!needle || playerSearch.get(p).includes(needle)));
   const filtered = filter || ungrouped;
   setCount("#players-count", players?.length, needle || filtered ? data?.players.length : null);
-  const rows = players?.map((p) => {
+  const row = (p) => {
     const key = playerKey(p), event = p.last_event, identified = validSteam(p.steam64);
     const banMark = identified && activeBans?.has(p.steam64) ? " " + badge("Ban CFTools", "bad") : "";
     const activity = server && event && snapshotEvent(event);
@@ -1128,10 +1128,9 @@ function renderPlayers() {
       <td data-label="Personaje">${p.alive == null ? "—" : p.alive ? "Vivo" : "Muerto / nuevo"}</td>
       <td data-label="Último evento">${esc(eventLabel)}${event ? '<span class="secondary mono">' + localTime(event.at) + "</span>" : ""}</td>
       <td class="mono" data-label="Posición">${esc(position(p.live_position ?? event?.position))}${p.live_position ? " " + badge("En vivo", "good") : ""}</td></tr>`;
-  });
+  };
   const body = $("#players-body");
-  if (rows?.length) { putPlayerRows(body, rows, filter + ":" + ungrouped + ":" + needle); return; }
-  body.playerRows = null;
+  if (players?.length) { putPlayerRows(body, players, row, filter + ":" + ungrouped + ":" + needle); return; }
   playerRows.observer?.disconnect();
   const direct = !filtered && !server && canOpenCard(needle) ?
     `<tr><td class="empty" colspan="${columns}">` + playerLink(needle, "Abrir ficha", "search:" + needle) + " · " + steamProfileLink(needle, "search-steam:" + needle) + "</td></tr>" : "";
@@ -1142,30 +1141,27 @@ function renderPlayers() {
 // maquetación). Cada tanda se maqueta sin que se note y la siguiente llega cuando el scroll se
 // acerca al final; no hay tope: todas las filas siguen accesibles.
 const PLAYER_BATCH = 200, PLAYER_PREFETCH = 40;
-const playerRows = { rows: [], shown: 0, needle: null, observer: null };
-function putPlayerRows(body, rows, needle) {
-  const all = rows.join("");
-  if (body.playerRows === all) return;
+const playerRows = { players: [], row: null, shown: 0, needle: null, observer: null };
+function putPlayerRows(body, players, row, needle) {
   // Un refresco del sondeo con la misma búsqueda conserva lo ya desplegado (y el scroll).
   const keep = needle === playerRows.needle ? playerRows.shown : 0;
-  playerRows.rows = rows;
-  playerRows.needle = needle;
-  playerRows.shown = Math.min(rows.length, Math.max(PLAYER_BATCH, keep));
-  put(body, rows.slice(0, playerRows.shown).join(""));
-  body.playerRows = all;
+  const shown = Math.min(players.length, Math.max(PLAYER_BATCH, keep));
+  Object.assign(playerRows, { players, row, needle, shown });
+  // Solo las que se ven: con 3.000 jugadores, hacer todas en cada refresco y en cada tecla paraba la página.
+  put(body, players.slice(0, shown).map(row).join(""));
   watchPlayerRows(body);
 }
 function watchPlayerRows(body) {
   playerRows.observer ??= new IntersectionObserver((entries) => {
     if (state.tab !== "players" || !entries.some((entry) => entry.isIntersecting)) return;
-    const { rows, shown } = playerRows, more = rows.slice(shown, shown + PLAYER_BATCH).join("");
-    playerRows.shown = Math.min(rows.length, shown + PLAYER_BATCH);
+    const { players, row, shown } = playerRows, more = players.slice(shown, shown + PLAYER_BATCH).map(row).join("");
+    playerRows.shown = Math.min(players.length, shown + PLAYER_BATCH);
     body.insertAdjacentHTML("beforeend", more);
     body.renderedHTML += more;
     watchPlayerRows(body);
   });
   playerRows.observer.disconnect();
-  if (playerRows.shown >= playerRows.rows.length) return;
+  if (playerRows.shown >= playerRows.players.length) return;
   // La fila previa adelanta la tanda; la última cubre el salto directo al final con la barra.
   playerRows.observer.observe(body.rows[Math.max(0, playerRows.shown - PLAYER_PREFETCH)]);
   playerRows.observer.observe(body.rows[playerRows.shown - 1]);
