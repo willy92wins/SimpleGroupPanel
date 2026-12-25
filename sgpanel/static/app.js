@@ -754,6 +754,23 @@ function position(coords) { return coords?.length ? coords.map(Math.round).join(
 function flagPosition([x, height, z] = []) {
   return Number.isFinite(x) && Number.isFinite(z) ? position(Number.isFinite(height) ? [x, z, height] : [x, z]) : "";
 }
+function flagCountdown(expires) {
+  const remaining = expires - Date.now();
+  if (remaining <= 0) return "Plazo vencido";
+  if (remaining < 60000) return "Caduca en menos de 1 min";
+  return "Caduca en " + duration(Math.ceil(remaining / 60000));
+}
+function flagExpiry(value) {
+  const expires = timestamp(value);
+  if (!Number.isFinite(expires)) return localTime(value);
+  return localTime(value) + `<span class="secondary" data-flag-expiry="${expires}">${flagCountdown(expires)}</span>`;
+}
+function updateFlagExpiry() {
+  const node = $("#detail[open] [data-flag-expiry]");
+  if (!node) return;
+  const text = flagCountdown(Number(node.dataset.flagExpiry));
+  if (node.textContent !== text) node.textContent = text;
+}
 function whenJoined(ms) { return ms >= 1000 ? " · Alta: " + age(ms / 1000) + " desde el arranque" : ""; }
 function badge(label, tone = "") { return `<span class="badge ${tone}">${esc(label)}</span>`; }
 const unidentifiedHint = "No se puede abrir la ficha sin un Steam64 válido.";
@@ -1952,7 +1969,7 @@ function groupDetail(g) {
   const fields = [
     ["En línea", onlineListKnown() ? g.members_online : "Sin confirmar"],
     ["Líder", g.leader_name || g.leader_uid, false, (name) => playerLink(g.leader_uid, name, "group-leader:" + g.id)],
-    ["Nivel", g.tier], ["Caduca la bandera", g.flag_expires_at || null, false, localTime],
+    ["Nivel", g.tier], ["Caduca la bandera", g.flag_expires_at || null, false, flagExpiry],
     ["Miembros", g.member_count], ["Desplegables", g.deployed_count, false, () => groupDeployments(g, true)], ["Parcelas", g.garden_plot_count],
     ["Vehículos protegidos", g.vehicles], ["Bandera (X, Z, altura)", flagPosition(g.flag_position || []), true, groupCoordinates],
   ];
@@ -10664,6 +10681,7 @@ function setup() {
   setInterval(updateStaleData, 1000);
   setInterval(updateInventoryAge, 1000);
   setInterval(updateOnlineTimes, 20000);
+  setInterval(updateFlagExpiry, 1000);
 }
 
 // Cada origen mantiene su propio sondeo y comunica solo el total visible.
