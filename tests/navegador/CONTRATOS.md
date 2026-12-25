@@ -20,8 +20,10 @@ Hoy un cambio tarda en verse hasta 15 s más de lo necesario, y una petición qu
 
 - **R1. Una petición colgada no para el panel.** Si `/api/me`, `/api/servers`, `/state` o `/map` no contestan nunca, a los 45 s como mucho el panel ha vuelto a
   pedir lo mismo y enseña lo nuevo. Las órdenes (`POST`, `PUT`, `DELETE`) no se cortan: pueden tardar.
-- **R2. Al volver, refresca.** Cuando la pestaña vuelve a verse (`visibilitychange`) o vuelve la red (`online`), pide `/state` en menos de 1 s, y `/map` si el mapa está
-  abierto.
+- **R2. Escondida no pide, y al volver refresca.** Con la pestaña del navegador escondida no sale ni una petición, en ninguna sección; la primera carga sí se hace. Cuando vuelve a
+  verse (`visibilitychange`) pide en menos de 1 s `/state`, los servidores, el chat y las menciones, y `/map` si el mapa está abierto. Si lo que vuelve es la red (`online`), `/state` y
+  `/map`. La línea de FPS solo enseña los dos últimos minutos: al volver empieza de nuevo. Siguen con la pestaña escondida solo las esperas que ha empezado alguien: la foto de un
+  inventario, dos minutos como mucho, y la autorización de Twitch (T3).
 - **R3. Sigue a la foto.** El panel ya pide `/api/servers` cada 5 s. Cuando ahí cambia `last_snapshot_at` del servidor elegido, pide `/state` en menos de 1 s, y `/map` si el
   mapa está abierto. Si no cambia, sigue el ritmo de siempre (cada 15 s): sin fotos nuevas no hay peticiones de más. Nunca hay dos `/state` a la vez.
 - **R4. Un fallo suelto no vacía la pantalla.** Si falla un `/state` (red, tiempo o 5xx), la lista de jugadores sigue ahí y `#state-error` avisa de que los datos no se han
@@ -34,7 +36,8 @@ Hoy un cambio tarda en verse hasta 15 s más de lo necesario, y una petición qu
 - **R7. Ligero.** Un refresco no repinta lo que no está a la vista: con otra sección abierta, las tablas de Jugadores y de Grupos no se tocan, y al abrirlas salen ya con lo último. Si lo que llega es igual
   que lo que hay, no se repinta nada. La lista de Jugadores sale de 200 en 200, y un refresco o una tecla del buscador solo hacen las filas que se ven. En el mapa y en su lista lateral
   solo se tocan los jugadores que han cambiado. Un texto que cambia (la hora, la antigüedad de la foto, dónde está alguien) cambia de letras, pero no de nodo: quitarlo y poner otro obliga a repasar los
-  estilos de toda la página. Por lo mismo, el tema va en `data-theme` de `<html>` y no en una regla que mire dentro de la página.
+  estilos de toda la página. Por lo mismo, el tema va en `data-theme` de `<html>` y no en una regla que mire dentro de la página. Con el chat abierto, lo que hay sin leer en el otro
+  canal se pide como mucho cada diez segundos, y no con cada petición de mensajes.
 
 ## 2. Grupos (`grupos.cjs`)
 
@@ -564,8 +567,23 @@ Lo que trajeron juntas las once PR de la 91 a la 101. Los filtros y el orden se 
 En el panel local todo va igual: el enlace a un jugador no lleva servidor, y las capas se guardan aparte (`sgp-map-layers:local`).
 La barra de abajo enseña además la versión del panel; eso lo comprueba `tests/test_authcore.py`.
 
-## 14. La red social (N1, `nexo.cjs`)
+## 14. La red social (N1 y N2, `nexo.cjs`)
 
 - **N1. Una cuenta silenciada no edita lo que ya había publicado.** «Editar» sale apagado y dice hasta cuándo dura el silencio, como los
   demás botones que no puede usar; «Borrar» sigue valiendo. Editar cambia el texto entero y avisa a quien se mencione de nuevo: sería
   otra forma de publicar. El central también lo rechaza.
+- **N2. Al salir de Nexo se para el vídeo.** Uno de YouTube o de Twitch en marcha seguiría sonando en la sección escondida. Al volver, la publicación sale otra
+  vez con su miniatura.
+
+## 15. Twitch (T1 a T4, `chatty.cjs`)
+
+- **T1. Un fallo no es «no hay cuentas».** Si no se puede leer la lista de cuentas, se queda la última que se leyó y `#chatty-status` lo dice. Si no se ha leído nunca,
+  la tabla dice que no se pudieron leer. «Ninguna cuenta conectada» sale solo cuando el central contesta que no hay ninguna.
+- **T2. Una vuelta cada 15 segundos.** Canales, cuentas, presentes y coincidencias se piden con el refresco del panel, y no hay otro temporizador.
+- **T3. La autorización de Twitch se da fuera.** Quien la pide se va a la pestaña de Twitch, así que se sigue comprobando con el panel escondido o en otra sección. Al acabar avisa
+  y lee una vez lo de Chatty, pero no se queda pidiéndolo.
+- **T4. Una primera página de eventos que falla se pide otra vez** en la vuelta siguiente, sin tocar ningún filtro.
+
+## 16. El inventario leído de `players.db` (I1, `inventario.cjs`)
+
+- **I1. Una lectura que falla se repite al medio minuto,** y no a los tres, que es lo que se espera tras una buena.

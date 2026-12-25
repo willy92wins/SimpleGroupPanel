@@ -3,6 +3,7 @@
 const POLL_MS = 15000;
 const CF_POLL_MS = 60000;
 const CHAT_POLL_MS = 3000;
+const UNREAD_POLL_MS = 10000;
 const TASK_POLL_MS = 20000;
 const SERVER_POLL_MS = 5000;
 const STALE_MS = 60000;
@@ -101,7 +102,7 @@ async function loadServers(me = state.me, signal) {
 }
 let pollingServers;
 async function pollServers() {
-  if (pollingServers && !pollingServers.signal.aborted) return;
+  if (document.hidden || (pollingServers && !pollingServers.signal.aborted)) return;
   const controller = pollingServers = new AbortController();
   try { await loadServers(state.me, controller.signal); }
   catch (error) {
@@ -8464,6 +8465,7 @@ async function checkChatMentions(session) {
   if (session.checkingUnread) return;
   const version = chatReadVersion;
   session.checkingUnread = true;
+  session.unreadAt = performance.now() + UNREAD_POLL_MS;
   try {
     const { mentions, unread } = await request("/api/chat/unread");
     if (session !== chatSession || version !== chatReadVersion) return;
@@ -8527,9 +8529,13 @@ function startChatPolling(open, previous) {
     $("#tab-chat").removeAttribute("aria-busy");
     return;
   }
-  const poll = () => open ? loadChat(session) : checkChatMentions(session);
-  poll();
-  chatTimer = setInterval(poll, open ? CHAT_POLL_MS : 10000);
+  pollChat();
+  chatTimer = setInterval(pollChat, open ? CHAT_POLL_MS : UNREAD_POLL_MS);
+}
+function pollChat() {
+  if (document.hidden || !chatSession || chatSession.open === null) return;
+  if (chatSession.open) loadChat(chatSession);
+  else checkChatMentions(chatSession);
 }
 // Enlaces de Nexo y del chat. Separar las URL antes de buscar menciones o dar formato.
 function trimWebLink(value) {
@@ -8863,6 +8869,7 @@ async function loadChat(session, older = false) {
       session.retryRead = true;
       await request("/api/chat/read", { last_id: session.last, channel });
       chatReadVersion++;
+      session.unreadAt = 0;
       if (session !== chatSession) {
         checkChatMentions(chatSession);
         return;
@@ -8882,7 +8889,8 @@ async function loadChat(session, older = false) {
   } finally {
     session[pending] = false;
     if (initial && session === chatSession) $("#chat-scroll").removeAttribute("aria-busy");
-    if (!older && session === chatSession) checkChatMentions(session);
+    // Lo que falta por leer en el otro canal: al leer algo y, si no, cada diez segundos y no con cada petición de mensajes.
+    if (!older && session === chatSession && performance.now() >= (session.unreadAt || 0)) checkChatMentions(session);
   }
 }
 
@@ -9855,6 +9863,8 @@ function cancelRefresh() {
   }
 }
 async function refresh(retryImage = false) {
+  // Con la pestaña del navegador escondida no se pide nada: al volver, `visibilitychange` lo pide todo. La primera carga sí se hace.
+  if (document.hidden && state.me) return;
   if (retryImage) cancelRefresh();
   if (refreshController && !refreshController.signal.aborted) { refreshAgain = true; return; }
   const controller = refreshController = new AbortController();
@@ -10718,7 +10728,12 @@ function setup() {
   }
   setupMap();
   refresh();
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    refresh();
+    if (server) pollServers();
+    pollChat();
+  });
   window.addEventListener("online", () => refresh());
   setInterval(updateStaleData, 1000);
   setInterval(updateInventoryAge, 1000);
@@ -10862,7 +10877,7 @@ const taskBoard = (() => {
     });
   }
   function checkTaskMentions() {
-    if (!mentionTimer || marking.size || !permittedView("tasks")) return;
+    if (document.hidden || !mentionTimer || marking.size || !permittedView("tasks")) return;
     return checkingMentions ||= pollMentions();
   }
   async function pollMentions() {

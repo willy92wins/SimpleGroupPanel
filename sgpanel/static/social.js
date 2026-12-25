@@ -460,6 +460,8 @@
     dialog.close();
     quoteDialog.close();
     viewer.close();
+    // Un vídeo en marcha seguiría sonando en la sección escondida. Al volver, la página se hace de nuevo.
+    for (const frame of root.querySelectorAll(".web-video iframe")) frame.remove();
     if (socialLink()) history.replaceState(null, "", location.pathname + location.search);
   }
 

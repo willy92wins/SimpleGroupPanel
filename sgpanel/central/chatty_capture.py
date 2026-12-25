@@ -858,7 +858,7 @@ class ChattyService:
     def _on_names(self, channel_id: int, payload: str) -> None:
         """353: la lista de la sala al entrar (abre en bloque los que falten)."""
         now = float(self._clock())
-        names = [item.lstrip("@+%&~").lower() for item in payload.split() if item]
+        names = [name for item in payload.split() if (name := item.lstrip("@+%&~").lower())]
         mode = self.mode_of(channel_id)
         rt = self._rt(channel_id)
         for login in names:
@@ -866,8 +866,8 @@ class ChattyService:
             self._unconfirmed.pop((channel_id, login), None)
             if mode == "helix":
                 self.store.touch_presence(channel_id, login, at=now, source="irc")
-                continue
-            self.store.open_presence(channel_id, login, at=now, source="irc")
+        if mode != "helix":
+            self.store.open_room(channel_id, names, at=now, source="irc")
 
     def _on_names_end(self, channel_id: int, now: float) -> None:
         """366: fin de la lista. Lo que no salió en el 353 sigue pendiente.

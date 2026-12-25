@@ -90,6 +90,27 @@ def test_353_abre_en_bloque(tmp_path: Path):
     assert rows == ["ana", "bea", "ceci"]
 
 
+def test_la_lista_de_una_sala_se_guarda_de_una_vez(tmp_path: Path):
+    """Con una escritura por nombre, entrar en una sala de mil tenía parado al vigía unos tres segundos."""
+    service, store, _accounts, clock, instances = _service(tmp_path)
+    channel = store.add_channel(login="canal_demo")
+    service._refresh_channels()
+    _connect(service, clock)
+    entered = clock() - 30
+    store.open_presence(channel["id"], "ana", at=entered, source="chat")
+    seen: list[str] = []
+    conn = store._conn()
+    conn.set_trace_callback(seen.append)
+    conn.close()  # vuelve al almacén: es la que usa lo siguiente
+    room = names("canal_demo", ["@Ana", "@", *(f"sala{n}" for n in range(50))])[0]
+    service.handle_line(room, clock())
+    assert seen.count("COMMIT") == 1
+    rows = {row["user_login"]: row for row in store.open_presence_rows(channel["id"])}
+    assert len(rows) == 51 and "" not in rows
+    # Quien ya estaba sigue con su hora de entrada, sin repetirse.
+    assert (rows["ana"]["first_seen"], rows["ana"]["last_seen"], rows["ana"]["sources"]) == (entered, clock(), "chat,irc")
+
+
 def test_tras_reconectar_las_no_confirmadas_se_cierran_a_los_10_min(tmp_path: Path):
     service, store, _accounts, clock, instances = _service(tmp_path)
     channel = store.add_channel(login="canal_demo")

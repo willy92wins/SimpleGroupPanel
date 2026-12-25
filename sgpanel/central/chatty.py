@@ -1101,36 +1101,58 @@ class ChattyStore:
             return False
         conn = self._conn()
         try:
-            row = conn.execute(
-                "SELECT id FROM chatty_presence WHERE channel_id = ? AND user_login = ? "
-                "AND left_at IS NULL",
-                (int(channel_id), login),
-            ).fetchone()
-            if row is not None:
-                self._touch_conn(conn, int(row["id"]), at, source, user_name, user_id)
-                conn.commit()
-                return True
-            conn.execute(
-                "INSERT OR IGNORE INTO chatty_presence "
-                "(channel_id, user_login, user_id, user_name, name_norm, first_seen, "
-                " last_seen, left_at, sources, live_at_start) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-                (
-                    int(channel_id),
-                    login,
-                    str(user_id or ""),
-                    str(user_name or ""),
-                    normalize_exact(login),
-                    float(at),
-                    float(at),
-                    str(source or ""),
-                    None if live_at_start is None else (1 if live_at_start else 0),
-                ),
-            )
+            self._open_conn(conn, channel_id, login, at, source, user_id, user_name, live_at_start)
             conn.commit()
         finally:
             conn.close()
         return True
+
+    def open_room(self, channel_id: int, logins: Iterable[str], *, at: float, source: str = "irc") -> None:
+        """Lo mismo para la lista de una sala, en una sola escritura: con una por nombre, entrar en una de mil tardaba segundos."""
+        conn = self._conn()
+        try:
+            for login in logins:
+                self._open_conn(conn, channel_id, login, at, source)
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _open_conn(
+        self,
+        conn: sqlite3.Connection,
+        channel_id: int,
+        login: str,
+        at: float,
+        source: str,
+        user_id: str = "",
+        user_name: str = "",
+        live_at_start: bool | None = None,
+    ) -> None:
+        row = conn.execute(
+            "SELECT id FROM chatty_presence WHERE channel_id = ? AND user_login = ? "
+            "AND left_at IS NULL",
+            (int(channel_id), login),
+        ).fetchone()
+        if row is not None:
+            self._touch_conn(conn, int(row["id"]), at, source, user_name, user_id)
+            return
+        conn.execute(
+            "INSERT OR IGNORE INTO chatty_presence "
+            "(channel_id, user_login, user_id, user_name, name_norm, first_seen, "
+            " last_seen, left_at, sources, live_at_start) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
+            (
+                int(channel_id),
+                login,
+                str(user_id or ""),
+                str(user_name or ""),
+                normalize_exact(login),
+                float(at),
+                float(at),
+                str(source or ""),
+                None if live_at_start is None else (1 if live_at_start else 0),
+            ),
+        )
 
     @staticmethod
     def _touch_conn(
