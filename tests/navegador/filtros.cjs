@@ -273,4 +273,44 @@ bench("FILTROS (F1 a F9)", async ({ open: rawOpen, part }) => {
     check(await text(p, "#guid-body") === "Sin coincidencias por GUID." && await text(p, "#ip-body") === "Sin coincidencias por IP.", "no dice que no hay coincidencias");
     await p.close();
   });
+
+  // Sin central no hay servidores entre los que elegir: el enlace no lleva ninguno y las capas se guardan aparte.
+  await part("Panel local", async (check) => {
+    const answers = {
+      "GET /api/servers": { status: 404, body: {} }, "GET /api/state": () => state(), "GET /api/map": map, "GET /api/bans": () => BANS, "GET /api/server-events": { events: [] },
+      ["GET /api/players/" + steam(0) + "/card"]: { ...state().players[0], actions: [], group: { id: "grp-1", name: "Los Águilas", role: "member", tier: 3 } },
+    };
+    const p = await open({ answers, init: clipboard }), { page } = p;
+    await page.click("#show-online");
+    await page.check("#players-ungrouped");
+    check(await text(p, "#players-count") === `2 de ${TOTAL}`, "Jugadores no filtra");
+    await page.click("#players-clear");
+    await page.locator("#players-body .row-link").first().click();
+    await page.click("[data-share-player]");
+    const link = await page.evaluate(() => window.copied[0]), title = await text(p, "#detail-title");
+    check(/\/#tab=players&steam64=\d{17}$/.test(link), "el enlace a un jugador es " + link);
+    await page.keyboard.press("Escape");
+    await p.tab("groups");
+    await page.click('[data-group-sort="deployed_count"]');
+    check(String(await names(p)) === String(by("deployed_count")), "Grupos no ordena: " + await names(p));
+    await p.tab("bans");
+    await page.fill("#be-search", "canon");
+    check(await text(p, "#guid-count") === "1 de 3", "Bans no busca");
+    await p.tab("map");
+    await page.waitForSelector("#markers button", { state: "attached" });
+    await p.frame();
+    await press(p, "#map-measure");
+    await point(p, "0, 0");
+    await point(p, "300, 400");
+    check(await text(p, "#map-distance") === "500 m", "el mapa no mide");
+    await page.uncheck('#map-layers input[data-layer="flags"]');
+    await page.goto(link);
+    await page.reload();
+    check(await p.until(async () => await page.evaluate(() => $("#detail").open && $("#detail-title").textContent) === title), "el enlace no abre la ficha de " + title);
+    await page.keyboard.press("Escape");
+    await p.tab("map");
+    await p.until(() => page.locator("#markers button").count());
+    check(!await page.isChecked('#map-layers input[data-layer="flags"]'), "al recargar no se acuerda de sus capas");
+    await p.close();
+  });
 });

@@ -559,4 +559,5 @@ Lo que trajeron juntas las once PR de la 91 a la 101. Los filtros y el orden se 
   y un refresco no la vuelve a abrir. Si el servidor no existe o el enlace está mal, lo dice y no abre nada.
 - **F9. Buscar en los bans de BattlEye.** `#be-search` busca en las dos listas a la vez por nombre, Steam64, GUID, IP o motivo, sin distinguir mayúsculas ni tildes. Los contadores dicen «1 de 12», y sin coincidencias cada lista lo dice.
 
+En el panel local todo va igual: el enlace a un jugador no lleva servidor, y las capas se guardan aparte (`sgp-map-layers:local`).
 La barra de abajo enseña además la versión del panel; eso lo comprueba `tests/test_authcore.py`.
