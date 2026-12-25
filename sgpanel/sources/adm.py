@@ -27,6 +27,7 @@ que conserva la interpretación vieja (UTC) es la clave de idempotencia de
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import re
 import threading
@@ -166,6 +167,10 @@ def _position(raw: str | None) -> tuple[float, float, float] | None:
 #: `.ADM` no salta años; evita un bucle infinito con datos corruptos).
 MAX_DAY_SEARCH = 400
 
+#: Lo que puede retroceder la hora de una línea a la siguiente sin ser otro día: Windows corrige el
+#: reloj con saltos de segundos, y uno de dos fechaba mañana todo lo que quedaba de partida.
+CLOCK_STEP_SECONDS = 60.0
+
 
 class _AdmParser:
     def __init__(self, zone: dt.tzinfo | None = None) -> None:
@@ -186,34 +191,22 @@ class _AdmParser:
         return to_epoch(dt.datetime.combine(date, stamp).replace(fold=fold), self.zone)
 
     def _resolve(self, stamp: dt.time) -> dt.datetime | None:
-        """Fecha y `fold` del momento, siempre posterior al anterior.
+        """Fecha y `fold` del momento: el primero que no quede antes de la línea anterior.
 
-        Con zona, la hora repetida es la que tiene **dos** epochs distintos: se
-        elige el primero que no haya pasado todavía y, si el de `fold=0` ya
-        pasó y el de `fold=1` no, se marca `fold=1` (el reloj ha vuelto atrás).
-        Si ninguno de los dos ha pasado aún, la línea es del día siguiente: un
-        hueco de 11 h entre las 20:00 y las 09:00 es medianoche, no un cambio
-        de hora (NEON-R2 P1 #1 y #2).
+        La hora repetida tiene dos: `fold=0` y, una hora después, `fold=1` (el
+        reloj ha vuelto atrás). En la segunda ya se sigue hasta que acaba. Si no
+        vale ninguno, la línea es del día siguiente: un hueco de 11 h entre las
+        20:00 y las 09:00 es medianoche, no un cambio de hora (NEON-R2 P1 #1 y #2).
         """
         if self.date is None:
             return None
-        date = self.date
-        fold = self.fold
-        prev = self._prev_epoch
-        chosen = 0.0
+        date, fold, chosen = self.date, self.fold, 0.0
+        since = float("-inf") if self._prev_epoch is None else self._prev_epoch - CLOCK_STEP_SECONDS
         for _ in range(MAX_DAY_SEARCH):
-            early = self._epoch(date, stamp, 0)
-            late = self._epoch(date, stamp, 1)
-            ambiguous = late != early
-            if prev is None:
-                fold, chosen = 0, early
-            elif fold == 1 and ambiguous and late > prev:
-                fold, chosen = 1, late
-            elif fold == 0 and ambiguous and early <= prev < late:
-                fold, chosen = 1, late
-            else:
-                fold, chosen = 0, early
-            if prev is None or chosen >= prev:
+            first, second = self._epoch(date, stamp, 0), self._epoch(date, stamp, 1)
+            fold = 1 if second > first and (fold == 1 or first < since) else 0
+            chosen = second if fold else first
+            if chosen >= since:
                 break
             date += dt.timedelta(days=1)
             fold = 0
@@ -344,6 +337,17 @@ class AdmTailer:
         self.last_event = None
         self._last_event_epoch = None
 
+    def _unread(self, path: Path) -> bytes:
+        """Las líneas completas que hay detrás de lo ya leído; la que está a medias, en el siguiente sondeo.
+
+        Solo se lee lo nuevo: el `.ADM` de un día pasa de 30 MB y esto se pide
+        varias veces cada pocos segundos, en la máquina del servidor.
+        """
+        with path.open("rb") as handle:
+            handle.seek(self._offset)
+            data = handle.read()
+        return data[: data.rfind(b"\n") + 1]
+
     def poll(self, now: float | None = None) -> AdmState:
         """Lee lo nuevo. Lo piden a la vez el bucle (estado, mapa) y el hilo de las acciones (`turns`)."""
         with self._lock:
@@ -365,14 +369,20 @@ class AdmTailer:
         if not files:
             return AdmState(status="missing", error=f"sin ficheros {self.pattern}")
 
-        path = files[0]
-        if self._path is None:
-            self._reset(path)
-        elif path != self._path:
-            self._reset(path)  # el servidor rotó: empezar el nuevo desde cero
-
+        path, previous, data = files[0], self._path, b""
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            if previous is not None and previous != path:
+                # El servidor rotó: antes se acaba el fichero anterior, que al parar
+                # escribe las desconexiones. El nuevo espera al siguiente sondeo, y
+                # así cada línea sale con el suyo (`admstore` los distingue).
+                with contextlib.suppress(OSError):
+                    data = self._unread(previous)
+            if data and previous is not None:
+                path = previous
+            else:
+                if path != previous or path.stat().st_size < self._offset:
+                    self._reset(path)  # nuevo o truncado: desde el principio
+                data = self._unread(path)
         except OSError as exc:
             self.error = str(exc)
             return AdmState(
@@ -384,20 +394,9 @@ class AdmTailer:
                 header=self.header,
             )
 
-        if len(text) < self._offset:  # truncado: releer desde el principio
-            self._reset(path)
-            text = path.read_text(encoding="utf-8", errors="replace")
-
-        if self._offset == 0:
-            chunk = text
-        else:
-            chunk = text[self._offset:]
-            cut = chunk.rfind("\n")
-            chunk = chunk[: cut + 1] if cut >= 0 else ""
-
         raw: list[RawLine] | None = [] if self.raw_sink is not None else None
-        new_events = self._parser.feed(chunk, raw) if chunk else []
-        self._offset += len(chunk)
+        new_events = self._parser.feed(data.decode("utf-8", errors="replace"), raw)
+        self._offset += len(data)
         for event in new_events:
             self.events.append(event)
             self.latest[event.uid] = event

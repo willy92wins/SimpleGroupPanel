@@ -23,6 +23,7 @@ from sgpanel.central.nexobot import (
     MAX_TOOL_RESULTS_BYTES,
     NexoBot,
     NexoBotError,
+    _message_bytes,
 )
 from sgpanel.central.state import Central
 
@@ -195,6 +196,21 @@ def test_byte_cap_ends_in_a_final_answer_without_tools(tmp_path: Path) -> None:
         for item in added
     )
     assert size <= MAX_TOOL_RESULTS_BYTES
+
+
+def test_byte_cap_never_leaves_a_call_without_answer(tmp_path: Path) -> None:
+    """Sin sitio ni para el aviso de límite, el historial llevaba una llamada sin contestar: un 400 del modelo."""
+    calls = [{"id": "c0", "type": "function", "function": {"name": "list_servers", "arguments": "{}"}}]
+    asking = {"role": "assistant", "content": "", "tool_calls": calls}
+    asking["content"] = "x" * (MAX_TOOL_RESULTS_BYTES - 10 - _message_bytes(asking))
+    transport = ScriptedTransport([{"choices": [{"message": asking}]}, content("respuesta final")])
+    bot, _central = _bot(tmp_path, transport, max_tool_rounds=8)
+
+    assert bot.answer(_trigger()) == "respuesta final"
+
+    sent = transport.payloads[-1]["messages"]
+    asked = {call["id"] for item in sent for call in item.get("tool_calls") or []}
+    assert asked == {item["tool_call_id"] for item in sent if item["role"] == "tool"}
 
 
 def test_byte_cap_final_without_text_raises_the_new_error(tmp_path: Path) -> None:

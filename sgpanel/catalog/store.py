@@ -48,7 +48,8 @@ def _read_json(path: Path) -> Any:
 def _write_json(path: Path, payload: Any) -> None:
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(payload, handle, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        # dumps, y no dump: a un fichero, Python recorre el catálogo sin su codificador rápido y tarda el triple.
+        handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
     os.replace(tmp, path)
 
 

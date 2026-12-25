@@ -24,7 +24,7 @@ router = APIRouter()
 
 
 @router.get("/api/server-events")
-async def api_server_events(
+def api_server_events(
     request: Request,
     since: float | None = None,
     limit: int = 200,

@@ -378,9 +378,15 @@ class ChattyService:
 
     def refresh(self) -> None:
         """Relee los canales (lo llaman las rutas al añadir, quitar o cambiar)."""
+        before = self._by_login
         self._refresh_channels()
+        for login in before.keys() - self._by_login.keys():
+            # Si no se sale de la sala, Twitch sigue mandando lo que se dice en ella. Y si el canal vuelve, empieza de cero.
+            self._send(f"PART #{login}")
+            self._runtime.pop(before[login], None)
         if self._irc is not None:
-            for login in self._by_login:
+            for login, channel_id in self._by_login.items():
+                self._rt(channel_id)["connected"] = True
                 if login not in self._join_queue:
                     self._join_queue.append(login)
 
@@ -648,6 +654,8 @@ class ChattyService:
             self._send("PING :tmi.twitch.tv")
             self._last_ping = now
         for _ in range(200):
+            if self._irc is None:
+                return  # se ha cerrado al mandar el PING o por un RECONNECT, y ya está programado cuándo volver
             try:
                 line = self._irc.read(0.2)
             except OSError as exc:
@@ -666,9 +674,10 @@ class ChattyService:
     def _drain_irc(self, now: float) -> None:
         """Procesa lo que ya llegó al socket antes de cerrarlo.
 
-        Se usa al reconectar por un cambio de identidad: los mensajes que el
-        servidor ya entregó están en el socket y no pueden perderse por la
-        reconexión (REVIEW-R2, P1). Si la conexión se rompe a mitad, se deja.
+        Se usa al reconectar por un cambio de identidad o porque Twitch lo pide:
+        los mensajes que el servidor ya entregó están en el socket y no pueden
+        perderse por la reconexión (REVIEW-R2, P1). Si la conexión se rompe a
+        mitad, se deja.
         """
         conn = self._irc
         if conn is None:
@@ -760,6 +769,8 @@ class ChattyService:
             if len(self._join_times) >= JOIN_WINDOW_MAX:
                 return
             login = self._join_queue.popleft()
+            if login not in self._by_login:
+                continue
             self._send(f"JOIN #{login}")
             self._join_times.append(now)
 
@@ -781,6 +792,7 @@ class ChattyService:
             self._send("PONG :tmi.twitch.tv")
             return doc
         if command == "RECONNECT":
+            self._drain_irc(now)
             self._schedule_reconnect(now)
             self._next_connect = now
             return doc
@@ -1362,13 +1374,8 @@ class ChattyService:
             online = central.store.online_players(moment)
             profiles = central.steam_profiles()
             dayz = central.dayz_names()
-            dayz_updates: dict[str, str] = {}
-            for steam64 in online:
-                for player in self._photo_players(central, steam64):
-                    name = str(player.get("dayz_name") or "")
-                    if name:
-                        dayz_updates.setdefault(steam64, name)
-            self.store.remember_dayz_names(dayz_updates, now=moment)
+            playing = {steam64: dayz[steam64] for steam64 in online if steam64 in dayz}
+            self.store.remember_dayz_names(playing, now=moment)
             self._refresh_steam_profiles(central, moment)
         summary = evaluate_alert(
             self.cfg,
@@ -1390,18 +1397,6 @@ class ChattyService:
 
     def clock_value(self, now: float | None) -> float:
         return float(self._clock() if now is None else now)
-
-    @staticmethod
-    def _photo_players(central: Any, steam64: str) -> list[dict[str, Any]]:
-        """Los jugadores de la foto (de cualquier servidor) con ese Steam64."""
-        out: list[dict[str, Any]] = []
-        for server in central.spec.servers:
-            snap = central.store.latest(server.id) or {}
-            state = snap.get("state") if isinstance(snap, dict) else None
-            for player in (state or {}).get("players") or []:
-                if isinstance(player, dict) and str(player.get("steam64") or "") == steam64:
-                    out.append(player)
-        return out
 
     def _refresh_steam_profiles(self, central: Any, moment: float) -> None:
         """Pide los perfiles de Steam que tocan (el ciclo no espera a Steam).

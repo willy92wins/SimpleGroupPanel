@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
-from sgpanel import audit, users
+from sgpanel import audit, names, users
 from sgpanel.central import config as central_config
 from sgpanel.central.chatty import ChattyStore
 from sgpanel.central.identities import CftoolsIdentities
 
-from .central_helpers import PLAYER, make_central_config
+from .central_helpers import T0, PLAYER, central_client, make_central_config, principal
+from .chatty_helpers import Clock
+from .groups_helpers import SnapshotBench, steam
 
 
 def _store(tmp_path: Path, *, now: float = 1_800_000_000.0) -> ChattyStore:
@@ -98,3 +101,30 @@ def test_los_nombres_dayz_se_escriben_con_tope_de_10_minutos(tmp_path: Path):
     # Un nombre nuevo escribe aunque esté dentro del tope.
     assert store.remember_dayz_names({PLAYER: "Otro Nick"}, now=1_800_000_800.0) == 1
     assert len(store.names_map(PLAYER)[PLAYER]) == 2
+
+
+def test_la_vuelta_de_vigilancia_no_relee_la_foto_por_cada_conectado(tmp_path: Path, monkeypatch):
+    """Copiaba la foto entera de cada servidor por cada conectado: con 60 jugadores, segundos cada medio minuto."""
+
+    class Players(list):
+        walks = 0
+
+        def __iter__(self):
+            type(self).walks += 1
+            return super().__iter__()
+
+    monkeypatch.setattr(names, "refresher_for", lambda *_: SimpleNamespace(refresh=lambda *_: []))
+    cfg = make_central_config(tmp_path, central={"chatty": {"enabled": True}})
+    with central_client(cfg, principal(owner=True), clock=Clock(T0)) as client:
+        bench = SnapshotBench(client, cfg, Clock(T0))
+        walks = []
+        for online in (2, 40):
+            bench.snapshot(players=[{"steam64": steam(n), "dayz_name": f"Nick {n}", "online": True} for n in range(online)])
+            state = bench.central.store.photo("nexo-1")["state"]
+            state["players"] = Players(state["players"])
+            Players.walks = 0
+            bench.central.chatty.evaluate(T0)
+            walks.append(Players.walks)
+        assert walks[0] == walks[1] > 0
+        nicks = bench.central.chatty.store.names_map(steam(39))[steam(39)]
+        assert [item["name"] for item in nicks] == ["Nick 39"]

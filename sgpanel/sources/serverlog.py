@@ -481,7 +481,7 @@ class ServerLog:
 
     `feed` recibe `(datetime, línea)` del sondeo de `AdmTailer` y resuelve el
     Steam64 de las líneas vanilla con el mismo mapa UID -> Steam64 que usa el
-    panel (`app.Panel._steam_for_uid`, vía `resolve`). Es idempotente por
+    panel (`resolve`, de `app.Panel._feed_serverlog`). Es idempotente por
     `(t, raw)`: la rotación/relectura del `.ADM` no duplica filas.
 
     Cursor (Panel 2.0, `docs/AGENT-PROTOCOL.md`): cada entrada recibe un `seq`

@@ -331,6 +331,16 @@ async function matrix(p, width, check) {
   await dialogs(p, width, check);
   if (width === 390) {
     await page.tap(more);
+    const scheme = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+    await page.tap('.theme-switch label[title="Seguir el tema del sistema"]');
+    for (const colorScheme of ["light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      check(await scheme() === colorScheme, `con el sistema en ${colorScheme}, seguirlo deja el panel en ` + await scheme());
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.tap('.theme-switch label[title="Oscuro"]');
+    check(await scheme() === "dark", "el tema oscuro no manda sobre el del sistema");
+    await page.emulateMedia({ colorScheme: null });
     await page.tap('.theme-switch label[title="Claro"]');
     check(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme === "light" && document.querySelector('.theme-switch input[value="light"]').checked), "tocar el tema Claro no lo pone");
     await p.shot("390-claro-hoja");

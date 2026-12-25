@@ -257,6 +257,16 @@ bench("FILTROS (F1 a F9)", async ({ open: rawOpen, part }) => {
     await p.page.evaluate((hash) => { location.hash = hash; }, link(21, "nexo-2"));
     check(await p.until(async () => await card(p) === "Los del Norte 2"), "otro enlace en la misma pestaña no hace nada");
     await p.close();
+    // Quien no ha entrado pasa antes por la entrada, y lo que va detrás de # no vuelve de Steam con él.
+    p = await open();
+    await p.page.goto("http://panel.test/static/login.html" + link(20, "nexo-2"));
+    await p.page.goto("http://panel.test/");
+    check(await p.until(async () => await card(p) === "Los del Norte 1") && await p.page.evaluate(() => server.id) === "nexo-2", "al entrar se pierde el enlace");
+    await p.page.reload();
+    await p.page.waitForSelector("#nav-players");
+    await p.advance(20000);
+    check(await card(p) === "", "el enlace se abre otra vez al recargar");
+    await p.close();
     for (const [hash, options, words] of [[link(20, "nexo-9"), {}, "no está disponible"], ["#tab=players&steam64=1&server=nexo-1", {}, "no es válido"]]) {
       p = await open({ hash, ...options });
       check(await p.until(async () => (await p.page.locator("#toast").innerText()).includes(words)), `${hash}: no dice que ${words}`);

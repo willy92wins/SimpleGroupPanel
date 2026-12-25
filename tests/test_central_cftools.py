@@ -12,6 +12,7 @@ import contextlib
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -125,6 +126,37 @@ def test_success_and_cache_hits_once(tmp_path: Path, monkeypatch):
     assert len(fake.registers) == 1
     assert fake.registers[0] == {"application_id": APP_ID, "secret": SECRET}
     assert fake.lookup_tokens == [TOKEN]
+
+
+def test_an_expired_token_is_renewed_by_only_one():
+    """CFTools admite un registro por minuto: el segundo dejaba al panel ese minuto entero sin CFTools."""
+    together = threading.Barrier(4)
+
+    class Expired:
+        registers = 0
+
+        def post(self, _url: str, _payload, **_options) -> Response:
+            self.registers += 1
+            return Response(200, {"token": TOKEN}) if self.registers == 1 else Response(429, {})
+
+        def get(self, _url: str, *, token: str = "", **_options) -> Response:
+            if token == TOKEN:
+                return Response(200, {"cftools_id": CFTOOLS_ID})
+            together.wait(10)
+            return Response(401, {"message": "expired"})
+
+    fake = Expired()
+    client = CftoolsClient(
+        CftoolsConfig(enabled=True),
+        transport=fake,
+        env={"SGPANEL_CFTOOLS_APPLICATIONID": APP_ID, "SGPANEL_CFTOOLS_SECRET": SECRET},
+    )
+    client._token = "vencido"
+    with ThreadPoolExecutor(4) as admins:
+        found = list(admins.map(client.lookup, [f"7656119000000001{number}" for number in range(4)]))
+
+    assert found == [CFTOOLS_ID] * 4
+    assert fake.registers == 1
 
 
 def test_the_token_is_reused_for_another_account(tmp_path: Path, monkeypatch):

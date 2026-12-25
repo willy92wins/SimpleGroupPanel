@@ -25,7 +25,7 @@ router = APIRouter(route_class=ActionRoute)
 
 
 @router.get("/api/bans")
-async def api_bans(request: Request, principal: Principal = Depends(require_perm("players.ban"))):
+def api_bans(request: Request, principal: Principal = Depends(require_perm("players.ban"))):
     cfg = get_config(request)
     gstate = groups_source.read_server_groups(cfg)
     try:

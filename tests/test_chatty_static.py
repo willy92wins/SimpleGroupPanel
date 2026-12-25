@@ -31,7 +31,7 @@ def test_chatty_static_files_need_a_session(tmp_path: Path):
             assert response.status_code == 200, response.text
             assert response.headers["content-type"].startswith(media)
             assert response.content
-            assert response.headers.get("cache-control") == "no-store"
+            assert response.headers["cache-control"] == "private, no-cache"
     # Y sin la cookie de sesión no se sirve nada.
     with TestClient(create_app(cfg), base_url="https://testserver") as client:
         for name in ("chatty.js", "chatty.css"):

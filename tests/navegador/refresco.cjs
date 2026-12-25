@@ -463,6 +463,115 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
     await p.close();
   });
 
+  await part("R7 muchos jugadores", async check => {
+    let version = "uno";
+    const many = () => {
+      const data = photo("Ana " + version), [, berto] = data.players;
+      data.players = Array.from({ length: 1000 }, (_, n) => ({ ...berto, uid: "p" + n, steam64: String(76561190000001000 + n * 16), name: `Persona ${n} ${version}`, dayz_name: null }));
+      return data;
+    };
+    const p = await panel({ [state]: many });
+    const rows = () => p.page.locator("#players-body tr[data-player]").count();
+    await p.page.evaluate(() => {
+      window.built = 0;
+      const link = playerLink;
+      playerLink = (...args) => { built++; return link(...args); };
+    });
+    const built = () => p.page.evaluate(() => { const n = built; built = 0; return n; });
+    check(await rows() === 200, "no empieza con 200 filas: " + await rows());
+    version = "dos";
+    await refresh(p);
+    const once = await built();
+    check(once >= 200 && once <= 400, "un refresco construye filas que no se ven: " + once);
+    check((await text(p, "#players-body")).includes("Persona 199 dos"), "con muchos jugadores no sale lo último");
+    // Al bajar, las filas nuevas salen con los datos de ahora, y un refresco no las quita.
+    await p.page.locator("#players-body tr[data-player]").last().evaluate(row => row.scrollIntoView());
+    check(await p.until(async () => await rows() === 400), "al bajar no salen más filas: " + await rows());
+    check((await text(p, "#players-body")).includes("Persona 399 dos"), "las filas nuevas salen con datos viejos");
+    version = "tres";
+    await refresh(p);
+    check(await rows() >= 400 && (await text(p, "#players-body")).includes("Persona 399 tres"), "el refresco quita filas ya desplegadas: " + await rows());
+    await p.page.fill("#search", "persona 7 tres");
+    check(await p.until(async () => await rows() === 1), "el buscador no filtra entre muchos: " + await rows());
+    await p.close();
+  });
+
+  await part("R7 muchos en el mapa", async check => {
+    let round = 0;
+    const many = () => {
+      const data = points(), [ana, berto] = data.players;
+      data.players = Array.from({ length: 600 }, (_, n) => ({ ...berto, uid: "p" + n, steam64: String(76561190000001000 + n * 16), name: "Persona " + n, age_seconds: 7200 }));
+      data.players.push({ ...ana, x: 6123 + round * 40 });
+      return data;
+    };
+    const p = await panel({ [map]: many });
+    await showMap(p);
+    check(await p.page.locator("#map-player-list li").count() === 601 && await p.page.locator("#markers .player").count() === 601, "no salen todos en el mapa y en su lista");
+    await p.page.evaluate(() => {
+      window.touched = new Set();
+      const seen = (target) => touched.add((target.nodeType === 1 ? target : target.parentElement).closest("[data-marker]")?.dataset.marker);
+      window.observer = new MutationObserver(list => { for (const r of list) seen(r.target); });
+      for (const s of ["#markers", "#map-player-list"]) observer.observe(document.querySelector(s), { childList: true, subtree: true, attributes: true, characterData: true });
+    });
+    round = 1;
+    await refresh(p);
+    const touched = await p.page.evaluate(() => [...window.touched].filter(Boolean));
+    check(touched.length === 1 && touched[0] === "player:ana", "si solo se mueve una persona, reescribe a " + touched.length);
+    check((await text(p, '#map-player-list [data-marker="player:ana"]')).includes("6163, 8234"), "la que se mueve sale con la posición de antes");
+    // La última de la lista está muy abajo: al llegar a ella se ve entera y se puede pulsar.
+    const last = p.page.locator("#map-player-list li").last(), name = await last.locator(".map-player-name").textContent();
+    await last.scrollIntoViewIfNeeded();
+    await last.locator(".map-player").click();
+    check(await p.until(async () => (await text(p, "#event-context")).includes(name)), "no se puede localizar a la última de la lista: " + name);
+    check(await last.locator('.map-player[aria-current="true"]').count() === 1, "la elegida no queda marcada");
+    await refresh(p);
+    check(await last.locator('.map-player[aria-current="true"]').count() === 1, "el refresco desmarca a la elegida");
+    await p.close();
+  });
+
+  await part("R7 textos", async check => {
+    let round = 0;
+    const p = await panel({
+      [state]: () => {
+        const data = photo();
+        data.health.server_time = `2026-07-14T10:0${round}:00Z`;
+        Object.assign(data.health.server, { status: "online", fps_avg: 900 + round, age_s: 2 + round });
+        return data;
+      },
+      [map]: () => { const data = points(); data.players[0].x += round * 40; return data; } });
+    await showMap(p);
+    await refresh(p);
+    await p.page.evaluate(() => {
+      window.replaced = new Set();
+      new MutationObserver(list => { for (const { target } of list) replaced.add(target.id || target.className || target.nodeName); }).observe(document.body, { childList: true, subtree: true });
+    });
+    const texts = () => p.page.evaluate(() => ["#clock", "#server-list .snapshot-age", "#map-player-list .map-player-meta"].map(s => document.querySelector(s).textContent));
+    const before = await texts();
+    round = 1;
+    await refresh(p);
+    await p.advance(3000);
+    const after = await texts(), same = after.filter((t, i) => t === before[i]);
+    check(!same.length, "no cambia la hora, la antigüedad o la posición: " + same.join(" | "));
+    const replaced = await p.page.evaluate(() => [...window.replaced]);
+    check(!replaced.length, "cambia un texto quitando el nodo y poniendo otro, o rehace algo que no se ve: " + replaced.join(", "));
+    // La salud y las cifras de Jugadores no se tocan sin verlas; al abrirlas salen con lo último, y ahí sí siguen al día.
+    const health = () => text(p, "#health");
+    await click(p, "#open-health");
+    check((await health()).includes("901"), "la salud del servidor se abre con lo de antes: " + await health());
+    round = 2;
+    await refresh(p);
+    check((await health()).includes("902"), "con la salud del servidor abierta no llega lo nuevo: " + await health());
+    await p.page.keyboard.press("Escape");
+    round = 3;
+    await refresh(p);
+    await p.tab("players");
+    check((await text(p, "#performance")).includes("903"), "Jugadores se abre con los FPS de antes: " + await text(p, "#performance"));
+    round = 4;
+    await refresh(p);
+    check((await text(p, "#performance")).includes("904"), "con Jugadores a la vista no llegan los FPS nuevos: " + await text(p, "#performance"));
+    await p.close();
+  });
+
   await part("Versiones anteriores y permisos", async check => {
     const p = await panel({ [state]: recorded[state].body, [map]: recorded[map].body });
     check((await text(p, "#players-body")).includes("4319, 4915, 267"), "pierde la posición sin live_position");

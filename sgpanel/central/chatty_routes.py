@@ -133,7 +133,7 @@ def _channels_body(request: Request) -> dict[str, Any]:
 
 
 @router.get("/api/chatty/channels")
-async def api_chatty_channels(
+def api_chatty_channels(
     request: Request,
     principal: Principal = Depends(require_perm(VIEW_PERM)),
 ) -> JSONResponse:
@@ -164,10 +164,9 @@ async def api_chatty_add_channel(
     if steam64 and not STEAM64_RE.fullmatch(steam64):
         return _error("streamer_steam64 inválido")
     store = _store(request)
-    if store.channel_by_login(login, platform=platform) is not None:
-        existing = store.channel_by_login(login, platform=platform)
-        if existing is not None and existing["enabled"]:
-            return _error(f"ya se sigue el canal {login}", 409)
+    existing = await run_in_threadpool(store.channel_by_login, login, platform=platform)
+    if existing is not None and existing["enabled"]:
+        return _error(f"ya se sigue el canal {login}", 409)
 
     account_id = body.get("account_id")
     role = ""
@@ -179,7 +178,7 @@ async def api_chatty_add_channel(
             wanted = int(str(account_id))
         except (TypeError, ValueError):
             return _error("account_id inválido")
-        row = _accounts(request).account_row(wanted)
+        row = await run_in_threadpool(_accounts(request).account_row, wanted)
         if row is None:
             return _error("cuenta de Twitch desconocida", 404)
         probe = {
@@ -263,7 +262,7 @@ async def api_chatty_patch_channel(
         return _disabled()
     require_csrf(request)
     store = _store(request)
-    channel = store.channel(channel_id)
+    channel = await run_in_threadpool(store.channel, channel_id)
     if channel is None or not channel["enabled"]:
         return _error("canal desconocido", 404)
     body = form_or_json(request)
@@ -282,7 +281,7 @@ async def api_chatty_patch_channel(
                 wanted = int(str(value))
             except (TypeError, ValueError):
                 return _error("account_id inválido")
-            row = _accounts(request).account_row(wanted)
+            row = await run_in_threadpool(_accounts(request).account_row, wanted)
             if row is None:
                 return _error("cuenta de Twitch desconocida", 404)
             probe = {
@@ -410,7 +409,7 @@ def _parse_channels(
 
 
 @router.get("/api/chatty/channels/{channel_id}/present")
-async def api_chatty_present(
+def api_chatty_present(
     channel_id: int,
     request: Request,
     q: str | None = Query(None),
@@ -427,7 +426,7 @@ async def api_chatty_present(
 
 
 @router.get("/api/chatty/present")
-async def api_chatty_present_channels(
+def api_chatty_present_channels(
     request: Request,
     channel: list[str] | None = Query(None),
     q: str | None = Query(None),
@@ -518,7 +517,7 @@ def _parse_filters(
 
 
 @router.get("/api/chatty/events")
-async def api_chatty_events(
+def api_chatty_events(
     request: Request,
     channel: list[str] | None = Query(None),
     kinds: str | None = Query(None),
@@ -771,7 +770,7 @@ def _jsonl_stream(rows: Iterable[dict[str, Any]]) -> Iterator[str]:
 
 
 @router.get("/api/chatty/matches")
-async def api_chatty_matches(
+def api_chatty_matches(
     request: Request,
     channel: list[str] | None = Query(None),
     steam64: str | None = Query(None),
@@ -809,9 +808,7 @@ async def api_chatty_matches(
         limit=min(int(limit), 1000),
         kind=selected_kind,
     )
-    profiles = await run_in_threadpool(
-        _central(request).identities.ids_by_steam64, [row["steam64"] for row in items]
-    )
+    profiles = _central(request).identities.ids_by_steam64(row["steam64"] for row in items)
     for row in items:
         row["cftools_id"] = profiles.get(row["steam64"])
     return JSONResponse({"matches": items})
@@ -821,7 +818,7 @@ async def api_chatty_matches(
 
 
 @router.get("/api/chatty/accounts")
-async def api_chatty_accounts(
+def api_chatty_accounts(
     request: Request,
     principal: Principal = Depends(require_perm(VIEW_PERM)),
 ) -> JSONResponse:
@@ -916,7 +913,7 @@ async def api_chatty_delete_account(
         return _disabled()
     require_csrf(request)
     accounts = _accounts(request)
-    row = accounts.account_row(account_id)
+    row = await run_in_threadpool(accounts.account_row, account_id)
     if row is None:
         return _error("cuenta de Twitch desconocida", 404)
     channels = await run_in_threadpool(

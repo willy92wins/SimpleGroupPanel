@@ -135,10 +135,10 @@ def _snapshot_steam64s(central: Any) -> set[str]:
     """Steam64 de los jugadores que aparecen en las últimas fotos de servidor."""
     out: set[str] = set()
     try:
-        snapshots = central.store.snapshots()
+        photos = [central.store.photo(server.id) for server in central.spec.servers]
     except Exception:  # noqa: BLE001 - una foto rara no tumba la petición
-        snapshots = []
-    for snap in snapshots:
+        photos = []
+    for snap in photos:
         state = snap.get("state") if isinstance(snap, dict) else None
         if not isinstance(state, dict):
             continue
@@ -408,7 +408,7 @@ def api_social_me(
 
 
 @router.get("/api/social/profiles/{handle}")
-async def api_social_profile(
+def api_social_profile(
     handle: str,
     request: Request,
     cursor: str | None = Query(None),
@@ -439,7 +439,7 @@ async def api_social_profile(
 
 
 @router.get("/api/social/posts/{post_id}")
-async def api_social_post_get(
+def api_social_post_get(
     post_id: int,
     request: Request,
     acting_as: str | None = Query(None, alias="as"),
@@ -460,7 +460,7 @@ async def api_social_post_get(
 
 
 @router.get("/api/social/media/{media_id}")
-async def api_social_media(
+def api_social_media(
     media_id: int,
     request: Request,
     acting_as: str | None = Query(None, alias="as"),
@@ -483,7 +483,7 @@ async def api_social_media(
 
 
 @router.get("/api/social/reports")
-async def api_social_reports(
+def api_social_reports(
     request: Request,
     state: str = Query("open"),
     principal: Principal = Depends(require_perm(MODERATE_PERM)),
@@ -655,6 +655,10 @@ def api_social_post_update(
         raise HTTPException(404, "post no encontrado")
     if row["author"] != account:
         raise HTTPException(403, "solo el autor puede editar el post")
+    # Como publicar: el texto puede cambiar entero, y avisa a quien se mencione de nuevo.
+    _require_participant(
+        request, principal, moment, "editar", acting_as_official=acting_official
+    )
     try:
         post = store.update_post(
             post_id,
@@ -1142,7 +1146,7 @@ def api_social_unmute(
 
 
 @router.get("/api/social/posts/{post_id}/comments")
-async def api_social_comments_list(
+def api_social_comments_list(
     post_id: int,
     request: Request,
     cursor: str | None = Query(None),
@@ -1438,7 +1442,7 @@ def api_social_unrepost(
 
 
 @router.get("/api/social/tags/{tag}")
-async def api_social_tag(
+def api_social_tag(
     tag: str,
     request: Request,
     cursor: str | None = Query(None),
@@ -1464,7 +1468,7 @@ async def api_social_tag(
 
 
 @router.get("/api/social/alerts")
-async def api_social_alerts(
+def api_social_alerts(
     request: Request,
     cursor: str | None = Query(None),
     acting_as: str | None = Query(None, alias="as"),
@@ -1485,7 +1489,7 @@ async def api_social_alerts(
 
 
 @router.get("/api/social/alerts/count")
-async def api_social_alerts_count(
+def api_social_alerts_count(
     request: Request,
     acting_as: str | None = Query(None, alias="as"),
     principal: Principal = Depends(current_principal),
@@ -1553,7 +1557,7 @@ def api_social_alerts_read(
 
 
 @router.get("/api/social/handles")
-async def api_social_handles(
+def api_social_handles(
     request: Request,
     q: str = Query(""),
     acting_as: str | None = Query(None, alias="as"),

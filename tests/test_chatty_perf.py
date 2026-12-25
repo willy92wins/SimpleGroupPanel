@@ -71,6 +71,17 @@ def _bulk_events(store: ChattyStore, channel_ids: list[int], total: int) -> int:
     return expected
 
 
+def test_la_lista_de_canales_no_mira_los_mensajes(tmp_path: Path):
+    """El vigía la pide cada segundo: con un millón de mensajes guardados eran 0,12 s cada vez."""
+    store, _cfg = _store(tmp_path)
+    store.add_channel(login="canal_0")
+    conn = audit.connect(store.db_path)
+    conn.execute("DROP TABLE chatty_events")
+    conn.commit()
+    conn.close()
+    assert [channel["login"] for channel in store.channels(enabled_only=True)] == ["canal_0"]
+
+
 # -- 29. búsqueda de eventos ------------------------------------------------
 
 

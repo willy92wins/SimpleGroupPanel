@@ -40,6 +40,30 @@ def test_list_missing_and_none():
         playersdb.list_players(None)
 
 
+def test_list_one_player(tmp_path: Path):
+    db = _make_db(tmp_path / "players.db")
+    assert list(playersdb.list_players(db, PLAYER_UID)) == [PLAYER_UID]
+    assert playersdb.list_players(db, "otro") == {}
+
+
+def test_backup_never_copies_a_write_in_progress(tmp_path: Path):
+    db = _make_db(tmp_path / "players.db")
+    backups = tmp_path / "backups"
+    writer = sqlite3.connect(db, isolation_level=None)
+    writer.execute("PRAGMA cache_size = 1")
+    writer.execute("BEGIN")
+    writer.executemany(
+        "INSERT INTO Players (Alive, UID, Data) VALUES (1, ?, ?)", [(f"uid-{n}", b"x" * 9000) for n in range(50)]
+    )
+    # Aquí el fichero ya lleva páginas sin confirmar: copiado tal cual, saldría roto.
+    with pytest.raises(playersdb.PlayerDbError, match="locked"):
+        playersdb.backup_players_db(db, backups)
+    assert list(backups.iterdir()) == []
+    writer.execute("COMMIT")
+    writer.close()
+    assert len(playersdb.list_players(playersdb.backup_players_db(db, backups))) == 51
+
+
 def test_backup_rotation(tmp_path: Path):
     db = _make_db(tmp_path / "players.db")
     backups = tmp_path / "backups"

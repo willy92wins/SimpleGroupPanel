@@ -141,10 +141,19 @@ bench("ZONAS", async ({ open, part, recorded }) => {
     await page.evaluate(() => document.querySelector("#refresh").click());
     await page.waitForSelector('#markers .player[aria-label^="Carla"]', { state: "attached" });
     check(p.asked.length === CATALOG.tiers.length && await box(page, "tier3").isChecked(), "un refresco apaga las zonas o las vuelve a pedir: " + p.asked.length);
+    // Con varias a la vez, cada una sigue en su sitio, y apagar una no toca las demás.
+    const inland = await ink(page, ...middle);
+    check(apart(await ink(page, ...coast), green) < 12 && apart(inland, bare) >= 12, `con todas a la vez falta alguna: ${await ink(page, ...coast)} y ${inland}`);
+    await box(page, "tier1").uncheck();
+    await tick(page);
+    check(apart(await ink(page, ...coast), bare) < 12 && apart(await ink(page, ...middle), inland) < 12, "apagar una zona no la quita, o quita otra: " + await ink(page, ...coast) + " y " + await ink(page, ...middle));
+    await box(page, "tier1").check();
+    await loaded(page, "tier1");
+    check(apart(await ink(page, ...coast), green) < 12, "al volver a encender una zona no sale: " + await ink(page, ...coast));
     await all.click();
     await tick(page);
     check(apart(await ink(page, ...coast), bare) < 12 && !await box(page, "tier1").isChecked(), "apagar «Todas» no limpia el mapa: " + await ink(page, ...coast));
-    check(await page.evaluate(() => [...lootTierLayers.values()].every((l) => !l.bitmap)), "al apagarlas, las imágenes siguen en memoria");
+    check(await page.evaluate(() => [...lootTierLayers.values()].every((l) => !l.bitmap) && !lootSheet), "al apagarlas, las imágenes siguen en memoria");
     for (const name of ["flags", "online", "offline", "unknown"]) await page.locator(`#map-layers input[data-layer="${name}"]`).uncheck();
     check(/Sin marcadores/.test(await text(page, "#map-status")), "con todo apagado no dice que no hay marcadores: " + await text(page, "#map-status"));
     await box(page, "tier2").check();

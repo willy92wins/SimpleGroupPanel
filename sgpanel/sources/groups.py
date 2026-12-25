@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import time
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -124,12 +125,8 @@ class GroupsState:
 
 def adler32_digest(data: bytes) -> str:
     """Réplica de `LFPG_GroupsStorage.Digest`: "adler32:<b>:<a>"."""
-    a = 1
-    b = 0
-    for octet in data:
-        a = (a + octet) % 65521
-        b = (b + a) % 65521
-    return f"adler32:{b}:{a}"
+    value = zlib.adler32(data)
+    return f"adler32:{value >> 16}:{value & 0xFFFF}"
 
 
 def _num(value: Any, default: float = 0.0) -> float:

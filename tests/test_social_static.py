@@ -23,7 +23,7 @@ def test_social_files_require_a_session(tmp_path: Path):
             response = client.get(f"/static/{name}", follow_redirects=False)
             assert response.status_code == 200
             assert response.headers["content-type"].startswith(mime)
-            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["cache-control"] == "private, no-cache"
             assert response.content == (STATIC / name).read_bytes()
     with TestClient(create_app(cfg), base_url="https://testserver") as client:
         for name in files:

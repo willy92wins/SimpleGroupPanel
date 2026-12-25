@@ -495,6 +495,19 @@ def grants_of(db: Path, steam64: str) -> frozenset[str]:
     return frozenset(row["perm"] for row in rows)
 
 
+def grants_map(db: Path) -> dict[str, frozenset[str]]:
+    """``steam64 -> permisos concedidos`` de todas las cuentas, en una consulta (para la lista)."""
+    conn = audit.connect(db)
+    try:
+        rows = conn.execute("SELECT steam64, perm FROM grants").fetchall()
+    finally:
+        conn.close()
+    granted: dict[str, set[str]] = {}
+    for row in rows:
+        granted.setdefault(row["steam64"], set()).add(row["perm"])
+    return {steam64: frozenset(found) for steam64, found in granted.items()}
+
+
 def has_veto(db: Path, steam64: str, perm: str) -> bool:
     """¿El dueño revocó antes ``perm`` a esa cuenta (§4)? Se lee en cada petición."""
     conn = audit.connect(db)

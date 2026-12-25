@@ -40,10 +40,11 @@ cuenta como probado en real.
 
 - [x] **CI.** `.github/workflows/tests.yml` pasa la suite completa y comprueba la sintaxis del front en cada push
       y PR.
-- [ ] **Test intermitente.** `tests/test_central_inventory.py`, el caso que falló una vez con `KeyError:
-      'pending'`: encontrar la causa y arreglarla, o explicar por qué no es un fallo real.
-- [ ] **Avisos menores del inventario.** Los 4 que dejó la revisión en el catálogo y el vigía de `saved_at`
-      (carreras entre hilos y un literal duplicado), listados en la PR #8.
+- [x] **Test intermitente.** `tests/test_central_inventory.py`, el caso que falló una vez con `KeyError:
+      'pending'`: no era un fallo del panel. La prueba dependía de los tiempos con la CPU cargada; arreglada
+      en `688b22e`.
+- [x] **Avisos menores del inventario.** Los 4 que dejó la revisión en el catálogo y el vigía de `saved_at`
+      (carreras entre hilos y un literal duplicado), listados en la PR #8. Arreglados en la PR #103.
 - [ ] **Revisión de lo que llegue después de la alpha.7.** Cada cambio nuevo pasa por su revisión antes de la
       estable; nada entra en la 2.0.0 sin haber estado en una alpha.
 

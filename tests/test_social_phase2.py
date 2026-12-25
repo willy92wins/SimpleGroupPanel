@@ -418,6 +418,8 @@ def test_comment_participation_gate_and_mute(tmp_path: Path) -> None:
     _profile(cfg, UNPLAYED, "SinJugar", played=False)
     with central_client(cfg, principal(steam64=ALICE), clock=lambda: clock[0]) as client:
         post_id = _create_post(client, body="post").json()["id"]
+    with central_client(cfg, principal(steam64=BOB), clock=lambda: clock[0]) as client:
+        own_id = _create_post(client, body="antes del silencio").json()["id"]
 
     with central_client(cfg, principal(steam64=UNPLAYED), clock=lambda: clock[0]) as client:
         denied = _req(
@@ -451,6 +453,11 @@ def test_comment_participation_gate_and_mute(tmp_path: Path) -> None:
         assert silenced.status_code == 403
         assert "silenciada hasta" in silenced.json()["detail"]
         assert client.get(f"/api/social/posts/{post_id}/comments").status_code == 200
+        # Reescribir lo ya publicado sería publicar.
+        edited = _req(client, "PATCH", f"/api/social/posts/{own_id}", {"body": "@alice insisto"})
+        assert edited.status_code == 403
+        assert "silenciada hasta" in edited.json()["detail"]
+        assert client.get(f"/api/social/posts/{own_id}").json()["body"] == "antes del silencio"
         clock[0] = T0 + 2 * 3600 + 1
         assert _me(client)["can_participate"] is True
         allowed = _req(
@@ -460,6 +467,8 @@ def test_comment_participation_gate_and_mute(tmp_path: Path) -> None:
             {"body": "ya libre"},
         )
         assert allowed.status_code == 201, allowed.text
+        edited = _req(client, "PATCH", f"/api/social/posts/{own_id}", {"body": "ya puedo"})
+        assert edited.status_code == 200, edited.text
 
 
 # -- menciones ----------------------------------------------------------------

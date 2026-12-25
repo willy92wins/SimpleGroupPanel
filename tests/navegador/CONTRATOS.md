@@ -32,7 +32,9 @@ Hoy un cambio tarda en verse hasta 15 s más de lo necesario, y una petición qu
 - **R6. Mapa.** `/map` trae `live: true|false` en cada jugador. En vivo: la etiqueta del marcador y la lista lateral dicen «En vivo», sin «Último registro hace…». Si no: «hace X»
   con `age_seconds`. La nota de las capas ya no puede decir que todos van con la última posición ADM.
 - **R7. Ligero.** Un refresco no repinta lo que no está a la vista: con otra sección abierta, las tablas de Jugadores y de Grupos no se tocan, y al abrirlas salen ya con lo último. Si lo que llega es igual
-  que lo que hay, no se repinta nada.
+  que lo que hay, no se repinta nada. La lista de Jugadores sale de 200 en 200, y un refresco o una tecla del buscador solo hacen las filas que se ven. En el mapa y en su lista lateral
+  solo se tocan los jugadores que han cambiado. Un texto que cambia (la hora, la antigüedad de la foto, dónde está alguien) cambia de letras, pero no de nodo: quitarlo y poner otro obliga a repasar los
+  estilos de toda la página. Por lo mismo, el tema va en `data-theme` de `<html>` y no en una regla que mire dentro de la página.
 
 ## 2. Grupos (`grupos.cjs`)
 
@@ -556,8 +558,14 @@ Lo que trajeron juntas las once PR de la 91 a la 101. Los filtros y el orden se 
 - **F7. Medir en el mapa.** `#map-measure` pone el mapa en modo medir (`aria-pressed`), y `#map-distance` dice «Marca el origen.», «Marca el destino.» y la distancia: en metros hasta 1 km y en kilómetros después. Un punto más empieza otra medida. Los puntos se marcan con el ratón, con el dedo
   o escribiendo coordenadas; las de fuera del mapa no cuentan. Mientras se mide, tocar encima de un marcador marca ese sitio y no abre nada, y ni arrastrar ni pellizcar marcan un punto. Escape, o el mismo botón, lo quita todo; pasar al mapa de calor, también (`calor.cjs`, K2).
 - **F8. Enlace a un jugador.** La ficha tiene un botón, `[data-share-player]`, que copia `#tab=players&steam64=…&server=…`. Abrirlo lleva a ese servidor y a esa ficha, también en una pestaña que ya estaba abierta. El enlace se quita de la barra de direcciones: cerrar la ficha es cerrarla,
-  y un refresco no la vuelve a abrir. Si el servidor no existe o el enlace está mal, lo dice y no abre nada.
+  y un refresco no la vuelve a abrir. Si antes hay que entrar, `login.js` lo guarda en `sgp-link` (`sessionStorage`) y se abre a la vuelta. Si el servidor no existe o el enlace está mal, lo dice y no abre nada.
 - **F9. Buscar en los bans de BattlEye.** `#be-search` busca en las dos listas a la vez por nombre, Steam64, GUID, IP o motivo, sin distinguir mayúsculas ni tildes. Los contadores dicen «1 de 12», y sin coincidencias cada lista lo dice.
 
 En el panel local todo va igual: el enlace a un jugador no lleva servidor, y las capas se guardan aparte (`sgp-map-layers:local`).
 La barra de abajo enseña además la versión del panel; eso lo comprueba `tests/test_authcore.py`.
+
+## 14. La red social (N1, `nexo.cjs`)
+
+- **N1. Una cuenta silenciada no edita lo que ya había publicado.** «Editar» sale apagado y dice hasta cuándo dura el silencio, como los
+  demás botones que no puede usar; «Borrar» sigue valiendo. Editar cambia el texto entero y avisa a quien se mencione de nuevo: sería
+  otra forma de publicar. El central también lo rechaza.

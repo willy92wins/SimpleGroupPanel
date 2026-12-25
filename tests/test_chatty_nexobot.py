@@ -187,6 +187,44 @@ def test_player_watch_por_steam64(tmp_path: Path):
         assert bot.run_tool("chatty_player_watch", {"steam64": "123"})["error"] == "steam64 inválido"
 
 
+def test_player_watch_lee_las_presencias_una_vez_por_canal(tmp_path: Path, monkeypatch):
+    cfg = make_central_config(tmp_path, central={"chatty": {"enabled": True}})
+    clock = Clock(T0)
+    with central_client(cfg, principal(owner=True), clock=clock) as client:
+        central = client.app.state.central
+        store = central.chatty_store
+        channel = store.add_channel(login="canal_demo")
+        for login in ("uno", "dos", "tres"):
+            store.open_presence(channel["id"], login, at=clock())
+        for index, login in enumerate(("uno", "dos", "fuera")):
+            store.upsert_match(
+                channel_id=channel["id"],
+                steam64=PLAYER,
+                viewer_login=login,
+                player_name="Sn1per Joe",
+                name_source="steam_current",
+                score=1.0,
+                at=clock() + index,
+            )
+        calls: list[int] = []
+        original = store.open_presence_rows
+
+        def counted(channel_id=None):
+            calls.append(1)
+            return original(channel_id=channel_id)
+
+        monkeypatch.setattr(store, "open_presence_rows", counted)
+        bot = central.nexobot
+        bot._author = OWNER
+        result = bot.run_tool("chatty_player_watch", {"steam64": PLAYER, "hours": 24})
+        assert len(calls) == 1
+        assert {item["viewer_login"]: item["present_now"] for item in result["matches"]} == {
+            "uno": True,
+            "dos": True,
+            "fuera": False,
+        }
+
+
 def test_el_resultado_se_recorta_a_32_kib(tmp_path: Path):
     events = [
         {

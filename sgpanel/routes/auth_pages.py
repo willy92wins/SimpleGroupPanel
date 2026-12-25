@@ -12,6 +12,7 @@ from ..auth import csrf_matches, new_csrf_token
 from ..deps import (
     CSRF_COOKIE,
     SESSION_COOKIE,
+    KeptResponse,
     actor,
     auth_mode,
     client_ip,
@@ -162,7 +163,7 @@ def logout(request: Request, session: Any = Depends(require_session)):
 
 @router.get("/", dependencies=[Depends(require_session)])
 def index():
-    return HTMLResponse(render("index.html", {"panel_version": __version__}))
+    return KeptResponse(render("index.html", {"panel_version": __version__}).encode("utf-8"), "text/html")
 
 
 @router.post("/api/session/touch", dependencies=[Depends(current_principal)])
@@ -185,6 +186,11 @@ def favicon_svg():
 @router.get("/static/login.css")
 def login_css():
     return static_response("login.css", "text/css")
+
+
+@router.get("/static/login.js")
+def login_js():
+    return static_response("login.js", "application/javascript")
 
 
 @router.get("/static/app.css", dependencies=[Depends(require_session)])

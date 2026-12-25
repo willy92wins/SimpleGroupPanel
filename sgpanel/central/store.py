@@ -416,8 +416,8 @@ class Store:
                 "seq": seq,
                 "sent_at": sent_at,
                 "received_at": now,
-                "state": copy.deepcopy(state),
-                "map": copy.deepcopy(map_doc),
+                "state": state,
+                "map": map_doc,
                 "events_cursor": stored,
             }
             return stored
@@ -430,22 +430,13 @@ class Store:
         no ve cambios a medias. Quien necesite modificarla, que pida `latest`.
 
         Sin el lock a propósito: lo tiene quien guarda la foto hasta que el disco contesta,
-        y esto se lee en el bucle de eventos.
+        y quien solo lee no tiene por qué esperarlo.
         """
         return self._snapshots.get(server_id)
 
     def latest(self, server_id: str) -> dict[str, Any] | None:
         """Última foto del servidor (copia), o None si no hay ninguna."""
         return copy.deepcopy(self.photo(server_id))
-
-    def snapshots(self) -> list[dict[str, Any]]:
-        """Fotos de todos los servidores configurados, en el orden de `[[servers]]`."""
-        out: list[dict[str, Any]] = []
-        for server in self.spec.servers:
-            item = self.latest(server.id)
-            if item is not None:
-                out.append(item)
-        return out
 
     def age_seconds(self, server_id: str, now: float) -> float | None:
         snap = self.photo(server_id)

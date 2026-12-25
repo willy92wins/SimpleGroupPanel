@@ -21,6 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from .. import audit, identity, inventory, orders, typesxml
 from ..card import scrub_positions
@@ -197,7 +198,7 @@ async def api_inventory_snapshot(
         return JSONResponse(body, status_code=status_code)
     # Hallazgos 5 y P1: la foto solo si la sesión sigue vigente y con `inventory.view`;
     # sin `map.view`, ni una sola posición de la foto de otro jugador.
-    return JSONResponse(_response_body(cfg, body, principal, steam), status_code=status_code)
+    return JSONResponse(await run_in_threadpool(_response_body, cfg, body, principal, steam), status_code=status_code)
 
 
 @router.post("/api/players/{steam64}/inventory/remove")
@@ -244,7 +245,7 @@ async def api_inventory_remove(
         return order_error(exc.detail, exc.status_code)
     row, doc = await inventory.await_result(cfg, order_id)
     result = await run_in_turn(inventory.complete_edit, cfg, order_id, row, doc)
-    return _edit_response(cfg, result, principal, steam)
+    return await run_in_threadpool(_edit_response, cfg, result, principal, steam)
 
 
 @router.post("/api/players/{steam64}/inventory/add")
@@ -299,7 +300,7 @@ async def api_inventory_add(
         return order_error(exc.detail, exc.status_code)
     row, doc = await inventory.await_result(cfg, order_id)
     result = await run_in_turn(inventory.complete_edit, cfg, order_id, row, doc)
-    return _edit_response(cfg, result, principal, steam)
+    return await run_in_threadpool(_edit_response, cfg, result, principal, steam)
 
 
 @router.post("/api/players/{steam64}/inventory/pending/{order_id}/cancel")
@@ -347,7 +348,7 @@ def api_inventory_cancel(
 
 
 @router.get("/api/players/{steam64}/inventory/pending")
-async def api_inventory_pending(
+def api_inventory_pending(
     steam64: str,
     request: Request,
     principal: Principal = Depends(require_perm("inventory.view")),
@@ -361,7 +362,7 @@ async def api_inventory_pending(
 
 
 @router.get("/api/inventory/classes")
-async def api_inventory_classes(
+def api_inventory_classes(
     request: Request,
     q: str = "",
     principal: Principal = Depends(require_perm("inventory.edit")),

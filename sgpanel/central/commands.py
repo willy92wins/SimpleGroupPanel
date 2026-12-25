@@ -13,8 +13,8 @@ Una cola por servidor, en memoria: las órdenes son de corta vida
 
 Los avisos entre la ruta de la interfaz y la del agente usan
 `threading.Condition` (no un bucle de eventos): las rutas `async` esperan en
-`asyncio.to_thread`, así que el long-poll no bloquea el bucle de Uvicorn y la
-cola sirve igual con varios bucles/procesos de test.
+hilos aparte (`turns.wait_apart`), así que el long-poll no bloquea el bucle de
+Uvicorn y la cola sirve igual con varios bucles/procesos de test.
 """
 
 from __future__ import annotations

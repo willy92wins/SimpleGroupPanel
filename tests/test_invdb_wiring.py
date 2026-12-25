@@ -246,6 +246,6 @@ def test_the_inventory_view_static_files_are_served_with_a_session(tmp_path: Pat
     assert "text/css" in css.headers["content-type"]
     assert css.content == (HERE.parent / "sgpanel" / "static" / "inventory-db.css").read_bytes()
 
-    # Como `app.js`: sin caché (el visor cambia con el panel).
-    assert js.headers["cache-control"] == "no-store"
+    # Como `app.js`: el navegador pregunta cada vez (el visor cambia con el panel).
+    assert js.headers["cache-control"] == "private, no-cache"
     assert app_js.status_code == 200

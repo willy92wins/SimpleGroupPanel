@@ -85,7 +85,7 @@ def _pairs(participants: list[dict[str, Any]]) -> list[tuple[str, str]]:
 
 
 @router.get("/api/chat/messages")
-async def api_chat_messages(
+def api_chat_messages(
     request: Request,
     principal: Principal = Depends(require_perm(CHAT_PERM)),
     after_id: str | None = Query(None),
@@ -163,7 +163,7 @@ def api_chat_send(
 
 
 @router.get("/api/chat/participants")
-async def api_chat_participants(
+def api_chat_participants(
     request: Request,
     principal: Principal = Depends(require_perm(CHAT_PERM)),
 ) -> JSONResponse:
@@ -172,7 +172,7 @@ async def api_chat_participants(
 
 
 @router.get("/api/chat/unread")
-async def api_chat_unread(
+def api_chat_unread(
     request: Request,
     principal: Principal = Depends(require_perm(CHAT_PERM)),
 ) -> JSONResponse:

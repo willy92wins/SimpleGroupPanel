@@ -727,6 +727,7 @@ class NexoBot:
             assistant_size = _message_bytes(assistant_message)
             if added_bytes + assistant_size > MAX_TOOL_RESULTS_BYTES:
                 return self._final_answer(messages, added_bytes)
+            before, bytes_before = len(messages), added_bytes
             messages.append(assistant_message)
             added_bytes += assistant_size
             # P1-4: como mucho `MAX_TOOL_CALLS_PER_ROUND` por ronda y un
@@ -753,7 +754,9 @@ class NexoBot:
                     tool_message = self._limit_message(call)
                     size = _message_bytes(tool_message)
                     if added_bytes + size > MAX_TOOL_RESULTS_BYTES:
-                        return self._final_answer(messages, added_bytes)
+                        # No cabe ni el aviso: se quita la ronda entera, porque el modelo
+                        # rechaza un historial con una llamada sin contestar.
+                        return self._final_answer(messages[:before], bytes_before)
                     overflow = True
                 added_bytes += size
                 messages.append(tool_message)
@@ -1548,13 +1551,17 @@ class NexoBot:
         if not targets:
             return {"matches": [], "note": "ningún jugador con ese nombre en el histórico"}
         matches: list[dict[str, Any]] = []
+        # Una consulta por canal y no por coincidencia, que pueden ser mil.
+        presences_by_channel: dict[int, set[str]] = {}
         for steam64 in targets[:10]:
             for item in store.matches(steam64=steam64, since=since, limit=100):
                 channel_id = int((item.get("channel") or {}).get("id") or 0)
-                present = any(
-                    str(row["user_login"]) == str(item["viewer_login"])
-                    for row in store.open_presence_rows(channel_id)
-                )
+                if channel_id not in presences_by_channel:
+                    presences_by_channel[channel_id] = {
+                        str(row["user_login"])
+                        for row in store.open_presence_rows(channel_id)
+                    }
+                present = str(item["viewer_login"]) in presences_by_channel[channel_id]
                 matches.append({**item, "present_now": present})
         return {
             "steam64s": targets[:10],

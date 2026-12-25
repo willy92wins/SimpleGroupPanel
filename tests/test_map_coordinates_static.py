@@ -14,6 +14,8 @@ def test_accepts_the_ways_a_position_is_written(tmp_path: Path) -> None:
         "  1234   5678  ": [1234, 5678],
         "0 0": [0, 0],
         "+12.5, .5": [12.5, 0.5],
+        "4.460, 12.190": [4460, 12190],
+        "4460.123, 190.456": [4460.123, 190.456],
         # Lo que copia el propio mapa y lo que enseña bajo el puntero.
         "7500, 7500": [7500, 7500],
         "X 4000 · Z 12000": [4000, 12000],

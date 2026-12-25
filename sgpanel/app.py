@@ -226,8 +226,8 @@ class NetGate:
         self.limiter_ip = limiter_ip
         self.limiter_login = limiter_login
         # Panel 2.0 (F1): el central acepta cuerpos de agente de hasta 4 MiB; el
-        # panel 1.x mantiene su tope (64 KiB). Algunas rutas concretas (subida
-        # de fotos de la red social) tienen un tope mayor por ruta.
+        # panel 1.x mantiene su tope (64 KiB). Algunas rutas concretas (la foto de
+        # un agente, publicar en la red social) tienen un tope mayor por ruta.
         self.max_body_bytes = int(max_body_bytes)
         self.body_limit_overrides = {
             str(path): int(limit) for path, limit in (body_limit_overrides or {}).items()
@@ -725,10 +725,10 @@ class Panel:
                 uid,
                 {
                     "uid": uid,
-                    # El Steam64 del UID sale de `identities.json` (mod) si
-                    # SimpleGroup no lo conoce: así un servidor sin SimpleGroup
-                    # deja de tener personajes sin identificar (BRIEF §2).
-                    "steam64": self._steam_for_uid(uid, membership) or identity_steam.get(uid, ""),
+                    # Los miembros de un grupo ya están en `entries`. El Steam64 de los demás
+                    # sale de `identities.json` (mod): así un servidor sin SimpleGroup deja de
+                    # tener personajes sin identificar (BRIEF §2).
+                    "steam64": identity_steam.get(uid, ""),
                     "name": "",
                     "group_id": "",
                     "group_name": "",
@@ -745,7 +745,7 @@ class Panel:
                 uid,
                 {
                     "uid": uid,
-                    "steam64": self._steam_for_uid(uid, membership) or identity_steam.get(uid, ""),
+                    "steam64": identity_steam.get(uid, ""),
                     "name": "",
                     "group_id": "",
                     "group_name": "",
@@ -1001,28 +1001,15 @@ class Panel:
         """Consumidor del sondeo del `.ADM`: llena el anillo de `ServerLog`.
 
         El Steam64 se resuelve como en `build_state`: el UID del motor se cruza con
-        los Steam64 de `groups.json` (`identity.steam64_to_uid`), vía
-        `_steam_for_uid` (app.py:587-594). `ServerLog` cachea los aciertos por UID,
-        así que el cruce se paga una vez por jugador, no una vez por línea.
+        los Steam64 de `groups.json`. Los UID de los miembros se calculan una vez por
+        tanda, no una vez por línea.
         """
         try:
             membership = self._membership_snapshot()
         except Exception:  # noqa: BLE001 - un groups.json roto no pierde los eventos
             membership = {}
-        self.serverlog.feed(
-            lines,
-            resolve=lambda uid: self._steam_for_uid(uid, membership),
-        )
-
-    @staticmethod
-    def _steam_for_uid(uid: str, membership: dict[str, tuple[Any, Any]]) -> str | None:
-        for steam in membership:
-            try:
-                if identity.steam64_to_uid(steam) == uid:
-                    return steam
-            except identity.IdentityError:
-                continue
-        return None
+        by_uid = {self._uid_for(steam): steam for steam in membership}
+        self.serverlog.feed(lines, resolve=by_uid.get)
 
     @staticmethod
     def _deploy_limit(tier: int, tiers: list[Any]) -> int | None:
@@ -1284,8 +1271,11 @@ def create_app(
         )
         whitelist_prefixes = WHITELIST_PREFIXES + ("/agent/v1/",)
         max_body_bytes = api_agent.MAX_BODY_BYTES
-        # Publicar en la red social admite hasta 6 fotos de 4 MiB en base64.
-        max_body_overrides = {"/api/social/posts": social_mod.MAX_POST_BODY_BYTES}
+        max_body_overrides = {
+            "/agent/v1/snapshot": api_agent.MAX_SNAPSHOT_BYTES,
+            # Hasta 6 fotos de 4 MiB en base64.
+            "/api/social/posts": social_mod.MAX_POST_BODY_BYTES,
+        }
     else:
         application_routers = (*routes.ALL_ROUTERS, serverlog_router)
 

@@ -28,7 +28,7 @@ def _bad(message: str) -> JSONResponse:
 
 
 @router.get(PATH)
-async def api_server_group_history(
+def api_server_group_history(
     server_id: str,
     request: Request,
     principal: Principal = Depends(require_perm("players.view")),

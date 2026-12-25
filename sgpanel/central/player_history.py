@@ -341,14 +341,14 @@ class PlayerHistory:
                 (server_id, steam_int, cutoff),
             ).fetchall()
             own_rows = conn.execute(
-                "SELECT id, at, category, payload FROM server_events "
+                "SELECT id, at, category, payload FROM server_events INDEXED BY idx_server_events_uid "
                 "WHERE server_id = ? AND json_extract("
                 "CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.uid') = ? "
                 "AND at >= ? ORDER BY at, id",
                 (server_id, uid, cutoff),
             ).fetchall()
             death_rows = conn.execute(
-                "SELECT id, at, category, payload FROM server_events "
+                "SELECT id, at, category, payload FROM server_events INDEXED BY idx_server_events_deaths "
                 "WHERE server_id = ? AND category = 'death' AND at >= ? "
                 "AND instr(json_extract("
                 "CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.raw'), "
@@ -367,7 +367,7 @@ class PlayerHistory:
                 if who_uid in accounts:
                     return accounts[who_uid]
                 row = conn.execute(
-                    "SELECT json_extract(payload, '$.steam64') AS steam FROM server_events "
+                    "SELECT json_extract(payload, '$.steam64') AS steam FROM server_events INDEXED BY idx_server_events_uid "
                     "WHERE server_id = ? AND json_extract("
                     "CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.uid') = ? "
                     "AND coalesce(json_extract("
@@ -857,21 +857,17 @@ class PlayerHistory:
     def _player_name(
         self, central: Any, server_id: str, steam64: str, last_event_name: str
     ) -> str:
-        try:
-            profile = (central.steam_profiles() or {}).get(steam64) or {}
-        except Exception:  # noqa: BLE001
-            profile = {}
-        name = str(profile.get("name") or "").strip()
-        if not name:
+        """Como en el resto del panel (`names.resolve`): el de DayZ, primero el de este servidor, y si no hay, el de Steam."""
+        for find in (
+            lambda: central.dayz_name(server_id, steam64),
+            lambda: last_event_name,
+            lambda: (central.dayz_names() or {}).get(steam64),
+            lambda: ((central.steam_profiles() or {}).get(steam64) or {}).get("name"),
+        ):
             try:
-                name = str((central.dayz_names() or {}).get(steam64) or "").strip()
+                name = str(find() or "").strip()
             except Exception:  # noqa: BLE001
-                name = ""
-        if not name:
-            try:
-                name = str(central.dayz_name(server_id, steam64) or "").strip()
-            except Exception:  # noqa: BLE001
-                name = ""
-        if not name:
-            name = str(last_event_name or "").strip()
-        return name
+                continue
+            if name:
+                return name
+        return ""

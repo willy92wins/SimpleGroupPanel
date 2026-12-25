@@ -22,6 +22,7 @@ Pasos:
 from __future__ import annotations
 
 import heapq
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -93,6 +94,8 @@ def _grid(value: Any) -> list[int] | None:
     for item in value:
         if isinstance(item, bool) or not isinstance(item, (int, float)):
             return None
+        if isinstance(item, float) and not math.isfinite(item):
+            return None
         out.append(int(item))
     if out[0] <= 0 or out[1] <= 0:
         return None
@@ -101,6 +104,8 @@ def _grid(value: Any) -> list[int] | None:
 
 def _number(value: Any) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
         return None
     if isinstance(value, float) and value.is_integer():
         return int(value)

@@ -338,7 +338,7 @@ def reset_character(
         )
 
     try:
-        rows = playersdb.list_players(cfg.dayz.players_db)
+        rows = playersdb.list_players(cfg.dayz.players_db, uid)
     except playersdb.PlayerDbError as exc:
         raise ActionError(503, f"players.db no disponible: {exc}") from exc
     db_path = cfg.dayz.players_db

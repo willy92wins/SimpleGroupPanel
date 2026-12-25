@@ -106,12 +106,7 @@ def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:
 
 def _clean_ids(values: Iterable[Any]) -> list[str]:
     """Steam64 sin repetidos y en su orden (nada de basura a SQL)."""
-    out: list[str] = []
-    for value in values:
-        text = str(value or "").strip()
-        if text and text not in out:
-            out.append(text)
-    return out
+    return [text for text in dict.fromkeys(str(value or "").strip() for value in values) if text]
 
 
 class PlayerNotes:

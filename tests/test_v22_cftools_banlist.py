@@ -203,6 +203,32 @@ def test_a_missing_name_is_filled_from_what_the_central_knows(tmp_path: Path):
     assert fake.calls_to("GET", "/v1/users/lookup") == []
 
 
+def test_a_long_list_does_not_ask_once_per_ban(tmp_path: Path):
+    """Con 872 baneos eran 872 consultas, y en el bucle que atiende a todos."""
+    asked = []
+    for total in (3, 40):
+        cfg = _cfg(tmp_path / str(total))
+        ids = [f"{n:024x}" for n in range(total)]
+        with fake_cftools() as fake:
+            fake.bans_broken = False
+            fake.bans = [_ban(f"ban{n}", cid) for n, cid in enumerate(ids)]
+            with cftools_app(cfg, principal("players.ban"), fake) as client:
+                identities = client.app.state.central.identities
+                identities.record_lookup(ids[1], PLAYER)
+                identities.record_player(ids[1], "Alfa", 1_800_000_000.0)
+                asked.append(0)
+
+                def counted(wanted, real=identities.fill):
+                    asked[-1] += 1
+                    return real(wanted)
+
+                identities.fill = counted
+                bans = client.get(BANLIST_URL).json()["bans"]
+        assert len(bans) == total
+        assert [(ban["ban_id"], ban["steam64"]) for ban in bans if ban["name"] == "Alfa"] == [("ban1", PLAYER)]
+    assert asked[0] == asked[1]
+
+
 def test_players_ban_is_required(tmp_path: Path):
     """Sin `players.ban` la lista no se ve: 403 y ni una petición."""
     cfg = _cfg(tmp_path)

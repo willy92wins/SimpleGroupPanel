@@ -612,7 +612,7 @@ def _fake_await(monkeypatch: pytest.MonkeyPatch, revoke) -> None:
 
     async def await_result(cfg: Config, order_id: str, *, interval: float = 0.2):
         await asyncio.to_thread(revoke, cfg)  # lo hace otra persona, con su petición
-        row = audit.get_order(cfg.db_path, order_id)
+        row = await asyncio.to_thread(audit.get_order, cfg.db_path, order_id)
         doc = {
             "m_Version": 2,
             "m_Id": order_id,
@@ -756,7 +756,7 @@ def _await_with(monkeypatch: pytest.MonkeyPatch, data: dict[str, Any]) -> None:
     """Sustituye la espera al mod por un resultado `ok` con `data` (foto de después)."""
 
     async def await_result(cfg: Config, order_id: str, *, interval: float = 0.2):
-        row = audit.get_order(cfg.db_path, order_id)
+        row = await asyncio.to_thread(audit.get_order, cfg.db_path, order_id)
         doc = {
             "m_Version": 2,
             "m_Id": order_id,

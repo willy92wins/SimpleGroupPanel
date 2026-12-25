@@ -68,6 +68,14 @@ def _vehicle(name: str, parent: str = "", **props: Any) -> RapClass:
     return _with(_class("CfgVehicles"), _class(name, parent, **props))
 
 
+def test_a_size_or_quantity_that_is_not_a_number_does_not_lose_the_catalogue() -> None:
+    bad = _vehicle("Bad", itemSize=[float("nan"), 1.0], varQuantityMax=float("inf"))
+    good = _vehicle("Good", itemSize=[2, 3])
+    entries = _entries([_addon("@M/addons/a.pbo", [_root(bad)]), _addon("@N/addons/b.pbo", [_root(good)])])
+    assert entries["bad"]["size"] is None and entries["bad"]["qmax"] is None
+    assert entries["good"]["size"] == [2, 3]
+
+
 def test_required_addons_wins_over_reversed_mod_order() -> None:
     base = _addon(
         "@Base/addons/base.pbo",

@@ -1,7 +1,7 @@
-"""Lo que escribe a petición de alguien, y lo que tarda en calcularse, va en un hilo aparte (`sgpanel/turns.py`).
+"""Lo que usa la base a petición de alguien, y lo que tarda en calcularse, va en un hilo aparte (`sgpanel/turns.py`).
 
 Si el disco se para, o hay que mirar un millón de filas, espera quien lo ha pedido; a los demás se les contesta.
-Que ninguna ruta lo haga desde el bucle de eventos lo vigila `writes_on_the_loop` (conftest) en todas las pruebas.
+Que ninguna ruta lo haga desde el bucle de eventos lo vigila `database_on_the_loop` (conftest) en todas las pruebas.
 """
 
 from __future__ import annotations
@@ -20,7 +20,17 @@ from sgpanel import sessions
 from sgpanel.app import create_app
 from sgpanel.turns import compute_in_turn, run_in_turn
 
-from .central_helpers import OTHER, PLAYER, TOKEN_A, bearer, central_client, make_central_config, principal, snapshot_payload
+from .central_helpers import (
+    OTHER,
+    PLAYER,
+    TOKEN_A,
+    bearer,
+    central_client,
+    make_central_config,
+    post,
+    principal,
+    snapshot_payload,
+)
 from .conftest import ROOT
 from .test_authcore import MEMBER, NOW, OWNER, build_app, open_steam_session, seed_user, steam_config
 from .test_session_check import CSRF, Call
@@ -94,6 +104,78 @@ def test_mientras_se_miran_muchos_eventos_se_contesta_a_los_demas(tmp_path: Path
             finally:
                 go.set()
             assert held.result(10).status_code == 200
+
+
+def test_el_estado_y_el_mapa_se_leen_sin_parar_a_los_demas(tmp_path: Path, monkeypatch):
+    """Lo pide cada administrador cada pocos segundos: si se atasca uno, los demás siguen."""
+    with central_client(make_central_config(tmp_path), principal("players.view", "map.view")) as client:
+        sent = client.post("/agent/v1/snapshot", json=snapshot_payload("nexo-1"), headers=bearer(TOKEN_A))
+        assert sent.status_code == 200
+        central = client.app.state.central
+        started, disk = threading.Event(), threading.Event()
+        real = central.steam_profiles
+
+        def on_a_stopped_disk():
+            started.set()
+            disk.wait(10)
+            return real()
+
+        monkeypatch.setattr(central, "steam_profiles", on_a_stopped_disk)
+        with ThreadPoolExecutor(2) as admins:
+            held = admins.submit(client.get, "/api/servers/nexo-1/state")
+            try:
+                assert started.wait(10)
+                for other in ("/api/servers", "/api/servers/nexo-1/map"):
+                    assert admins.submit(client.get, other).result(5).status_code == 200, other
+                assert not held.done()
+            finally:
+                disk.set()
+            assert held.result(10).status_code == 200
+
+
+async def leave_one_thread() -> None:
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
+
+
+def test_la_foto_de_un_agente_entra_aunque_cftools_no_conteste(tmp_path: Path, monkeypatch):
+    """Una pregunta a CFTools puede tardar 10 segundos: mientras, el servidor saldría caído."""
+    with central_client(make_central_config(tmp_path), principal("players.view")) as client, ThreadPoolExecutor(1) as admin:
+        client.portal.call(leave_one_thread)
+        asked, answered = threading.Event(), threading.Event()
+
+        def lookup(_steam64):
+            asked.set()
+            answered.wait(10)
+            return "a" * 24
+
+        monkeypatch.setattr(client.app.state.central.cftools, "lookup", lookup)
+        held = admin.submit(client.get, f"/api/cftools/{PLAYER}")
+        try:
+            assert asked.wait(10)
+            sent = client.post("/agent/v1/snapshot", json=snapshot_payload("nexo-1"), headers=bearer(TOKEN_A))
+            assert sent.status_code == 200
+            assert not held.done()
+        finally:
+            answered.set()
+        assert held.result(10).status_code == 200
+
+
+def test_la_respuesta_del_agente_entra_aunque_no_queden_hilos(tmp_path: Path, monkeypatch):
+    """En una máquina de dos núcleos son seis, y los agentes que esperan órdenes ya tienen uno cada uno."""
+    cfg = make_central_config(tmp_path, central={"command_wait_seconds": 6})
+    with central_client(cfg, principal("players.kick")) as client, ThreadPoolExecutor(1) as admin:
+        client.portal.call(leave_one_thread)
+        commands, waiting = client.app.state.central.commands, threading.Event()
+        real = commands.wait_result
+        monkeypatch.setattr(commands, "wait_result", lambda *args: waiting.set() or real(*args))
+        kick = admin.submit(post, client, f"/api/servers/nexo-1/players/{PLAYER}/kick", {"reason": "x"})
+        [order] = commands.wait_commands("nexo-1", 10)
+        assert waiting.wait(10)
+        result = {"server_id": "nexo-1", "agent_id": "machine-a", "results": [{"id": order["id"], "ok": True}]}
+        assert client.post("/agent/v1/results", json=result, headers=bearer(TOKEN_A)).status_code == 200
+        done = kick.result(10)
+
+    assert (done.status_code, done.json().get("ok")) == (200, True)
 
 
 class Asked:
@@ -222,6 +304,21 @@ def test_ninguna_accion_va_a_los_hilos_sueltos(tmp_path: Path, config):
     assert [r.path for r in actions if not inspect.iscoroutinefunction(r.endpoint)] == []
 
 
+@pytest.mark.parametrize("config", [make_central_config, steam_config])
+def test_ninguna_lectura_va_en_el_bucle(tmp_path: Path, config):
+    """Un GET `async def` que no espera nada lee la base parando a todos: con `def` va en otro hilo."""
+    app = create_app(config(tmp_path), queued_poll_interval=None, incidents_interval=0)
+    reads = [r for r in app.routes if isinstance(r, APIRoute) and r.methods <= {"GET", "HEAD"}]
+    assert len(reads) > 30
+    idle = [
+        r.path for r in reads
+        # Las `legacy_` solo contestan que ya no existen, y las de `in_turn` van en su hilo.
+        if inspect.iscoroutinefunction(r.endpoint) and not r.endpoint.__name__.startswith("legacy_")
+        and inspect.unwrap(r.endpoint) is r.endpoint and "await " not in inspect.getsource(r.endpoint)
+    ]
+    assert idle == []
+
+
 def test_lo_guardado_se_lee_mientras_otro_escribe(tmp_path: Path):
     """Quien guarda la foto de un agente tiene su cerrojo hasta que el disco contesta: las lecturas no lo esperan."""
     with central_client(make_central_config(tmp_path), principal(owner=True)) as client:
@@ -234,17 +331,16 @@ def test_lo_guardado_se_lee_mientras_otro_escribe(tmp_path: Path):
                 assert reader.submit(client.get, path).result(10).status_code == 200, path
 
 
-@pytest.mark.parametrize("sql", ["CREATE TABLE t (x)", "SELECT COUNT(*) FROM server_events"])
-def test_lo_que_no_va_en_el_bucle_se_ve(tmp_path: Path, writes_on_the_loop, sql):
-    """La vigilancia de `conftest` funciona: aquí hay una ruta que escribe, o lee mucho, donde no debe."""
+@pytest.mark.parametrize("sql", ["CREATE TABLE t (x)", "SELECT 1"])
+def test_lo_que_no_va_en_el_bucle_se_ve(tmp_path: Path, database_on_the_loop, sql):
+    """La vigilancia de `conftest` funciona: aquí hay una ruta que escribe, o lee, donde no debe."""
     module: dict = {}
     source = f"async def route(conn):\n    conn.execute('{sql}')\n"
     exec(compile(source, str(ROOT / "sgpanel" / "bad_route.py"), "exec"), module)
     conn = sqlite3.connect(str(tmp_path / "t.db"))
     try:
-        conn.execute("CREATE TABLE server_events (x)")
         asyncio.run(module["route"](conn))
     finally:
         conn.close()
-    assert writes_on_the_loop == [f"bad_route.py, route: {sql}"]
-    writes_on_the_loop.clear()
+    assert database_on_the_loop == [f"bad_route.py, route: {sql}"]
+    database_on_the_loop.clear()

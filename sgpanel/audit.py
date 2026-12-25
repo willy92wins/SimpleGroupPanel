@@ -1374,6 +1374,20 @@ def events_of_type(
     return [dict(row) for row in rows]
 
 
+def latest_event(db_path: str | Path, kind: str) -> dict[str, Any] | None:
+    """El último evento de un tipo por su hora, o `None`."""
+    conn = _read_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT id, file, pos, at, t, type, uid, grp, payload FROM events "
+            "WHERE type = ? ORDER BY at DESC, id DESC LIMIT 1",
+            (kind,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return dict(row) if row is not None else None
+
+
 def events_after(
     db_path: str | Path, kinds: tuple[str, ...], file: str, pos: int, *, limit: int
 ) -> tuple[list[dict[str, Any]], tuple[str, int] | None]:

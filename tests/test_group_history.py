@@ -19,6 +19,8 @@ from typing import Any
 
 import pytest
 
+from sgpanel import audit
+
 from .central_helpers import T0, central_client, iso, make_central_config, principal
 from .chatty_helpers import Clock
 from .groups_helpers import GROUP, OTHER_GROUP, SnapshotBench, group_row, member, steam
@@ -342,6 +344,17 @@ def test_unknown_server_and_missing_permission(tmp_path: Path):
         assert client.get("/api/servers/otro/group-history").status_code == 404
     with central_client(cfg, principal("map.view")) as client:
         assert client.get(URL).status_code == 403
+
+
+def test_a_page_does_not_sort_everything_kept(bench: Bench):
+    conn = audit.connect(bench.cfg.db_path)
+    try:
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM group_events WHERE server_id = ? ORDER BY at DESC, id DESC LIMIT 51", ("nexo-1",)
+        ).fetchall()
+    finally:
+        conn.close()
+    assert ["idx_group_events_at" in row[-1] for row in plan] == [True], [row[-1] for row in plan]
 
 
 def test_names_with_symbols_travel_as_they_are(bench: Bench):

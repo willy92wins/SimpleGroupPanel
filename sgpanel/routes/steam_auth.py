@@ -405,7 +405,7 @@ def _require_steam(request: Request) -> None:
 
 
 @router.get("/auth/steam")
-async def steam_begin(request: Request) -> Response:
+def steam_begin(request: Request) -> Response:
     """Paso 1 de §3: `state` en cookie y redirección a `checkid_setup`."""
     _require_steam(request)
     cfg = get_config(request)
