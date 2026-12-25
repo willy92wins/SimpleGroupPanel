@@ -559,17 +559,16 @@ async def await_result(
     `outbox` se lee en el canal que guarda la orden (`channel`).
     """
     profile = cfg.dayz.profile_dir
-    row = audit.get_order(cfg.db_path, order_id)
-    base = orders.order_base(profile, row)
-    channel = adminqueue.channel_status(profile, base=base)
-    deadline = (
-        time.time()
-        + adminqueue.result_wait_seconds(orders.poll_seconds(cfg, channel))
-        + orders.EXTRA_GRACE_SECONDS
-        + 2.0
-    )
+
+    def sent() -> tuple[Any, float]:
+        base = orders.order_base(profile, audit.get_order(cfg.db_path, order_id))
+        channel = adminqueue.channel_status(profile, base=base)
+        return base, adminqueue.result_wait_seconds(orders.poll_seconds(cfg, channel))
+
+    base, wait = await asyncio.to_thread(sent)
+    deadline = time.time() + wait + orders.EXTRA_GRACE_SECONDS + 2.0
     while True:
-        doc = adminqueue.read_result(profile, order_id, base=base) if profile else None
+        doc = await asyncio.to_thread(adminqueue.read_result, profile, order_id, base=base) if profile else None
         captured: dict[str, Any] = {}
         row = await run_in_turn(orders.resolve_order, cfg, order_id, capture=captured)
         # El mod pudo escribir el outbox entre las dos lecturas, y resolve_order ya
