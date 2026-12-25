@@ -199,6 +199,7 @@ bench("FILTROS (F1 a F9)", async ({ open: rawOpen, part }) => {
     check(await left() === "Plazo vencido", `al acabar: ${await left()}`);
     await page.click("#detail-close");
     await p.tab("map");
+    await page.waitForSelector("#markers button", { state: "attached" });
     await p.frame();
     await point(p, place);
     check(await page.evaluate(() => $("#map-coordinate-input").validity.valid), "lo copiado no vale en el buscador del mapa");
@@ -294,6 +295,7 @@ bench("FILTROS (F1 a F9)", async ({ open: rawOpen, part }) => {
     await page.click('[data-group-sort="deployed_count"]');
     check(String(await names(p)) === String(by("deployed_count")), "Grupos no ordena: " + await names(p));
     await p.tab("bans");
+    await page.waitForSelector("#guid-body [data-unban]");
     await page.fill("#be-search", "canon");
     check(await text(p, "#guid-count") === "1 de 3", "Bans no busca");
     await p.tab("map");
@@ -304,8 +306,8 @@ bench("FILTROS (F1 a F9)", async ({ open: rawOpen, part }) => {
     await point(p, "300, 400");
     check(await text(p, "#map-distance") === "500 m", "el mapa no mide");
     await page.uncheck('#map-layers input[data-layer="flags"]');
+    await page.goto("about:blank"); // Como quien lo abre en otra pestaña: si no, solo cambia lo que va detrás de #.
     await page.goto(link);
-    await page.reload();
     check(await p.until(async () => await page.evaluate(() => $("#detail").open && $("#detail-title").textContent) === title), "el enlace no abre la ficha de " + title);
     await page.keyboard.press("Escape");
     await p.tab("map");
