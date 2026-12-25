@@ -565,11 +565,11 @@ class CftoolsClient:
         con :data:`DETAIL_WAIT`; mientras dure, esa ruta ni sale a la red.
         """
         self._check_backoff(tag)
-        status, body, retry_after = self._attempt(method, url, payload, max_bytes)
+        token = self._token_now()
+        status, body, retry_after = self._attempt(method, url, payload, max_bytes, token)
         if _token_expired(status, body):
             logger.info("CFTools dio por vencido el token: se renueva una vez")
-            self._renew_token()
-            status, body, retry_after = self._attempt(method, url, payload, max_bytes)
+            status, body, retry_after = self._attempt(method, url, payload, max_bytes, self._renew_token(token))
             if _token_expired(status, body):
                 raise CftoolsError(
                     502, DETAIL_FAILED, retryable=False
@@ -588,9 +588,9 @@ class CftoolsClient:
         url: str,
         payload: Mapping[str, Any] | None,
         max_bytes: int,
+        token: str,
     ) -> tuple[int, dict[str, Any], float | None]:
-        """Una llamada al transporte con el token de ahora (sin renovar)."""
-        token = self._token_now()
+        """Una llamada al transporte con ese token (sin renovar)."""
         try:
             if method == "GET":
                 response = self.transport.get(
@@ -642,9 +642,9 @@ class CftoolsClient:
         with self._lock:
             if self._token:
                 return self._token
-        return self._renew_token(adopt=True)
+        return self._renew_token("")
 
-    def _renew_token(self, *, adopt: bool = False) -> str:
+    def _renew_token(self, stale: str) -> str:
         """Registra la aplicación y guarda el token. Nunca registra las credenciales.
 
         - un 429 anota la espera de `register` (su `Retry-After`, con tope) y
@@ -652,18 +652,17 @@ class CftoolsClient:
           puede disparar cuatro `POST /v1/auth/register` (revisión de Neon, P1-4);
         - un 4xx es un rechazo explícito: 502 `retryable=False`, para que el
           baneo no caiga al agente ante unas credenciales revocadas (P1-3);
-        - el bloqueo hace que dos hilos no registren a la vez; con `adopt` se
-          reutiliza el token que otro hilo acaba de traer.
+        - el bloqueo hace que dos hilos no registren a la vez: si otro ya ha
+          cambiado `stale` (vacío cuando no había ninguno), se usa el suyo.
         """
         application_id = self._variable(self.config.application_id_env)
         secret = self._variable(self.config.secret_env)
         if not application_id or not secret:
             raise CftoolsError(503, DETAIL_DISABLED)
         with self._register_lock:
-            if adopt:
-                with self._lock:
-                    if self._token:
-                        return self._token
+            with self._lock:
+                if self._token and self._token != stale:
+                    return self._token
             self._check_backoff(REGISTER_TAG)
             try:
                 response = self.transport.post(
