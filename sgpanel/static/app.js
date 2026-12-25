@@ -7728,6 +7728,29 @@ function syncMarkers(data) {
     if (!seen.has(key)) { node.remove(); markers.delete(key); }
   }
 }
+function mapPreferencesKey() {
+  return "sgp-map-layers:" + (server?.id ? "server:" + server.id : "local");
+}
+function readMapPreferences() {
+  try { return JSON.parse(localStorage.getItem(mapPreferencesKey())) || {}; }
+  catch { return {}; }
+}
+function restoreMapLayers() {
+  const saved = readMapPreferences();
+  for (const key of Object.keys(layers)) layers[key] = saved.layers?.[key] !== false;
+  for (const input of $$("#map-layers input[data-layer]")) input.checked = layers[input.dataset.layer];
+  hiddenTiers.clear();
+  if (Array.isArray(saved.hiddenTiers)) {
+    for (const tier of saved.hiddenTiers) if (Number.isInteger(tier)) hiddenTiers.add(tier);
+  }
+}
+function saveMapLayers() {
+  const loot = $$("#loot-tier-layers input[data-loot-tier]").filter(input => input.checked)
+    .map(input => input.dataset.lootTier);
+  try {
+    localStorage.setItem(mapPreferencesKey(), JSON.stringify({ layers, hiddenTiers: [...hiddenTiers], loot }));
+  } catch { /* Los controles siguen funcionando sin almacenamiento local. */ }
+}
 function renderTierLayers() {
   const tiers = [...new Set((state.map?.flags || []).map((f) => f.tier))].sort((a, b) => a - b);
   put($("#tier-layers"), tiers.map((tier) =>
@@ -7766,7 +7789,11 @@ function syncLootTierLayers(data) {
     }
     put($("#loot-tier-layers"), tiers.map(({ id, label }) =>
       `<label class="layer"><input type="checkbox" data-loot-tier="${esc(id)}" data-focus="loot-tier:${esc(id)}" aria-controls="map-stage"><span>${esc(label)}</span><i class="loot-tier-swatch" aria-hidden="true"></i></label>`).join(""));
-    for (const input of $$("#loot-tier-layers input[data-loot-tier]")) input.checked = false;
+    const { loot } = readMapPreferences();
+    for (const input of $$("#loot-tier-layers input[data-loot-tier]")) {
+      input.checked = Array.isArray(loot) && loot.includes(input.dataset.lootTier);
+      if (input.checked) void toggleLootTier(input);
+    }
     $$("#loot-tier-layers .loot-tier-swatch").forEach((swatch, index) => {
       swatch.style.backgroundColor = tiers[index].color;
     });
@@ -7828,6 +7855,7 @@ function updateMap(data, error, retryImage) {
     for (const button of $$("#event-list .event-locate")) button.disabled = !data;
   }
   mapText = text;
+  if (data && !state.map) restoreMapLayers();
   state.map = data;
   $("#world-size").textContent = data ? "Mundo de " + number.format(data.world_size / 1000) + " km por lado" : "";
   if (data) {
@@ -8098,11 +8126,13 @@ function setupMap() {
       const tier = Number(input.dataset.tier);
       if (input.checked) hiddenTiers.delete(tier); else hiddenTiers.add(tier);
     }
+    saveMapLayers();
     renderTierLayers();
     scheduleMap();
   });
   $("#loot-tier-layers").addEventListener("change", (event) => {
     syncLootTierSelectAll();
+    saveMapLayers();
     void toggleLootTier(event.target);
   });
   $("#loot-tier-select-all").addEventListener("change", (event) => {
@@ -8115,6 +8145,7 @@ function setupMap() {
       }
     }
     syncLootTierSelectAll();
+    saveMapLayers();
   });
   stage.addEventListener("wheel", (event) => {
     if (!mapReady() || !event.deltaY) return;
