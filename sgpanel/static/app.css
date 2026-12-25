@@ -438,7 +438,8 @@ td:has(.account-cell) { padding-block: 1px; }
   #cf-ban-body td:not(.empty) { padding-block: 6px; }
   #cf-ban-body .actions .button { white-space: nowrap; }
 }
-#be-scope { margin: var(--s5) 0 var(--s3); overflow-wrap: anywhere; }
+.be-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2); margin: var(--s5) 0 var(--s3); }
+#be-scope { flex: 1 1 480px; overflow-wrap: anywhere; }
 #be-scope p { margin-top: 4px; }
 #cf-ban-body .row-link .icon { display: inline-block; width: 13px; height: 13px; vertical-align: middle; margin-left: 5px; }
 #cf-ban-body .secondary { margin-top: 3px; }

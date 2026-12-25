@@ -187,6 +187,7 @@ function selectServer(id, loadTasks = true) {
   state.error = "";
   resetPlayerFilters();
   notice($("#state-error"), "");
+  $("#be-search").value = "";
   notice($("#bans-status"), "");
   setCount("#guid-count", null);
   setCount("#ip-count", null);
@@ -1867,15 +1868,25 @@ function renderBans(data, error) {
   state.bansRcon = data ? true : error?.status === 503 ? false : null;
   renderHealth();
   notice($("#bans-status"), error ? (error.status === 503 ? "RCon sin conexión. No se puede consultar la lista de bans." : "No se pudo cargar la lista de bans. " + error.message) : "");
-  setCount("#guid-count", data?.guid_bans.length);
-  setCount("#ip-count", data?.ip_bans.length);
+  renderBattleyeRows(data, error);
+}
+function renderBattleyeRows(data, error) {
+  const needle = searchText($("#be-search").value.trim());
+  function matching(bans, counter) {
+    const rows = needle ? bans?.filter(ban =>
+      [ban.name, ban.steam64, ban.guid, ban.ip, ban.reason].some(value => searchText(value).includes(needle))) : bans;
+    setCount(counter, rows?.length, needle ? bans?.length : null);
+    return rows;
+  }
+  const guids = matching(data?.guid_bans, "#guid-count");
+  const ips = matching(data?.ip_bans, "#ip-count");
   const remaining = (ban) => `<td class="nowrap">${ban.minutes_left === null ? badge("permanente", "warn") : esc(duration(ban.minutes_left))}</td>`;
-  const guidRows = data?.guid_bans.map((b) => `<tr><td>${playerLink(b.steam64, b.name || (b.steam64 ? "Sin nombre" : "Sin identificar"), "ban:" + b.guid)}<span class="secondary mono">${steamProfileLink(b.steam64 || "—", "ban-steam:" + b.guid)}</span></td>
+  const guidRows = guids?.map((b) => `<tr><td>${playerLink(b.steam64, b.name || (b.steam64 ? "Sin nombre" : "Sin identificar"), "ban:" + b.guid)}<span class="secondary mono">${steamProfileLink(b.steam64 || "—", "ban-steam:" + b.guid)}</span></td>
     <td class="mono">${esc(b.guid)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.guid)}</td>
     <td><button class="button small danger nowrap" data-unban="${esc(b.guid)}" data-focus="unban:${esc(b.guid)}">Quitar ban</button></td></tr>`).join("");
-  const ipRows = data?.ip_bans.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.ip)}</td></tr>`).join("");
-  put($("#guid-body"), guidRows || empty(5, error ? "Lista por GUID no disponible." : "Sin bans por GUID.", !!error));
-  put($("#ip-body"), ipRows || empty(3, error ? "Lista por IP no disponible." : "Sin bans por IP.", !!error));
+  const ipRows = ips?.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.ip)}</td></tr>`).join("");
+  put($("#guid-body"), guidRows || empty(5, error ? "Lista por GUID no disponible." : needle ? "Sin coincidencias por GUID." : "Sin bans por GUID.", !!error));
+  put($("#ip-body"), ipRows || empty(3, error ? "Lista por IP no disponible." : needle ? "Sin coincidencias por IP." : "Sin bans por IP.", !!error));
 }
 function actionButton(action, label, key, blocked = "") {
   const perm = { ban: "players.ban", kick: "players.kick", reset: "players.reset", remove: "groups.manage", dissolve: "groups.manage" }[action];
@@ -10254,6 +10265,9 @@ function setup() {
   $("#entry-lists").addEventListener("click", cftoolsAction);
   $("#cf-ban-body").addEventListener("click", cftoolsAction);
   $("#cf-inactive").addEventListener("change", renderMasterRows);
+  $("#be-search").addEventListener("input", () => {
+    if (state.bans) renderBattleyeRows(state.bans);
+  });
   $("#cf-ban-search").addEventListener("input", renderMasterRows);
   $("#cf-ban-tools .entry-filters").addEventListener("click", (event) => {
     if (!event.target.dataset.filter) return;
