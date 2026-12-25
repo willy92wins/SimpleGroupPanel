@@ -100,7 +100,7 @@ def _card_response(request: Request, principal: Principal, steam64: str) -> JSON
 
 
 @router.get("/api/me/card")
-async def api_me_card(request: Request, principal: Principal = Depends(current_principal)):
+def api_me_card(request: Request, principal: Principal = Depends(current_principal)):
     steam64 = str(principal.steam64 or "").strip()
     if not steam64:
         # Modo password (V2): no hay Steam64 de sesión (§2).

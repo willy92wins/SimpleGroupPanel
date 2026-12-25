@@ -105,7 +105,7 @@ def strip_positions(state: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.get("/api/state")
-async def api_state(request: Request, principal: Principal = Depends(current_principal)):
+def api_state(request: Request, principal: Principal = Depends(current_principal)):
     if not principal.has("players.view"):
         return JSONResponse(
             {"me": me_payload(principal, request), "health": minimal_health(request)}

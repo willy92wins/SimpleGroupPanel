@@ -281,11 +281,12 @@ def test_ninguna_accion_va_a_los_hilos_sueltos(tmp_path: Path, config):
     assert [r.path for r in actions if not inspect.iscoroutinefunction(r.endpoint)] == []
 
 
-def test_ninguna_lectura_va_en_el_bucle(tmp_path: Path):
+@pytest.mark.parametrize("config", [make_central_config, steam_config])
+def test_ninguna_lectura_va_en_el_bucle(tmp_path: Path, config):
     """Un GET `async def` que no espera nada lee la base parando a todos: con `def` va en otro hilo."""
-    app = create_app(make_central_config(tmp_path), queued_poll_interval=None, incidents_interval=0)
+    app = create_app(config(tmp_path), queued_poll_interval=None, incidents_interval=0)
     reads = [r for r in app.routes if isinstance(r, APIRoute) and r.methods <= {"GET", "HEAD"}]
-    assert len(reads) > 40
+    assert len(reads) > 30
     idle = [
         r.path for r in reads
         # Las `legacy_` solo contestan que ya no existen, y las de `in_turn` van en su hilo.

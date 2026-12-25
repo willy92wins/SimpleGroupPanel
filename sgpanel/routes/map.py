@@ -20,7 +20,7 @@ router = APIRouter()
 
 
 @router.get("/api/map")
-async def api_map(request: Request, principal: Principal = Depends(require_perm("map.view"))):
+def api_map(request: Request, principal: Principal = Depends(require_perm("map.view"))):
     cfg = get_config(request)
     panel = get_panel(request)
     gstate = groups_source.read_server_groups(cfg)

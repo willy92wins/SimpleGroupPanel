@@ -347,7 +347,7 @@ def api_inventory_cancel(
 
 
 @router.get("/api/players/{steam64}/inventory/pending")
-async def api_inventory_pending(
+def api_inventory_pending(
     steam64: str,
     request: Request,
     principal: Principal = Depends(require_perm("inventory.view")),
@@ -361,7 +361,7 @@ async def api_inventory_pending(
 
 
 @router.get("/api/inventory/classes")
-async def api_inventory_classes(
+def api_inventory_classes(
     request: Request,
     q: str = "",
     principal: Principal = Depends(require_perm("inventory.edit")),
