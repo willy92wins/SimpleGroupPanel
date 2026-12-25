@@ -242,6 +242,39 @@ def test_reconnect_en_marcha_no_pierde_mensajes_ni_falla(tmp_path: Path):
     assert len(instances) == 2 and service._irc is instances[1]
 
 
+def test_un_canal_nuevo_no_sale_sin_conexion(tmp_path: Path):
+    service, store, clock = _service(tmp_path)
+    service._irc_factory = irc_factory([])
+    service._started = True
+    service._connect(clock())
+    channel = store.add_channel(login="canal_demo")["id"]
+    service.refresh()
+    assert service.channel_status(channel)["connected"] is True
+    assert service.mode_of(channel) == "irc"
+
+
+def test_un_canal_que_se_quita_deja_la_sala_y_si_vuelve_empieza_de_cero(tmp_path: Path):
+    service, store, clock = _service(tmp_path)
+    channel = store.add_channel(login="canal_demo")["id"]
+    service._refresh_channels()
+    instances: list[FakeIrc] = []
+    service._irc_factory = irc_factory(instances)
+    service._started = True
+    service._connect(clock())
+    service._rt(channel)["chat_only"] = True
+
+    store.remove_channel(channel, now=clock())
+    service.refresh()
+    service._pump_joins(clock())
+    assert [line for line in instances[0].sent if "#canal_demo" in line] == ["PART #canal_demo"]
+
+    assert store.add_channel(login="canal_demo")["id"] == channel
+    service.refresh()
+    service._pump_joins(clock())
+    assert instances[0].sent[-1] == "JOIN #canal_demo"
+    assert service.mode_of(channel) == "irc"
+
+
 def test_ping_contesta_pong(tmp_path: Path):
     service, _store, clock = _service(tmp_path)
     instances: list[FakeIrc] = []

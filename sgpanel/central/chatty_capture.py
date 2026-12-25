@@ -378,9 +378,15 @@ class ChattyService:
 
     def refresh(self) -> None:
         """Relee los canales (lo llaman las rutas al añadir, quitar o cambiar)."""
+        before = self._by_login
         self._refresh_channels()
+        for login in before.keys() - self._by_login.keys():
+            # Si no se sale de la sala, Twitch sigue mandando lo que se dice en ella. Y si el canal vuelve, empieza de cero.
+            self._send(f"PART #{login}")
+            self._runtime.pop(before[login], None)
         if self._irc is not None:
-            for login in self._by_login:
+            for login, channel_id in self._by_login.items():
+                self._rt(channel_id)["connected"] = True
                 if login not in self._join_queue:
                     self._join_queue.append(login)
 
@@ -763,6 +769,8 @@ class ChattyService:
             if len(self._join_times) >= JOIN_WINDOW_MAX:
                 return
             login = self._join_queue.popleft()
+            if login not in self._by_login:
+                continue
             self._send(f"JOIN #{login}")
             self._join_times.append(now)
 
