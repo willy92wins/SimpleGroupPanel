@@ -10,6 +10,7 @@ Players WHERE UID=?`). El blob sigue sin editarse en ningún sitio.
 from __future__ import annotations
 
 import datetime as dt
+import shutil
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -82,13 +83,13 @@ def backup_players_db(path: str | Path, backup_dir: str | Path, keep: int = 20) 
     while target.exists():
         counter += 1
         target = directory / f"players-{stamp}-{counter}.db"
-    # El servidor sigue en marcha: copiar el fichero tal cual podría coger una escritura a medias.
+    # El servidor sigue en marcha, y con una lectura abierta DayZ no toca el fichero. backup() lo tendría así diez veces más.
     try:
-        with closing(connect_readonly(path)) as source, closing(sqlite3.connect(target)) as copy:
+        with closing(connect_readonly(path)) as source:
             source.execute("BEGIN")
-            source.execute("SELECT count(*) FROM Players").fetchone()  # espera su turno 2 s; backup() esperaría para siempre
-            source.backup(copy)
-    except sqlite3.Error as exc:
+            source.execute("SELECT count(*) FROM Players").fetchone()
+            shutil.copy2(path, target)
+    except (sqlite3.Error, OSError) as exc:
         target.unlink(missing_ok=True)
         raise PlayerDbError(f"no se puede copiar {path}: {exc}") from exc
     backups = sorted(directory.glob("players-*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
