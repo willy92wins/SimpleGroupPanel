@@ -7632,7 +7632,8 @@ function parseMapCoordinates(value) {
   const labelled = /^x\s*[:=]?\s*([^,;·\s]+)\s*[,;·]?\s*z\s*[:=]?\s*(\S+)$/i.exec(text);
   const parts = labelled ? labelled.slice(1) : text.trim().split(/\s*[,;·]\s*|\s+/);
   if ((parts.length !== 2 && parts.length !== 3) || !parts.every((part) => /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(part))) return null;
-  const coordinates = parts.map(part => Number(part.replace(/^([+-]?\d+)\.(\d{3})$/, "$1$2")));
+  // «4.460» son miles, y «4460.123», decimales: ningún mapa llega a los 100 km.
+  const coordinates = parts.map(part => Number(part.replace(/^([+-]?\d{1,2})\.(\d{3})$/, "$1$2")));
   // El ADM pone la altura después de X y Z.
   return coordinates.every(Number.isFinite) ? coordinates.slice(0, 2) : null;
 }
@@ -7874,8 +7875,9 @@ function restoreMapLayers() {
   }
 }
 function saveMapLayers() {
-  const loot = $$("#loot-tier-layers input[data-loot-tier]").filter(input => input.checked)
-    .map(input => input.dataset.lootTier);
+  const inputs = $$("#loot-tier-layers input[data-loot-tier]");
+  // Hasta que cargan las zonas de botín no hay casillas que mirar: vale lo que estuviera guardado.
+  const loot = inputs.length ? inputs.filter(input => input.checked).map(input => input.dataset.lootTier) : readMapPreferences().loot;
   try {
     localStorage.setItem(mapPreferencesKey(), JSON.stringify({ layers, hiddenTiers: [...hiddenTiers], loot }));
   } catch { /* Los controles siguen funcionando sin almacenamiento local. */ }
