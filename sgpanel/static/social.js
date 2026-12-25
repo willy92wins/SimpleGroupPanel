@@ -715,7 +715,7 @@
   function optionsMenu(item, comment = false) {
     const { author } = item;
     const options = [
-      !comment && mine(author) ? '<button data-action="edit">Editar</button>' : "",
+      !comment && mine(author) ? `<button data-action="edit" ${participantAttrs()}>Editar</button>` : "",
       item.can_moderate && moderate() ? `<button data-action="hide">${item.hidden ? "Mostrar" : "Ocultar"}</button>` : "",
       reportOption(author),
       item.can_delete ? '<button data-action="delete">Borrar</button>' : "",

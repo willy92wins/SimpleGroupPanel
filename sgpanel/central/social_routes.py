@@ -655,6 +655,10 @@ def api_social_post_update(
         raise HTTPException(404, "post no encontrado")
     if row["author"] != account:
         raise HTTPException(403, "solo el autor puede editar el post")
+    # Como publicar: el texto puede cambiar entero, y avisa a quien se mencione de nuevo.
+    _require_participant(
+        request, principal, moment, "editar", acting_as_official=acting_official
+    )
     try:
         post = store.update_post(
             post_id,

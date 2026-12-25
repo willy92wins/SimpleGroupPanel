@@ -561,3 +561,9 @@ Lo que trajeron juntas las once PR de la 91 a la 101. Los filtros y el orden se 
 
 En el panel local todo va igual: el enlace a un jugador no lleva servidor, y las capas se guardan aparte (`sgp-map-layers:local`).
 La barra de abajo enseña además la versión del panel; eso lo comprueba `tests/test_authcore.py`.
+
+## 14. La red social (N1, `nexo.cjs`)
+
+- **N1. Una cuenta silenciada no edita lo que ya había publicado.** «Editar» sale apagado y dice hasta cuándo dura el silencio, como los
+  demás botones que no puede usar; «Borrar» sigue valiendo. Editar cambia el texto entero y avisa a quien se mencione de nuevo: sería
+  otra forma de publicar. El central también lo rechaza.
