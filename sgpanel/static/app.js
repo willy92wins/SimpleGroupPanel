@@ -72,6 +72,10 @@ async function loadServers(me = state.me, signal) {
   servers = data.servers;
   receivedAt = performance.now();
   let id = server?.id;
+  if (!id && has("players.view", me)) {
+    const link = playerProfileLink();
+    if (validSteam(link?.get("steam64"))) id = servers.find((s) => s.id === link.get("server"))?.id;
+  }
   if (!id && me.perms.includes("map.view")) {
     const linked = eventLink()?.get("server");
     if (servers.some((s) => s.id === linked)) id = linked;
@@ -485,6 +489,7 @@ const icons = {
   refresh: '<path d="M20 5v5h-5M4 19v-5h5"/><path d="M5 8a8 8 0 0 1 13-3l2 3M4 16l2 3a8 8 0 0 0 13-3"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   filter: '<path d="M3 4h18l-7 9v6l-4 2v-8z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19"/>',
   copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/>',
   sliders: '<path d="M4 7h8m4 0h4M4 17h3m4 0h9"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   minus: '<path d="M5 12h14"/>', plus: '<path d="M5 12h14m-7-7v14"/>',
@@ -2068,8 +2073,13 @@ function characterName(steam, ...names) {
   return names.find((name) => name && name !== steam && name !== "Sin nombre") || "Sin nombre";
 }
 function profileSteam(steam, focus) {
-  const copy = validSteam(steam) ? `<button type="button" class="button small" data-copy-id="${esc(steam)}" data-focus="${esc(focus)}:copy" aria-label="Copiar Steam64">Copiar</button>` : "";
+  const copy = validSteam(steam) ? `<button type="button" class="button small" data-copy-id="${esc(steam)}" data-focus="${esc(focus)}:copy" data-copy-steam>Copiar Steam64</button>` : "";
   return `<div class="profile-steam">${steamProfileLink(steam, focus)}${copy}</div>`;
+}
+function profileShare(steam, focus) {
+  if (!validSteam(steam) || !allowedView("players")) return "";
+  return `<button type="button" class="icon-button" data-share-player="${esc(steam)}" data-focus="${esc(focus)}:share"
+    title="Copiar enlace de la ficha" aria-label="Copiar enlace de la ficha">${icon("link")}</button>`;
 }
 function profileAvatar(steam, player, account, emblem = true) {
   const own = !account?.alt && steam === state.me.steam64;
@@ -2086,7 +2096,7 @@ function characterHero(steam, name, badges, account, player) {
   const steamName = player?.steam_name;
   const shortcut = cftoolsButton(steam);
   return `<div class="character-hero">${profileAvatar(steam, player, account)}<div>
-    ${account ? '<p class="meta">' + label + "</p>" : ""}<h2${account ? "" : ' id="detail-title"'}>${esc(characterName(steam, name, account?.name, account?.steam_name))}</h2>
+    ${account ? '<p class="meta">' + label + "</p>" : ""}<div class="profile-name"><h2${account ? "" : ' id="detail-title"'}>${esc(characterName(steam, name, account?.name, account?.steam_name))}</h2>${profileShare(steam, "card-steam:" + steam)}</div>
     ${profileAlias(player?.notes)}
     ${profileSteam(steam, "card-steam:" + steam)}
     ${steamName && steamName !== name && steamName !== steam ? `<p class="meta">Steam · ${esc(steamName)}</p>` : ""}
@@ -2568,7 +2578,7 @@ function snapshotProfile(player, account) {
       <svg viewBox="0 0 1000 260" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><use href="#woodland"/></svg>
       ${profileAvatar(steam, player, account)}
       <div><span class="profile-label">${label}</span>
-        <div class="profile-name"><h2${account ? "" : ' id="detail-title"'}>${esc(name)}</h2>${life}</div>
+        <div class="profile-name"><h2${account ? "" : ' id="detail-title"'}>${esc(name)}</h2>${profileShare(steam, focus + "-link")}${life}</div>
         ${profileAlias(player.notes)}
         ${profileSteam(steam, focus + "-link")}
         ${group ? `<p>${icon("layers")}<span>${group}</span></p>` : ""}</div>
@@ -4790,6 +4800,31 @@ function eventInputTime(ms) {
   const date = new Date(ms);
   return new Date(ms - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
+function playerProfileUrl(steam64) {
+  const params = new URLSearchParams({ tab: "players", steam64 });
+  if (server) params.set("server", server.id);
+  return location.origin + location.pathname + "#" + params;
+}
+function playerProfileLink() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  return params.get("tab") === "players" ? params : null;
+}
+function restorePlayerLink() {
+  const link = playerProfileLink();
+  if (!link) return;
+  // Consumir el enlace una sola vez. Un sondeo no debe reabrir una ficha cerrada.
+  history.replaceState(history.state, "", location.pathname + location.search);
+  const steam = link.get("steam64");
+  if (!permittedView("players")) return toast(permissionMessage(), true);
+  if (!validSteam(steam)) return toast("El enlace de jugador no es válido.", true);
+  const id = link.get("server");
+  if (server ? !servers.some((s) => s.id === id) : id !== null) {
+    return toast("El servidor del enlace no está disponible.", true);
+  }
+  if (server && server.id !== id) selectServer(id, false);
+  if (state.tab !== "players") switchTab("players");
+  openDetail("player", steam, $("#nav-players"));
+}
 function socialLink() {
   return new URLSearchParams(location.hash.slice(1)).get("tab") === "social";
 }
@@ -5080,10 +5115,10 @@ async function loadEventHistory(more = false, retry = false) {
     }
   }
 }
-async function copyText(text) {
+async function copyText(text, message = "Copiado al portapapeles.") {
   try {
     await navigator.clipboard.writeText(text);
-    toast("Copiado al portapapeles.");
+    toast(message);
   } catch { toast("No se pudo copiar. Selecciona y copia el texto manualmente.", true); }
 }
 function setupEventHistory() {
@@ -9757,6 +9792,7 @@ async function refresh(retryImage = false) {
       if (server && server !== panelBoard) loadGameClock(retryMissingImage);
       if (!state.data || state.data !== previous) publishState();
       else renderDetail();
+      restorePlayerLink();
       loadServerBans();
       if (!server) await refreshInventoryOrders();
       if (signal.aborted) return;
@@ -10162,6 +10198,9 @@ function setupConsole() {
   });
 }
 function setup() {
+  window.addEventListener("hashchange", () => {
+    if (state.me) restorePlayerLink();
+  });
   $("#entry-lists").addEventListener("click", cftoolsAction);
   $("#cf-ban-body").addEventListener("click", cftoolsAction);
   $("#cf-inactive").addEventListener("change", renderMasterRows);
@@ -10400,8 +10439,11 @@ function setup() {
       $("#ranking-stat").focus({ preventScroll: true });
       return;
     }
+    const share = event.target.closest("[data-share-player]");
+    if (share) { copyText(playerProfileUrl(share.dataset.sharePlayer), "Enlace de la ficha copiado."); return; }
     const copy = event.target.closest("[data-copy-id]");
     if (copy) {
+      if (copy.hasAttribute("data-copy-steam")) { copyText(copy.dataset.copyId, "Steam64 copiado."); return; }
       if (navigator.clipboard) navigator.clipboard.writeText(copy.dataset.copyId)
         .then(() => toast("Copiado al portapapeles."), () => toast("Selecciona y copia el identificador manualmente."));
       else toast("Selecciona y copia el identificador manualmente.");
