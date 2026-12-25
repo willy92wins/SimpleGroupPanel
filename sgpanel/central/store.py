@@ -430,7 +430,7 @@ class Store:
         no ve cambios a medias. Quien necesite modificarla, que pida `latest`.
 
         Sin el lock a propósito: lo tiene quien guarda la foto hasta que el disco contesta,
-        y esto se lee en el bucle de eventos.
+        y quien solo lee no tiene por qué esperarlo.
         """
         return self._snapshots.get(server_id)
 

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
+
+import pytest
+from fastapi.routing import APIRoute
 
 from sgpanel import audit, users
 from sgpanel.central import config as central_config
 from sgpanel.central.store import Store
+from sgpanel.sources import groups as groups_source
+from sgpanel.sources import mapdata
 
 from .central_helpers import (
     OWNER,
@@ -19,6 +25,7 @@ from .central_helpers import (
     principal,
     snapshot_payload,
 )
+from .conftest import FIXTURES, make_config
 
 
 def test_snapshot_is_served_and_survives_a_restart(tmp_path: Path):
@@ -47,6 +54,31 @@ def test_snapshot_is_served_and_survives_a_restart(tmp_path: Path):
         payload = state.json()
         assert payload["server_id"] == "nexo-1"
         assert payload["players"][0]["steam64"] == PLAYER
+
+
+@pytest.mark.parametrize("who", [principal(owner=True), principal("players.view")], ids=["dueño", "sin mapa"])
+def test_nobody_changes_the_stored_snapshot(tmp_path: Path, who):
+    """La foto se presta sin copiar: si una ruta la toca, el cambio (o el recorte de posiciones) les llega a todos."""
+    body = json.loads((FIXTURES / "agent" / "snapshot.json").read_text(encoding="utf-8"))
+    game = make_config(tmp_path / "juego")
+    body["map"] = mapdata.build_map(game, groups_source.read_groups(FIXTURES / "groups.json"), {}, set())
+    steam64 = body["state"]["players"][0]["steam64"]
+    # Dos rutas esperan a un agente, y aquí no hay ninguno.
+    cfg = make_central_config(tmp_path, central={"command_wait_seconds": 1})
+    with central_client(cfg, who, clock=lambda: T0) as client:
+        sent = client.post("/agent/v1/snapshot", json=body, headers={"Authorization": "Bearer tok-machine-a"})
+        assert sent.status_code == 200, sent.text
+        store = client.app.state.central.store
+        before = json.dumps(store.photo("nexo-1"), sort_keys=True)
+        asked = {"/api/servers": client.get("/api/servers").status_code}
+        for route in client.app.routes:
+            if isinstance(route, APIRoute) and route.methods <= {"GET", "HEAD"} and "{server_id}" in route.path:
+                path = route.path.format(server_id="nexo-1", steam64=steam64, tier_id="1", command_id="c_1", task_id=1, attachment_id=1)
+                asked[route.path] = client.get(path).status_code
+                assert json.dumps(store.photo("nexo-1"), sort_keys=True) == before, route.path
+        client.app.state.central.evaluate_incidents(T0)
+        assert json.dumps(store.photo("nexo-1"), sort_keys=True) == before
+    assert asked["/api/servers/{server_id}/state"] == 200 and len(asked) > 20, asked
 
 
 def test_state_fills_steam_name_avatar_and_incident_counts(tmp_path: Path):
