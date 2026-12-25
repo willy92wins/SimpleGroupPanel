@@ -1127,6 +1127,14 @@ function groupLink(id, name, focus) {
 function playerGroupLink(id, label, focus) {
   return snapshotGroups.has(id) ? groupLink(id, label, focus) : esc(groupName(label));
 }
+function groupDeployments({ deployed_count: count, deploy_limit: limit }, detail = false) {
+  if (count == null) return "—";
+  const value = esc(count) + (detail && limit == null ? "" : " / " + esc(limit ?? "—"));
+  if (!Number.isInteger(count) || !Number.isInteger(limit) || limit <= 0 || count < limit * 0.8) return value;
+  const status = count > limit ? "Límite superado" : count === limit ? "Límite alcanzado" : "Cerca del límite";
+  const label = detail ? " · " + status : `<span class="sr-only"> · ${status}</span>`;
+  return `<span class="deploy-usage ${count >= limit ? "bad" : "warn"}" title="${status}">${icon("alert")}${value}${label}</span>`;
+}
 function groupMatches(needle, ...values) {
   return values.some((value) => searchText(value).includes(needle));
 }
@@ -1193,7 +1201,7 @@ function renderGroupRows() {
     <td>${groupLink(g.id, g.name, "group:" + g.id)}<span class="secondary">${g.leader_uid || g.leader_name ? '<span class="leader-label">Líder · </span>' : ""}${g.leader_uid ? playerLink(g.leader_uid, g.leader_name, "leader:" + g.id) : esc(g.leader_name || "Sin líder")}</span>${match}</td>
     ${server ? "" : '<td class="num">' + (storage ? reading(storage.deployed_total) : noStorage) + "</td>"}
     <td class="num">${esc(g.member_count)}</td><td class="num">${onlineKnown ? esc(g.members_online) : "—"}</td>
-    <td class="num">${esc(g.tier)}</td><td class="num">${esc(g.deployed_count)} / ${esc(g.deploy_limit ?? "—")}</td>
+    <td class="num">${esc(g.tier)}</td><td class="num">${groupDeployments(g)}</td>
     <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(flagPosition(g.flag_position || []) || "—")}</td></tr>`;
   }).join("");
   put($("#groups-count"), groups ? (needle || tier || onlyOnline ? number.format(visible) + " de " : "") + number.format(groups.length) : "—");
@@ -1887,12 +1895,11 @@ function groupDetail(g) {
       <div class="actions">${actionButton("ban", "Banear", m.steam64, rconGate(m.steam64))}
       ${actionButton("remove", "Sacar del grupo", m.steam64, gate || (!m.steam64 && "Steam64 desconocido"))}</div></li>`;
   }).join("");
-  const deployed = g.deployed_count == null ? null : g.deployed_count + (g.deploy_limit == null ? "" : " / " + g.deploy_limit);
   const fields = [
     ["En línea", onlineListKnown() ? g.members_online : "Sin confirmar"],
     ["Líder", g.leader_name || g.leader_uid, false, (name) => playerLink(g.leader_uid, name, "group-leader:" + g.id)],
     ["Nivel", g.tier], ["Caduca la bandera", g.flag_expires_at || null, false, localTime],
-    ["Miembros", g.member_count], ["Desplegables", deployed], ["Parcelas", g.garden_plot_count],
+    ["Miembros", g.member_count], ["Desplegables", g.deployed_count, false, () => groupDeployments(g, true)], ["Parcelas", g.garden_plot_count],
     ["Vehículos protegidos", g.vehicles], ["Bandera (X, Z, altura)", flagPosition(g.flag_position || []), true],
   ];
   return `<h2 id="detail-title">${esc(groupName(g.name) || g.id)}</h2>` + groupMapButton(g.id, g.name) +
