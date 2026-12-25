@@ -1,7 +1,7 @@
-"""Lo que escribe a petición de alguien, y lo que tarda en calcularse, va en un hilo aparte (`sgpanel/turns.py`).
+"""Lo que usa la base a petición de alguien, y lo que tarda en calcularse, va en un hilo aparte (`sgpanel/turns.py`).
 
 Si el disco se para, o hay que mirar un millón de filas, espera quien lo ha pedido; a los demás se les contesta.
-Que ninguna ruta lo haga desde el bucle de eventos lo vigila `writes_on_the_loop` (conftest) en todas las pruebas.
+Que ninguna ruta lo haga desde el bucle de eventos lo vigila `database_on_the_loop` (conftest) en todas las pruebas.
 """
 
 from __future__ import annotations
@@ -331,17 +331,16 @@ def test_lo_guardado_se_lee_mientras_otro_escribe(tmp_path: Path):
                 assert reader.submit(client.get, path).result(10).status_code == 200, path
 
 
-@pytest.mark.parametrize("sql", ["CREATE TABLE t (x)", "SELECT COUNT(*) FROM server_events"])
-def test_lo_que_no_va_en_el_bucle_se_ve(tmp_path: Path, writes_on_the_loop, sql):
-    """La vigilancia de `conftest` funciona: aquí hay una ruta que escribe, o lee mucho, donde no debe."""
+@pytest.mark.parametrize("sql", ["CREATE TABLE t (x)", "SELECT 1"])
+def test_lo_que_no_va_en_el_bucle_se_ve(tmp_path: Path, database_on_the_loop, sql):
+    """La vigilancia de `conftest` funciona: aquí hay una ruta que escribe, o lee, donde no debe."""
     module: dict = {}
     source = f"async def route(conn):\n    conn.execute('{sql}')\n"
     exec(compile(source, str(ROOT / "sgpanel" / "bad_route.py"), "exec"), module)
     conn = sqlite3.connect(str(tmp_path / "t.db"))
     try:
-        conn.execute("CREATE TABLE server_events (x)")
         asyncio.run(module["route"](conn))
     finally:
         conn.close()
-    assert writes_on_the_loop == [f"bad_route.py, route: {sql}"]
-    writes_on_the_loop.clear()
+    assert database_on_the_loop == [f"bad_route.py, route: {sql}"]
+    database_on_the_loop.clear()

@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import inspect
 import os
-import re
 import socket
 import sqlite3
 import sys
@@ -52,14 +51,9 @@ def pytest_collection_modifyitems(config, items):
         Path(listing).write_text("\n".join(sorted(nodeids)), encoding="utf-8")
 
 
-_WRITES = re.compile(r"\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|BEGIN\s+IMMEDIATE)\b", re.IGNORECASE)
-#: Crecen con cada línea del registro: con un millón de filas, leerlas son segundos.
-_HUGE = re.compile(r"\b(FROM|JOIN)\s+(server_events|player_positions)\b", re.IGNORECASE)
-
-
 @pytest.fixture(autouse=True)
-def writes_on_the_loop(monkeypatch):
-    """Ninguna ruta escribe en la base, ni lee las tablas enormes, desde el bucle de eventos: pararía el panel entero.
+def database_on_the_loop(monkeypatch):
+    """Ninguna ruta usa la base desde el bucle de eventos: lo que tarde el disco, o una tabla enorme, pararía el panel entero.
 
     Si una prueba acaba en error por esto, la ruta que nombra tiene que hacerlo en otro hilo: lo que escribe, por
     turnos (`sgpanel/turns.py`); lo que solo lee, con `def` en vez de `async def`.
@@ -67,8 +61,6 @@ def writes_on_the_loop(monkeypatch):
     seen: list[str] = []
 
     def note(sql: str) -> None:
-        if not (_WRITES.match(sql) or _HUGE.search(sql)):
-            return
         try:
             asyncio.get_running_loop()
         except RuntimeError:
