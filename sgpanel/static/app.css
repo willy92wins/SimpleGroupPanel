@@ -540,6 +540,22 @@ body:has(dialog[open]) { overflow: hidden; }
 }
 #groups-tools { display: flex; flex: 1 1 440px; flex-wrap: wrap; align-items: center; gap: var(--s2); max-width: 520px; }
 #groups-tools .search { flex: 1 1 200px; min-width: 0; }
+[data-group-sort] {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 26px;
+  text-transform: inherit; letter-spacing: inherit;
+}
+@media (max-width: 700px), (pointer: coarse) {
+  [data-group-sort] { min-height: 40px; }
+}
+[data-group-sort]:enabled:hover, [aria-sort] [data-group-sort] { color: var(--blue); }
+[data-group-sort]:enabled::after {
+  content: ""; flex: none; width: 9px; height: 12px; background: currentColor;
+  clip-path: polygon(50% 0, 100% 38%, 0 38%, 50% 0, 50% 100%, 0 62%, 100% 62%, 50% 100%);
+}
+[aria-sort] [data-group-sort]::after {
+  clip-path: polygon(50% 0, 100% 42%, 62% 42%, 62% 100%, 38% 100%, 38% 42%, 0 42%);
+}
+[aria-sort="descending"] [data-group-sort]::after { transform: rotate(180deg); }
 #groups-tier { min-height: 31px; padding: 4px 8px; border: 1px solid var(--edge); background: var(--inset); color: var(--text); }
 .num .storage-missing { display: inline-block; max-width: 12ch; white-space: normal; line-height: 1.35; }
 .group-storage { margin-top: var(--s6); }
@@ -2003,6 +2019,15 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
   .console .table-wrap table.reflow { width: 100%; min-width: 0; display: block; }
   .reflow colgroup { display: none; }
   .reflow thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #tab-groups .reflow thead:has([data-group-sort]) {
+    display: block; position: static; width: auto; height: auto; clip-path: none;
+  }
+  #tab-groups .reflow thead:has([data-group-sort]) tr {
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 4px; padding: 8px;
+  }
+  #tab-groups .reflow thead:has([data-group-sort]) th:not(:has(button)) { display: none; }
+  #tab-groups th:has([data-group-sort]) { position: static; padding: 0; height: auto; }
+  #tab-groups [data-group-sort] { width: 100%; justify-content: center; min-height: 40px; }
   .reflow tbody { display: block; }
   .reflow tr {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 11px 12px;

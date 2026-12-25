@@ -164,6 +164,7 @@ function selectServer(id, loadTasks = true) {
     $("#tab-" + name).removeAttribute("aria-busy");
   }
   state.data = state.health = state.bans = state.bansRcon = state.selected = null;
+  groupSort = null;
   resetGroupFilters();
   clearGroupHistory($("#groups-history"));
   clearGroupHistory($("#group-history"));
@@ -1133,12 +1134,36 @@ function resetGroupFilters() {
 function updateGroupClear() {
   $("#groups-clear").disabled = !$("#group-query").value && !$("#groups-tier").value && !$("#groups-history .group-kind").value;
 }
+let groupSort = null;
+function toggleGroupSort(key) {
+  if (groupSort?.key !== key) groupSort = { key, direction: "descending" };
+  else if (groupSort.direction === "descending") groupSort.direction = "ascending";
+  else groupSort = null;
+  renderGroupRows();
+}
+function sortedGroups(groups, onlineKnown) {
+  if (!onlineKnown && groupSort?.key === "members_online") groupSort = null;
+  for (const button of $$("[data-group-sort]")) {
+    const key = button.dataset.groupSort, active = groupSort?.key === key;
+    button.disabled = key === "members_online" && !onlineKnown;
+    if (active) button.parentElement.setAttribute("aria-sort", groupSort.direction);
+    else button.parentElement.removeAttribute("aria-sort");
+    button.title = button.disabled ? "Sin datos de conexión" : !active ? "Ordenar de mayor a menor"
+      : groupSort.direction === "descending" ? "Ordenar de menor a mayor" : "Restaurar el orden original";
+  }
+  if (!groupSort || !groups) return groups;
+  const { key, direction } = groupSort;
+  return [...groups].sort((a, b) => {
+    if (a[key] == null || b[key] == null) return Number(a[key] == null) - Number(b[key] == null);
+    return direction === "ascending" ? a[key] - b[key] : b[key] - a[key];
+  });
+}
 function renderGroupRows() {
   const groups = state.data?.groups, query = $("#group-query").value, tier = $("#groups-tier").value;
   const needle = searchText(query).trim(), onlineKnown = onlineListKnown();
   let visible = 0;
   updateGroupClear();
-  const rows = groups?.map((g) => {
+  const rows = sortedGroups(groups, onlineKnown)?.map((g) => {
     if (tier && String(g.tier) !== tier) return "";
     let match = "";
     if (needle && !groupMatches(needle, groupName(g.name), g.id)) {
@@ -10224,6 +10249,9 @@ function setup() {
     groupQuery.value = "";
     filterGroups();
   });
+  for (const button of $$("[data-group-sort]")) {
+    button.addEventListener("click", () => toggleGroupSort(button.dataset.groupSort));
+  }
   $("#groups-tier").addEventListener("change", renderGroups);
   $("#groups-clear").addEventListener("click", () => {
     resetGroupFilters();

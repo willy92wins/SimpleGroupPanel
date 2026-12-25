@@ -190,3 +190,46 @@ def test_changes_that_match_are_shown(tmp_path: Path) -> None:
     for text, kind, card in [("berto", "", False), ("", "members", False), ("zzz", "", True)]:
         html = run(tmp_path, HISTORY, {"text": text, "kind": kind, "card": card, "who": BERTO[0], "more": None})
         assert 'data-event-id="1"' in html and "Ningún cambio" not in html
+
+
+def test_sort_group_columns_and_restore_snapshot_order(tmp_path: Path) -> None:
+    body = r"""
+      const buttons = data.keys.map(key => ({
+        dataset: {groupSort: key},
+        parentElement: {
+          setAttribute(name, value) { this[name] = value; },
+          removeAttribute(name) { delete this[name]; }
+        },
+        addEventListener(type, handler) { this[type] = handler; }
+      }));
+      document.querySelectorAll = selector => selector === "[data-group-sort]" ? buttons : [];
+      refresh = () => {};
+      setup();
+      state.data = {groups: data.groups, health: {online_source: "slplayers"}};
+      const read = () => ({
+        order: [...$("#groups-body").innerHTML.matchAll(/<tr data-group="([^"]+)"/g)].map(m => m[1]),
+        sort: buttons.map(b => b.parentElement["aria-sort"]).filter(Boolean)
+      });
+      const cycles = buttons.map(button => {
+        const key = button.dataset.groupSort;
+        state.data.groups.forEach((g, i) => { g[key] = [2, null, 10, 2][i]; });
+        return [1, 2, 3].map(() => { button.click(); return read(); });
+      });
+      const online = buttons.find(b => b.dataset.groupSort === "members_online");
+      online.click();
+      $("#group-query").value = "hugo";
+      renderGroups();
+      const filtered = read();
+      state.data.health = {};
+      renderGroups();
+      return {cycles, filtered, offline: read(), disabled: online.disabled};
+    """
+    keys = ["member_count", "members_online", "tier", "deployed_count", "garden_plot_count", "vehicles"]
+    result = run(tmp_path, body, {"groups": GROUPS, "keys": keys})
+    assert result["cycles"] == [[
+        {"order": ["sur", "aguilas", "fuego", "norte"], "sort": ["descending"]},
+        {"order": ["aguilas", "fuego", "sur", "norte"], "sort": ["ascending"]},
+        {"order": ["aguilas", "norte", "sur", "fuego"], "sort": []},
+    ]] * len(keys)
+    assert result["filtered"] == {"order": ["aguilas", "fuego", "norte"], "sort": ["descending"]}
+    assert result["disabled"] and result["offline"] == {"order": ["aguilas", "norte", "fuego"], "sort": []}

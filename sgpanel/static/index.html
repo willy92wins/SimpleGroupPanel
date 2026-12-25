@@ -304,7 +304,15 @@
           </div>
         </div>
         <div class="table-wrap" role="region" aria-label="Tabla de grupos" tabindex="0"><table aria-label="Grupos registrados">
-          <thead><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th><th class="num">Miembros</th><th class="num">En línea</th><th class="num">Nivel</th><th class="num">Desplegables</th><th class="num">Parcelas</th><th class="num">Vehículos</th><th>Bandera</th></tr></thead>
+          <thead><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th>
+            <th scope="col" class="num"><button type="button" data-group-sort="member_count">Miembros</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="members_online">En línea</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="tier">Nivel</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="deployed_count">Desplegables</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="garden_plot_count">Parcelas</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="vehicles">Vehículos</button></th>
+            <th>Bandera</th>
+          </tr></thead>
           <tbody id="groups-body"><tr><td class="empty" colspan="9">Cargando grupos…</td></tr></tbody>
         </table></div>
       </article>
