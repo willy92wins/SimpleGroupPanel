@@ -946,6 +946,9 @@
           return;
         }
         announce(doc ? "No se pudo actualizar. Se conserva la última lectura." : "No se pudo consultar el inventario.");
+        // Se vuelve a pedir en el próximo repaso, a los 30 s, y no a los tres minutos.
+        clearTimeout(poll);
+        poll = null;
       } finally {
         loading = false;
       }

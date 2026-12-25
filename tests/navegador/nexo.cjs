@@ -1,4 +1,4 @@
-// La red social: N1 de CONTRATOS.md.
+// La red social: N1 y N2 de CONTRATOS.md.
 "use strict";
 const { bench, ANA } = require("./banco.cjs");
 bench("NEXO", async ({ open, check, part, recorded }) => {
@@ -18,4 +18,18 @@ bench("NEXO", async ({ open, check, part, recorded }) => {
       await p.close();
     });
   }
+
+  await part("N2", async (check) => {
+    const p = await open({ answers: { "GET /api/social/me": me({ can_participate: true, participate_reason: "" }),
+      "GET /api/social/feed": { posts: [{ ...post, body: "Mirad https://www.youtube.com/watch?v=dQw4w9WgXcQ" }], next_cursor: null } } });
+    const play = p.page.locator(".social-post [data-video]"), player = p.page.locator("#tab-social .web-video iframe");
+    await p.tab("social");
+    await play.click();
+    check(await p.until(async () => await player.count() === 1), "no pone el vídeo");
+    await p.tab("players");
+    check(await player.count() === 0, "al salir de Nexo, el vídeo sigue en marcha");
+    await p.tab("social");
+    check(await p.until(() => play.isVisible()), "al volver, el vídeo no se puede poner otra vez");
+    await p.close();
+  });
 });

@@ -156,13 +156,14 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
   });
 
   // R2. Al volver a la pestaña o a la red, refresca en menos de 1 s; el mapa, solo si está abierto. Al ocultarse no pide nada.
+  const see = (p, visible) => p.page.evaluate(v => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => v ? "visible" : "hidden" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => !v });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, visible);
   await part("R2", async check => {
     const p = await panel();
-    const seen = visible => p.page.evaluate(v => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => v ? "visible" : "hidden" });
-      Object.defineProperty(document, "hidden", { configurable: true, get: () => !v });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }, visible);
+    const seen = visible => see(p, visible);
     for (const open of [true, false]) {
       if (open) await showMap(p); else await p.tab("players");
       const where = open ? "con el mapa abierto" : "con el mapa cerrado";
@@ -179,6 +180,36 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
         if (!open) check(p.count(map) === before[1], "pide el mapa sin estar abierto, tras " + event);
       }
     }
+    await p.close();
+  });
+
+  // R2. Escondida no pide nada, en ninguna sección, y al volver lo pide todo.
+  for (const tab of ["players", "chat"]) await part("R2 · escondida, con " + (tab === "chat" ? "el chat" : "la lista de jugadores"), async check => {
+    const p = await panel({}, { perms: undefined });
+    await p.tab(tab);
+    await p.advance(4000);
+    await idle(p);
+    await see(p, false);
+    const before = p.calls.length;
+    await p.advance(120000);
+    const asked = [...new Set(p.calls.slice(before).map(c => c.method + " " + c.path))];
+    check(!asked.length, "en dos minutos escondida pide " + asked.join(", "));
+    const wanted = [state, servers, tab === "chat" ? "GET /api/chat/messages" : "GET /api/chat/unread", "GET /api/tasks/mentions"], counts = wanted.map(p.count);
+    await see(p, true);
+    for (const [i, route] of wanted.entries()) check(await within(p, () => p.count(route) > counts[i]), "al volver no pide " + route);
+    await p.close();
+  });
+
+  // R7. Con el chat abierto, lo pendiente del otro canal va cada diez segundos y no con cada petición de mensajes.
+  await part("R7 · chat", async check => {
+    const p = await panel({}, { perms: undefined });
+    await p.tab("chat");
+    await p.advance(4000);
+    const before = ["messages", "unread"].map(name => p.count("GET /api/chat/" + name));
+    await p.advance(60000);
+    const [messages, unread] = ["messages", "unread"].map((name, i) => p.count("GET /api/chat/" + name) - before[i]);
+    check(messages >= 18, `en un minuto pide los mensajes ${messages} veces`);
+    check(unread >= 4 && unread <= 7, `en un minuto pide lo pendiente ${unread} veces`);
     await p.close();
   });
 

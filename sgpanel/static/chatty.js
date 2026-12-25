@@ -63,7 +63,6 @@
     filters: { present: new Set(), feed: new Set(), matches: new Set() },
     openPicker: null,
     accounts: [],
-    accountsEnabled: null,
     missingEnv: [],
     accountError: "",
     present: null,
@@ -77,10 +76,8 @@
     flow: null,
     flowTimer: 0,
     searchTimer: 0,
-    presentTimer: 0,
     seq: 0,
     bound: false,
-    open: false,
   };
 
   const clock = new Intl.DateTimeFormat("es-ES", { dateStyle: "short", timeStyle: "medium" });
@@ -506,7 +503,8 @@
     const body = node("chatty-accounts-body");
     if (!body) return;
     if (!state.accounts.length) {
-      put(body, empty(5, disabled ? "Cuentas desactivadas por configuración." : "Ninguna cuenta conectada: la presencia es parcial (IRC)."));
+      put(body, empty(5, disabled ? "Cuentas desactivadas por configuración." : state.accountError ? "No se pudieron leer las cuentas." :
+        "Ninguna cuenta conectada: la presencia es parcial (IRC)."));
       return;
     }
     const rows = state.accounts.map((account) => {
@@ -978,7 +976,6 @@
   async function load(force = false) {
     if (!document.querySelector(VIEW) || !allowed()) return;
     const seq = ++state.seq;
-    state.open = true;
     if (force) state.feed = null;
     try {
       const data = await call("/api/chatty/channels");
@@ -1013,11 +1010,11 @@
       }
       await Promise.all([loadPresent(), loadMatches()]);
       if (seq !== state.seq) return;
-      if (!state.feed) {
+      // Una primera página que ha fallado se vuelve a pedir en la vuelta siguiente.
+      if (!state.feed || (state.feed.error && state.feed.query != null && !state.feed.rows.length)) {
         injectKinds();
         await loadFeed(true);
       }
-      syncPresentTimer();
     } catch (error) {
       if (seq !== state.seq) return;
       // Sin back todavía (o con Chatty apagado) la vista lo dice y no rompe.
@@ -1033,41 +1030,24 @@
       const data = await call("/api/chatty/accounts");
       if (seq !== state.seq) return;
       state.accounts = Array.isArray(data?.accounts) ? data.accounts : [];
+      state.accountError = "";
       // `capabilities` y `missing_env` son los del contrato: el botón de
       // conectar se habilita por `capabilities.accounts`, no por el 200.
       if (data?.capabilities && typeof data.capabilities === "object") {
         state.capabilities = { ...state.capabilities, ...data.capabilities };
       }
       state.missingEnv = Array.isArray(data?.missing_env) ? data.missing_env : [];
-      state.accountsEnabled = state.capabilities.accounts === true;
     } catch (error) {
       if (seq !== state.seq) return;
-      state.accounts = [];
-      state.missingEnv = [];
-      // 503 = cuentas desactivadas por configuración; 403 = sin chatty.manage.
-      state.accountsEnabled = false;
+      // Se queda la última lista leída: que falle la petición no quiere decir que no haya cuentas.
       state.accountError = error.message;
+      if (accountsAvailable()) showStatus("No se pudieron leer las cuentas de Twitch. " + error.message, true);
     }
   }
 
   function onPresentInput() {
     clearTimeout(state.searchTimer);
     state.searchTimer = setTimeout(() => loadPresent(), 250);
-    syncPresentTimer();
-  }
-
-  // La vista se refresca con el ciclo de app.js (POLL_MS = 15 s, solo la
-  // pestaña activa). Este temporizador propio cubre el hueco cuando el panel
-  // está en otra pestaña del navegador y vuelve: solo mientras la vista está
-  // abierta, y se para en `stop()`.
-  function syncPresentTimer() {
-    clearInterval(state.presentTimer);
-    state.presentTimer = 0;
-    if (!state.open) return;
-    state.presentTimer = setInterval(() => {
-      if (!state.open) return;
-      loadPresent();
-    }, 15000);
   }
 
   function setup() {
@@ -1155,9 +1135,6 @@
 
   function stop() {
     showPicker(null);
-    state.open = false;
-    clearInterval(state.presentTimer);
-    state.presentTimer = 0;
     clearTimeout(state.searchTimer);
     state.searchTimer = 0;
     state.seq++;
