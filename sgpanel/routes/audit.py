@@ -16,7 +16,7 @@ router = APIRouter()
 
 
 @router.get("/api/audit")
-async def api_audit(
+def api_audit(
     request: Request,
     steam64: str | None = None,
     action: str | None = None,

@@ -260,7 +260,7 @@ def _bool_body(value: Any) -> bool:
 
 
 @router.get("/api/users")
-async def api_users(request: Request, principal: Principal = Depends(require_perm("users.view"))):
+def api_users(request: Request, principal: Principal = Depends(require_perm("users.view"))):
     """Todos los usuarios con sus permisos efectivos, `owner`, `disabled` y último login.
 
     `name` es el de DayZ y, si no hay, el de Steam; además van `dayz_name`,
@@ -275,6 +275,7 @@ async def api_users(request: Request, principal: Principal = Depends(require_per
     owners = owner_ids(request)
     records = users.list_users(db_path)
     alts_by_steam = users.alt_map(db_path)
+    grants_by_steam = users.grants_map(db_path)
     dayz_by_steam = names.dayz_names_of(request.app.state)
     now = request_now(request)
     pending = names.due_records(records, users.name_attempt_states(db_path), now)
@@ -283,7 +284,7 @@ async def api_users(request: Request, principal: Principal = Depends(require_per
     out: list[dict[str, Any]] = []
     for row in records:
         is_owner = row["steam64"] in owners
-        granted = users.grants_of(db_path, row["steam64"])
+        granted = grants_by_steam.get(row["steam64"], frozenset())
         out.append(
             {
                 "steam64": row["steam64"],

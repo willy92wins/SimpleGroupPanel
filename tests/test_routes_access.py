@@ -304,6 +304,29 @@ def test_users_con_el_permiso_justo_lista_permisos_y_dueno(tmp_path):
     assert by_steam[OWNER]["perms"] == sorted(perms.PERMISSIONS)
 
 
+def test_la_lista_de_cuentas_no_pregunta_por_cada_una(tmp_path, monkeypatch):
+    """Con 3.000 cuentas eran 3.000 consultas de permisos, y en el bucle que atiende a todos."""
+    env = env_for(tmp_path, principal(MOD, ("users.view",)))
+    users.grant(env.db, USER, "map.view", Actor(OWNER, "s", IP), T0, audit.writer)
+    monkeypatch.setattr(names, "due_records", lambda *_args: [])  # Sin pedir perfiles a Steam.
+    asked = []
+    real = audit.connect
+    monkeypatch.setattr(audit, "connect", lambda *args, **kwargs: asked.append(1) or real(*args, **kwargs))
+
+    def ask():
+        asked.clear()
+        rows = {row["steam64"]: row["perms"] for row in env.client.get("/api/users").json()["users"]}
+        return rows, len(asked)
+
+    ask()  # La primera deja la base preparada.
+    few, before = ask()
+    assert few[USER] == ["map.view"] and few[NOBODY] == []
+    for n in range(20):
+        users.record_login(env.db, f"765611900000001{n:02d}", f"Cuenta {n}", T0)
+    many, after = ask()
+    assert len(many) == len(few) + 20 and after == before
+
+
 def test_users_lo_ve_tambien_el_dueno(tmp_path):
     env = env_for(tmp_path, principal(OWNER, (), owner=True))
 
