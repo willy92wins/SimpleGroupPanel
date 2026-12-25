@@ -300,9 +300,11 @@
             <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar grupo o jugador</span><input id="group-query" type="search" placeholder="Buscar grupo o jugador" autocomplete="off" aria-controls="groups-body groups-history"></label>
             <label class="meta" for="groups-tier">Nivel</label>
             <select id="groups-tier" aria-controls="groups-body"><option value="">Todos</option></select>
+            <label class="groups-online"><input id="groups-online" type="checkbox" aria-describedby="groups-online-note" aria-controls="groups-body" disabled>Con miembros en línea</label>
             <button type="button" class="button" id="groups-clear" aria-controls="groups-body groups-history" disabled>Limpiar filtros</button>
           </div>
         </div>
+        <p id="groups-online-note" class="notice warn" role="status" hidden></p>
         <div class="table-wrap" role="region" aria-label="Tabla de grupos" tabindex="0"><table aria-label="Grupos registrados">
           <thead><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th>
             <th scope="col" class="num"><button type="button" data-group-sort="member_count">Miembros</button></th>

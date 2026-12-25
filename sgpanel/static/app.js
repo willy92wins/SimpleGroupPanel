@@ -1134,10 +1134,11 @@ function groupMapButton(id, name) {
   return id && allowedView("map") ? `<button type="button" class="button" data-map-group="${esc(id)}" data-group-name="${esc(groupName(name) || id)}" data-focus="map-group:${esc(id)}">${icon("map")}Ver en el mapa</button>` : "";
 }
 function resetGroupFilters() {
+  $("#groups-online").checked = false;
   $("#group-query").value = $("#groups-tier").value = $("#groups-history .group-kind").value = "";
 }
 function updateGroupClear() {
-  $("#groups-clear").disabled = !$("#group-query").value && !$("#groups-tier").value && !$("#groups-history .group-kind").value;
+  $("#groups-clear").disabled = !$("#groups-online").checked && !$("#group-query").value && !$("#groups-tier").value && !$("#groups-history .group-kind").value;
 }
 let groupSort = null;
 function toggleGroupSort(key) {
@@ -1166,10 +1167,19 @@ function sortedGroups(groups, onlineKnown) {
 function renderGroupRows() {
   const groups = state.data?.groups, query = $("#group-query").value, tier = $("#groups-tier").value;
   const needle = searchText(query).trim(), onlineKnown = onlineListKnown();
+  const online = $("#groups-online");
+  online.disabled = !onlineKnown;
+  const onlyOnline = onlineKnown && online.checked;
+  const note = $("#groups-online-note");
+  note.classList.toggle("sr-only", !online.checked);
+  const reason = "Sin datos de conexión de los miembros.";
+  $(".groups-online").title = onlineKnown ? "" : reason;
+  notice(note, onlineKnown ? "" : online.checked ? "Filtro en línea en pausa. " + reason : reason);
   let visible = 0;
   updateGroupClear();
   const rows = sortedGroups(groups, onlineKnown)?.map((g) => {
     if (tier && String(g.tier) !== tier) return "";
+    if (onlyOnline && !(g.members_online > 0)) return "";
     let match = "";
     if (needle && !groupMatches(needle, groupName(g.name), g.id)) {
       const members = g.members.filter((m) => groupMatches(needle, m.name, m.steam64));
@@ -1186,11 +1196,11 @@ function renderGroupRows() {
     <td class="num">${esc(g.tier)}</td><td class="num">${esc(g.deployed_count)} / ${esc(g.deploy_limit ?? "—")}</td>
     <td class="num">${esc(g.garden_plot_count)}</td><td class="num">${esc(g.vehicles)}</td><td class="mono">${esc(flagPosition(g.flag_position || []) || "—")}</td></tr>`;
   }).join("");
-  put($("#groups-count"), groups ? (needle || tier ? number.format(visible) + " de " : "") + number.format(groups.length) : "—");
+  put($("#groups-count"), groups ? (needle || tier || onlyOnline ? number.format(visible) + " de " : "") + number.format(groups.length) : "—");
   const groupState = state.data?.health.groups;
   const unreadable = groupState && ["unreadable", "missing"].includes(groupState.status);
   const failed = (!groups && !!state.error) || unreadable;
-  put($("#groups-body"), rows || empty(server ? 8 : 9, failed ? "No se pudieron leer los grupos." : !groups ? "Cargando grupos…" : !groups.length ? "Sin grupos registrados." : `Ningún grupo coincide con ${tier ? "los filtros" : "la búsqueda"}.`, failed));
+  put($("#groups-body"), rows || empty(server ? 8 : 9, failed ? "No se pudieron leer los grupos." : !groups ? "Cargando grupos…" : !groups.length ? "Sin grupos registrados." : `Ningún grupo coincide con ${tier || onlyOnline ? "los filtros" : "la búsqueda"}.`, failed));
 }
 function renderGroups() {
   const select = $("#groups-tier"), tier = select.value;
@@ -10383,6 +10393,7 @@ function setup() {
     button.addEventListener("click", () => toggleGroupSort(button.dataset.groupSort));
   }
   $("#groups-tier").addEventListener("change", renderGroups);
+  $("#groups-online").addEventListener("change", renderGroups);
   $("#groups-clear").addEventListener("click", () => {
     resetGroupFilters();
     groupQuery.focus();
