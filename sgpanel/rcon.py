@@ -321,10 +321,11 @@ class RconClient:
                 continue
             body = payload[1:]
             if not body:
-                # Un trozo vacío no aporta nada, pero confirma que hubo respuesta.
+                # Confirma que hubo respuesta: a `kick` y `ban` se contesta así. Si no sigue nada, no hay más que esperar.
                 seen_empty = True
                 if plain or pieces:
                     break
+                deadline = min(deadline, time.monotonic() + max(idle_timeout, 0.05))
                 continue
             header = split_chunk_header(body)
             if header is not None:

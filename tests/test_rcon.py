@@ -157,6 +157,16 @@ def test_empty_response_that_arrives_is_still_valid():
             assert client.players() == []
 
 
+def test_an_empty_response_does_not_wait_for_the_whole_timeout():
+    """BattlEye contesta así a `kick` y `ban`: cada uno tardaba los 2,5 s del tiempo máximo."""
+    with ScriptedRconServer(bodies=[b""]) as server:
+        with _client(server, timeout=30.0) as client:
+            started = time.monotonic()
+            assert client.kick(3, "motivo") == ""
+            assert time.monotonic() - started < 15
+    assert server.commands == ["kick 3 motivo"]
+
+
 def test_single_packet_without_header_is_unchanged():
     text = players_text((BE_GUID, "Dev")).encode()
     with ScriptedRconServer(bodies=[text]) as server:
