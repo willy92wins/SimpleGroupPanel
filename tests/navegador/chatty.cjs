@@ -56,7 +56,13 @@ bench("CHATTY", async ({ open, part }) => {
     await p.close();
   });
 
-  await part("T3", async (check) => {
+  for (const [where, leave] of [
+    ["en otra sección", (p) => p.tab("players")],
+    ["con el panel escondido", (p) => p.page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    })],
+  ]) await part("T3 · " + where, async (check) => {
     let authorised = false;
     const p = await panel({
       [device]: { flow_id: "abc", user_code: "WXYZ", verification_uri: "https://www.twitch.tv/activate", expires_in: 600, interval: 5 },
@@ -65,13 +71,13 @@ bench("CHATTY", async ({ open, part }) => {
     check(await shows(p, "#chatty-accounts-body", "Nexo Bot"), "no enseña las cuentas");
     await p.page.click("#chatty-connect");
     check(await shows(p, "#chatty-device-code", "WXYZ"), "no enseña el código de Twitch");
-    await p.tab("players");
+    await leave(p);
     authorised = true;
     await p.advance(12000);
-    check(p.count(device + "/abc") > 0 && await shows(p, "#chatty-device-status", "Cuenta conectada."), "no sigue la autorización desde otra sección");
+    check(p.count(device + "/abc") > 0 && await shows(p, "#chatty-device-status", "Cuenta conectada."), "no sigue comprobando la autorización");
     const reads = () => p.calls.filter((c) => c.method === "GET" && c.path.startsWith("/api/chatty/")).length, before = reads();
     await p.advance(60000);
-    check(reads() === before, `en otra sección sigue pidiendo lo de Chatty: ${reads() - before} veces en un minuto`);
+    check(reads() === before, `acabada la autorización sigue pidiendo lo de Chatty: ${reads() - before} veces en un minuto`);
     await p.close();
   });
 

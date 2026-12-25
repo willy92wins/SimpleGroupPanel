@@ -22,7 +22,8 @@ Hoy un cambio tarda en verse hasta 15 s más de lo necesario, y una petición qu
   pedir lo mismo y enseña lo nuevo. Las órdenes (`POST`, `PUT`, `DELETE`) no se cortan: pueden tardar.
 - **R2. Escondida no pide, y al volver refresca.** Con la pestaña del navegador escondida no sale ni una petición, en ninguna sección; la primera carga sí se hace. Cuando vuelve a
   verse (`visibilitychange`) pide en menos de 1 s `/state`, los servidores, el chat y las menciones, y `/map` si el mapa está abierto. Si lo que vuelve es la red (`online`), `/state` y
-  `/map`. La línea de FPS solo enseña los dos últimos minutos: al volver empieza de nuevo.
+  `/map`. La línea de FPS solo enseña los dos últimos minutos: al volver empieza de nuevo. Siguen con la pestaña escondida solo las esperas que ha empezado alguien: la foto de un
+  inventario, dos minutos como mucho, y la autorización de Twitch (T3).
 - **R3. Sigue a la foto.** El panel ya pide `/api/servers` cada 5 s. Cuando ahí cambia `last_snapshot_at` del servidor elegido, pide `/state` en menos de 1 s, y `/map` si el
   mapa está abierto. Si no cambia, sigue el ritmo de siempre (cada 15 s): sin fotos nuevas no hay peticiones de más. Nunca hay dos `/state` a la vez.
 - **R4. Un fallo suelto no vacía la pantalla.** Si falla un `/state` (red, tiempo o 5xx), la lista de jugadores sigue ahí y `#state-error` avisa de que los datos no se han
@@ -579,7 +580,8 @@ La barra de abajo enseña además la versión del panel; eso lo comprueba `tests
 - **T1. Un fallo no es «no hay cuentas».** Si no se puede leer la lista de cuentas, se queda la última que se leyó y `#chatty-status` lo dice. Si no se ha leído nunca,
   la tabla dice que no se pudieron leer. «Ninguna cuenta conectada» sale solo cuando el central contesta que no hay ninguna.
 - **T2. Una vuelta cada 15 segundos.** Canales, cuentas, presentes y coincidencias se piden con el refresco del panel, y no hay otro temporizador.
-- **T3. La autorización de Twitch puede acabar en otra sección.** Avisa y lee una vez lo de Chatty, pero no se queda pidiéndolo.
+- **T3. La autorización de Twitch se da fuera.** Quien la pide se va a la pestaña de Twitch, así que se sigue comprobando con el panel escondido o en otra sección. Al acabar avisa
+  y lee una vez lo de Chatty, pero no se queda pidiéndolo.
 - **T4. Una primera página de eventos que falla se pide otra vez** en la vuelta siguiente, sin tocar ningún filtro.
 
 ## 16. El inventario leído de `players.db` (I1, `inventario.cjs`)
