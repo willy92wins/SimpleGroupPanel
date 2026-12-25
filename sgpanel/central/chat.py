@@ -420,41 +420,25 @@ class ChatStore:
         última lectura de ese canal y escritos por otra cuenta.
         """
         account = str(steam64)
-        last_read = self.last_read_id(account)
+        read = {name: self.last_read_id(account, name) for name in CHANNELS}
         conn = audit.connect(self.db_path)
         try:
-            rows = conn.execute(
-                "SELECT author, mentions FROM chat_messages "
-                "WHERE channel = ? AND id > ?",
-                (DEFAULT_CHANNEL, last_read),
-            ).fetchall()
-            unread: dict[str, int] = {}
-            for name in CHANNELS:
-                read_id = self.last_read_id(account, name)
-                count_row = conn.execute(
-                    "SELECT COUNT(*) AS total FROM chat_messages "
+            # `mentions` es una lista de ids en JSON: con sus comillas, el de esta cuenta se encuentra sin leerla.
+            counts = {
+                name: conn.execute(
+                    "SELECT COUNT(*) AS unread, SUM(instr(mentions, ?) > 0) AS mentions FROM chat_messages "
                     "WHERE channel = ? AND id > ? AND author != ?",
-                    (name, read_id, account),
+                    (json.dumps(account), name, last_read, account),
                 ).fetchone()
-                unread[name] = int(count_row["total"] or 0) if count_row is not None else 0
-            latest_row = conn.execute("SELECT MAX(id) AS last FROM chat_messages").fetchone()
+                for name, last_read in read.items()
+            }
         finally:
             conn.close()
-        mentions = 0
-        for row in rows:
-            if str(row["author"]) == account:
-                continue
-            try:
-                ids = json.loads(row["mentions"] or "[]")
-            except (TypeError, ValueError):
-                continue
-            if isinstance(ids, list) and account in {str(item) for item in ids}:
-                mentions += 1
         return {
-            "mentions": mentions,
-            "last_read_id": last_read,
-            "latest_id": int(latest_row["last"] or 0) if latest_row is not None else 0,
-            "unread": unread,
+            "mentions": int(counts[DEFAULT_CHANNEL]["mentions"] or 0),
+            "last_read_id": read[DEFAULT_CHANNEL],
+            "latest_id": self.latest_id(),
+            "unread": {name: int(row["unread"]) for name, row in counts.items()},
         }
 
     def recent(self, limit: int, channel: str = DEFAULT_CHANNEL) -> list[dict[str, Any]]:
