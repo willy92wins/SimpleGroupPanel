@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from sgpanel import audit, incidents
+from sgpanel import audit, incidents, users
 from sgpanel.central import player_history
 from sgpanel.identity import steam64_to_uid
 from sgpanel.sources import serverlog
@@ -846,6 +846,18 @@ def test_a_failure_saving_the_route_does_not_reject_the_photo(
     monkeypatch.setattr(bench.central.player_history, "record", broken)
     bench.photo(here(ANA, 1000.0, 2000.0), events=[connected(bench.clock())])
     assert kinds(bench.history()) == ["connected"]
+
+
+def test_the_dayz_name_goes_before_the_steam_one(bench: Bench) -> None:
+    users.record_name_attempt(bench.cfg.db_path, ANA, "AnaSteam", bench.clock(), avatar_url="", ok=True)
+    nameless = {**here(ANA, 1000.0, 2000.0), "name": "", "dayz_name": ""}
+    bench.photo(nameless)
+    assert bench.history()["name"] == "AnaSteam"
+    # Sin estar en la foto, vale el último con el que salió en el registro.
+    bench.photo(nameless, events=[connected(bench.clock())])
+    assert bench.history()["name"] == "Ana"
+    bench.photo({**here(ANA, 1000.0, 2000.0), "name": "Anita", "dayz_name": "Anita"})
+    assert bench.history()["name"] == "Anita"
 
 
 def test_broken_rows_do_not_break_the_history(bench: Bench) -> None:

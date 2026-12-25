@@ -53,6 +53,9 @@ CREATE INDEX IF NOT EXISTS idx_group_events_server
     ON group_events(server_id, id);
 CREATE INDEX IF NOT EXISTS idx_group_events_group
     ON group_events(server_id, group_id, id);
+-- Cada página va por hora, y el historial no caduca: sin este, las ordena todas para enseñar 50.
+CREATE INDEX IF NOT EXISTS idx_group_events_at
+    ON group_events(server_id, at, id);
 
 CREATE TABLE IF NOT EXISTS group_baselines (
     server_id TEXT PRIMARY KEY,
@@ -909,7 +912,7 @@ class HistoryStore:
         if before is not None:
             clauses.append("(at, id) < (?, ?)")
             params.extend(decode_before(before))
-        # Sin `_lock`: lo tiene quien escribe hasta que el disco contesta, y esto se lee en el bucle.
+        # Sin `_lock`: lo tiene quien escribe hasta que el disco contesta, y quien lee no tiene por qué esperarlo.
         conn = audit.connect(self.db_path)
         try:
             first = conn.execute(
