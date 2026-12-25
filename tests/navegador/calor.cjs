@@ -204,6 +204,22 @@ bench("EL MAPA DE CALOR (K1 a K9 y K18)", async ({ open: rawOpen, check, part: r
   });
 
   // ---------------------------------------------------------------- K2
+  await part("K2 · medir distancias", async (check) => {
+    const p = await openHeat(open, { terrain: true }), { page } = p;
+    await p.press("#map-measure");
+    for (const point of ["100, 100", "400, 500"]) {
+      await page.fill("#map-coordinate-input", point);
+      await p.press("#map-coordinate-go");
+    }
+    check(await text(p, "#map-distance") === "500 m", "el terreno debería mostrar 500 m");
+    await p.press("#map-tab-heat");
+    await settled(p);
+    check(!await shown(p, "#map-measure") && !await shown(p, "#map-distance"), "el mapa de calor no debe mostrar la medición del terreno");
+    check(await text(p, "#map-coordinate-go") === "Ir a coordenadas", "el buscador debería volver a localizar puntos");
+    await p.press("#map-tab-terrain");
+    check(await shown(p, "#map-measure") && await page.getAttribute("#map-measure", "aria-pressed") === "false", "al volver al terreno, medir debe estar disponible y desactivado");
+  });
+
   await part("K2 · pasar", async (check) => {
     const p = await openHeat(open, { terrain: true, init: clipboard }), { page } = p;
     // Un filtro de eventos, la pestaña «Jugadores», un marcador elegido y una capa apagada antes de pasar al calor.

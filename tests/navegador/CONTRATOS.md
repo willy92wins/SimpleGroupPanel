@@ -533,3 +533,31 @@ El central cuenta en segundo plano, de lo más nuevo a lo más viejo. Recién ac
 - **K19. Peso.** En un móvil (390 × 844), con una respuesta de 30 días de 20.000 celdas en Zonas o 60.000 en Rutas: pintarla, menos de 150 ms seguidos; arrastrar y acercar el mapa, menos de 35 ms de procesador por imagen; pasar de una imagen a la
   siguiente al reproducir, menos de 100 ms. Lo que no se ve no se dibuja ni se mide.
 - **K20. Móvil.** A 360, 390 y 430 px no hay desplazamiento a lo ancho, los mandos se tocan bien (44 px, salvo las horas, que pueden ser más estrechas pero igual de altas), el mapa se ve entero con sus mandos sin bajar más de una pantalla y la lista va debajo.
+
+## 13. Filtros, orden y atajos en Grupos, Jugadores, Mapa y Bans (F1 a F9, `filtros.cjs`)
+
+Lo que trajeron juntas las once PR de la 91 a la 101. Los filtros y el orden se comprueban en escritorio y a 360 px, y medir, también con el dedo.
+
+- **F1. Ordenar los grupos.** Las seis columnas de números de la tabla de Grupos tienen un `button[data-group-sort]` (`member_count`, `members_online`, `tier`, `deployed_count`, `garden_plot_count` y `vehicles`). El primer toque pone delante los que más tienen; el
+  segundo, los que menos; el tercero vuelve al orden de siempre. A igualdad se respeta el orden de siempre, y un grupo sin ese dato va al final en los dos sentidos. La columna elegida lleva `aria-sort` en su `th`, y ninguna otra. En el móvil, donde la tabla son
+  fichas, los seis botones siguen a la vista, y la página no se sale a lo ancho.
+- **F2. Filtrar el directorio.** `#player-filter` («Todos», «En línea», «Desconectados» y «Sin confirmar») y `#players-ungrouped` («Sin grupo») se suman entre sí y con la búsqueda. `#players-count` dice «4 de 84» si hay algo puesto y el total si no. `#players-clear` quita los
+  tres y deja el foco en el buscador; está `disabled` cuando no hay nada que quitar.
+  - **Los contadores de arriba llevan a su lista.** `#show-online`, a los jugadores en línea; `#show-players`, a todos; `#show-groups`, a Grupos. Un lector de pantalla oye qué hace el botón y su número: «Ver jugadores en línea: 23».
+  - Los contadores que son zonas vivas solo se reescriben cuando cambian: un refresco sin cambios no se anuncia.
+- **F3. Grupos con miembros en línea.** `#groups-online` deja solo los que tienen a alguien conectado. Cuenta como un filtro más de los de G10: enciende «Limpiar filtros», y ese botón lo quita.
+- **F4. Sin saber quién está en línea, no se inventa nada.** Si RCon deja de contestar, los filtros y el orden que dependen de ello se quedan en pausa: se ve la lista entera, un aviso lo dice, y no se pueden pulsar. Al volver, siguen puestos como estaban.
+- **F5. Cada servidor, lo suyo.** Al cambiar de servidor no queda puesto ningún filtro, ni el orden, ni la búsqueda de bans, ni una medida a medias. Las capas del mapa y los niveles que se apagan se recuerdan por servidor en ese navegador (`sgp-map-layers:server:<id>`): no salen en otro,
+  y siguen así al volver y al recargar. Si el almacenamiento está lleno o no se puede usar, las capas funcionan igual hasta que se recarga.
+- **F6. La ficha de un grupo.**
+  - **Desplegables.** Desde el 80 % del límite, en ámbar, «Cerca del límite»; al llegar, en rojo, «Límite alcanzado»; por encima, «Límite superado». En la tabla se ve el icono, y el motivo va en el `title` y para un lector de pantalla. Sin límite, o por debajo del 80 %, no hay aviso.
+  - **Cuándo caduca la bandera.** Debajo de la fecha, `[data-flag-expiry]` dice lo que queda: «Caduca en 24 min», «Caduca en menos de 1 min» y «Plazo vencido». Va bajando sola, sin esperar a que lleguen datos.
+  - **Copiar.** Un botón copia el ID del grupo y otro las coordenadas de la bandera, en el orden del mapa (X, Z, altura): lo copiado vale tal cual en «Ir a coordenadas». El foco no se pierde cuando la ficha se repinta.
+- **F7. Medir en el mapa.** `#map-measure` pone el mapa en modo medir (`aria-pressed`), y `#map-distance` dice «Marca el origen.», «Marca el destino.» y la distancia: en metros hasta 1 km y en kilómetros después. Un punto más empieza otra medida. Los puntos se marcan con el ratón, con el dedo
+  o escribiendo coordenadas; las de fuera del mapa no cuentan. Mientras se mide, tocar encima de un marcador marca ese sitio y no abre nada, y ni arrastrar ni pellizcar marcan un punto. Escape, o el mismo botón, lo quita todo; pasar al mapa de calor, también (`calor.cjs`, K2).
+- **F8. Enlace a un jugador.** La ficha tiene un botón, `[data-share-player]`, que copia `#tab=players&steam64=…&server=…`. Abrirlo lleva a ese servidor y a esa ficha, también en una pestaña que ya estaba abierta. El enlace se quita de la barra de direcciones: cerrar la ficha es cerrarla,
+  y un refresco no la vuelve a abrir. Si el servidor no existe o el enlace está mal, lo dice y no abre nada.
+- **F9. Buscar en los bans de BattlEye.** `#be-search` busca en las dos listas a la vez por nombre, Steam64, GUID, IP o motivo, sin distinguir mayúsculas ni tildes. Los contadores dicen «1 de 12», y sin coincidencias cada lista lo dice.
+
+En el panel local todo va igual: el enlace a un jugador no lleva servidor, y las capas se guardan aparte (`sgp-map-layers:local`).
+La barra de abajo enseña además la versión del panel; eso lo comprueba `tests/test_authcore.py`.

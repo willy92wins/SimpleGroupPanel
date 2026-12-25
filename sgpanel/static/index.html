@@ -250,9 +250,9 @@
     <section id="tab-players" class="view" role="tabpanel" aria-labelledby="nav-players" hidden>
       <div class="view-title"><h1>Jugadores</h1><div class="view-meta"><span id="rcon-status" class="badge">Consultando RCon…</span><span class="meta" data-local-zone>Hora local</span></div></div>
       <dl class="metrics">
-        <div><dt><span data-icon="pulse"></span>En línea <span class="metric-note">RCon</span></dt><dd id="metric-online">—</dd></div>
-        <div><dt><span data-icon="users"></span>Registrados</dt><dd id="metric-players">—</dd></div>
-        <div id="metric-groups-tile"><dt><span data-icon="layers"></span>Grupos</dt><dd id="metric-groups">—</dd></div>
+        <div><dt><span data-icon="pulse"></span>En línea <span class="metric-note">RCon</span></dt><dd><button type="button" class="metric-link" id="show-online" title="Ver jugadores en línea" disabled><span class="sr-only">Ver jugadores en línea: </span><span id="metric-online">—</span></button></dd></div>
+        <div><dt><span data-icon="users"></span>Registrados</dt><dd><button type="button" class="metric-link" id="show-players" title="Ver todos los jugadores" disabled><span class="sr-only">Ver todos los jugadores: </span><span id="metric-players">—</span></button></dd></div>
+        <div id="metric-groups-tile"><dt><span data-icon="layers"></span>Grupos</dt><dd><button type="button" class="metric-link" id="show-groups" title="Ver grupos" disabled><span class="sr-only">Ver grupos: </span><span id="metric-groups">—</span></button></dd></div>
         <div><dt><span data-icon="clock"></span>Tiempo activo</dt><dd id="metric-uptime">—</dd></div>
       </dl>
       <article id="server-bans" class="card" hidden>
@@ -270,9 +270,21 @@
         </div>
       </article>
       <article class="card directory">
-        <div class="card-bar"><h2><span data-icon="users"></span>Directorio <span id="players-count" class="count">—</span></h2>
-          <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar por nombre, Steam64, UID o grupo</span><input id="search" type="search" placeholder="Nombre, Steam64, UID o grupo"></label>
+        <div class="card-bar"><h2><span data-icon="users"></span>Directorio <span id="players-count" class="count" aria-live="polite">—</span></h2>
+          <div class="directory-tools" role="search" aria-label="Directorio de jugadores">
+            <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar por nombre, Steam64, UID o grupo</span><input id="search" type="search" placeholder="Nombre, Steam64, UID o grupo"></label>
+            <label class="meta" for="player-filter">Conexión</label>
+            <select id="player-filter" aria-controls="players-body">
+              <option value="">Todos</option>
+              <option value="online">En línea</option>
+              <option value="offline">Desconectados</option>
+              <option value="unknown">Sin confirmar</option>
+            </select>
+            <label class="players-ungrouped"><input id="players-ungrouped" type="checkbox" aria-controls="players-body" disabled>Sin grupo</label>
+            <button type="button" class="button" id="players-clear" aria-controls="players-body" disabled>Limpiar filtros</button>
+          </div>
         </div>
+        <p id="player-filter-note" class="notice warn" role="status" hidden></p>
         <p class="meta sort-note">Primero, quienes llevan más tiempo en línea.</p>
         <div class="table-wrap" role="region" aria-label="Directorio de jugadores" tabindex="0"><table aria-label="Directorio de jugadores">
           <thead><tr><th scope="col">Jugador</th><th scope="col">Steam64</th><th scope="col" title="Conectados primero, de más a menos tiempo en el servidor">Conexión <span class="sort-note">· por tiempo</span></th><th scope="col" id="players-group-col">Grupo / Rol</th><th scope="col">Personaje</th><th scope="col">Último evento</th><th scope="col">Posición</th></tr></thead>
@@ -300,11 +312,21 @@
             <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar grupo o jugador</span><input id="group-query" type="search" placeholder="Buscar grupo o jugador" autocomplete="off" aria-controls="groups-body groups-history"></label>
             <label class="meta" for="groups-tier">Nivel</label>
             <select id="groups-tier" aria-controls="groups-body"><option value="">Todos</option></select>
+            <label class="groups-online"><input id="groups-online" type="checkbox" aria-describedby="groups-online-note" aria-controls="groups-body" disabled>Con miembros en línea</label>
             <button type="button" class="button" id="groups-clear" aria-controls="groups-body groups-history" disabled>Limpiar filtros</button>
           </div>
         </div>
+        <p id="groups-online-note" class="notice warn" role="status" hidden></p>
         <div class="table-wrap" role="region" aria-label="Tabla de grupos" tabindex="0"><table aria-label="Grupos registrados">
-          <thead><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th><th class="num">Miembros</th><th class="num">En línea</th><th class="num">Nivel</th><th class="num">Desplegables</th><th class="num">Parcelas</th><th class="num">Vehículos</th><th>Bandera</th></tr></thead>
+          <thead><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th>
+            <th scope="col" class="num"><button type="button" data-group-sort="member_count">Miembros</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="members_online">En línea</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="tier">Nivel</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="deployed_count">Desplegables</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="garden_plot_count">Parcelas</button></th>
+            <th scope="col" class="num"><button type="button" data-group-sort="vehicles">Vehículos</button></th>
+            <th>Bandera</th>
+          </tr></thead>
           <tbody id="groups-body"><tr><td class="empty" colspan="9">Cargando grupos…</td></tr></tbody>
         </table></div>
       </article>
@@ -399,6 +421,8 @@
             </div>
             <div class="map-actions">
               <button id="fit-map" class="button"><span data-icon="fit"></span>Encuadrar todo</button>
+              <button id="map-measure" type="button" class="button" aria-pressed="false" aria-controls="map-stage" disabled>Medir distancia</button>
+              <output id="map-distance" for="map-measure" hidden></output>
               <form id="map-coordinate-form">
                 <label class="sr-only" for="map-coordinate-input">Coordenadas X, Z</label>
                 <input id="map-coordinate-input" class="mono" type="text" placeholder="Ej. 1234, 5678" maxlength="80" autocomplete="off" required disabled>
@@ -656,16 +680,21 @@
           <tbody id="cf-ban-body"></tbody>
         </table></div>
       </article>
-      <div id="be-scope" hidden>
-        <h2>BattlEye local · <span id="be-server"></span></h2>
-        <p class="meta">Archivo <code>bans.txt</code> de este servidor. Si el jugador sigue baneado en CFTools, volverá a ser bloqueado.</p>
+      <div class="be-tools">
+        <div id="be-scope" hidden>
+          <h2>BattlEye local · <span id="be-server"></span></h2>
+          <p class="meta">Archivo <code>bans.txt</code> de este servidor. Si el jugador sigue baneado en CFTools, volverá a ser bloqueado.</p>
+        </div>
+        <label class="search"><span data-icon="search"></span><span class="sr-only">Buscar en los bans de BattlEye por nombre, Steam64, GUID, IP o motivo</span>
+          <input id="be-search" type="search" placeholder="Nombre, Steam64, GUID, IP o motivo" aria-controls="guid-body ip-body">
+        </label>
       </div>
       <p id="bans-status" class="notice error" role="status" hidden></p>
-      <article class="card"><div class="card-bar"><h2><span data-icon="ban"></span>Por GUID <span id="guid-count" class="count">—</span></h2></div>
+      <article class="card"><div class="card-bar"><h2><span data-icon="ban"></span>Por GUID <span id="guid-count" class="count" aria-live="polite">—</span></h2></div>
         <div class="table-wrap"><table aria-label="Bans por GUID"><thead><tr><th>Jugador / Steam64</th><th>GUID</th><th>Tiempo restante</th><th>Motivo</th><th><span class="sr-only">Acción</span></th></tr></thead>
           <tbody id="guid-body"><tr><td class="empty" colspan="5">Cargando bans…</td></tr></tbody></table></div>
       </article>
-      <article class="card"><div class="card-bar"><h2><span data-icon="ban"></span>Por IP <span id="ip-count" class="count">—</span></h2><span class="meta">Solo consulta</span></div>
+      <article class="card"><div class="card-bar"><h2><span data-icon="ban"></span>Por IP <span id="ip-count" class="count" aria-live="polite">—</span></h2><span class="meta">Solo consulta</span></div>
         <div class="table-wrap"><table aria-label="Bans por IP"><thead><tr><th>Dirección IP</th><th>Tiempo restante</th><th>Motivo</th></tr></thead>
           <tbody id="ip-body"><tr><td class="empty" colspan="3">Cargando bans…</td></tr></tbody></table></div>
       </article>
@@ -912,6 +941,7 @@
   <button id="quick-search" hidden><kbd>/</kbd>Buscar en el panel</button>
   <span class="poll"><span data-icon="refresh"></span><span id="poll-label">Actualización automática</span></span>
   <span class="clock"><span data-icon="clock"></span><span class="server-time-label"><span>Hora del </span>servidor</span><span id="clock" title="Hora del servidor">—</span></span>
+  <span class="panel-version" title="Versión del panel"><span class="sr-only">Versión del panel </span>v{{panel_version}}</span>
 </footer>
 
 <dialog id="social-dialog" class="modal" aria-labelledby="social-title">

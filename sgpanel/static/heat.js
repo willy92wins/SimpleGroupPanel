@@ -58,10 +58,12 @@ window.HeatMap = (() => {
     if (on) {
       closePlayerMenu();
       exitHistory(false);
+      if (measurement) setMeasurement(null);
       activeTip = null;
       displayTip();
     }
     active = on;
+    $("#map-measure").hidden = on;
     panel.classList.toggle("in-heat", on);
     for (const tab of $$("#map-tabs button")) {
       const chosen = on === (tab.id === "map-tab-heat");
