@@ -11,7 +11,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
-from ..deps import Principal, get_config, get_panel, require_perm
+from ..deps import KeptResponse, Principal, get_config, get_panel, require_perm
 from ..loottiers import LootTiers
 from ..sources import groups as groups_source
 from ..sources import heartbeat, mapdata
@@ -53,11 +53,7 @@ def api_map_image(request: Request, principal: Principal = Depends(require_perm(
         content = path.read_bytes()
     except OSError as exc:
         raise HTTPException(404, f"no se puede leer la imagen del mapa: {exc}") from exc
-    return Response(
-        content=content,
-        media_type=media_type,
-        headers={"Cache-Control": "private, max-age=300"},
-    )
+    return KeptResponse(content, media_type, max_age=300)
 
 
 def loot_tier_image(catalog: LootTiers | None, tier_id: str) -> Response:
@@ -68,7 +64,7 @@ def loot_tier_image(catalog: LootTiers | None, tier_id: str) -> Response:
         content = path.read_bytes()
     except OSError as exc:
         raise HTTPException(404, "no se puede leer la capa de botín") from exc
-    return Response(content, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+    return KeptResponse(content, "image/png", max_age=300)
 
 
 @router.get("/api/map/loot-tiers/{tier_id}")

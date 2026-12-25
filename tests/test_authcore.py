@@ -223,6 +223,27 @@ def test_valid_steam_cookie_reaches_the_panel(tmp_path: Path):
         assert f">v{__version__}<" in page.text
 
 
+@pytest.mark.parametrize("path", ["/", "/static/app.js", "/static/app.css"])
+def test_the_browser_keeps_the_files_and_asks_each_time(tmp_path: Path, path: str):
+    """Abrir el panel eran 1,3 MB cada vez. Si nada ha cambiado se contesta 304; sin sesión, a la entrada."""
+    cfg = steam_config(tmp_path)
+    app = build_app(cfg)
+    seed_user(cfg.db_path, MEMBER, "Miembro")
+    token, _sid = open_steam_session(cfg.db_path, MEMBER)
+    with steam_client(cfg, app=app) as (_app, client):
+        use_cookie(client, token)
+        first = client.get(path)
+        assert (first.status_code, first.headers["cache-control"]) == (200, "private, no-cache")
+        mine = {"If-None-Match": first.headers["etag"]}
+        again = client.get(path, headers=mine)
+        assert (again.status_code, again.content) == (304, b"")
+        assert "content-security-policy" in again.headers
+        changed = client.get(path, headers={"If-None-Match": 'W/"la de otra version"'})
+        assert (changed.status_code, changed.content) == (200, first.content)
+        client.cookies.clear()
+        assert client.get(path, headers=mine, follow_redirects=False).status_code == 303
+
+
 # -- 2. sesión: deshabilitado, inactividad, touch, logout (§5) -------------
 
 

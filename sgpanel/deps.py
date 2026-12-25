@@ -11,6 +11,7 @@ No importa `sgpanel/app.py` (crearía un ciclo): el estado se lee de
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -23,6 +24,8 @@ from typing import Callable
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
+from starlette.types import Receive, Scope, Send
 
 from . import actions, audit, perms, sessions, users
 from .auditmodel import Actor
@@ -374,15 +377,31 @@ def render(template: str, replacements: dict[str, str]) -> str:
     return html
 
 
+class KeptResponse(Response):
+    """Lo que el navegador guarda: si lo vuelve a pedir y no ha cambiado, se le contesta que vale el suyo (304).
+
+    Sin `max_age` pregunta cada vez, así que nunca enseña algo viejo. La etiqueta es débil (`W/`) porque
+    el servidor web de delante comprime la respuesta por el camino.
+    """
+
+    def __init__(self, content: bytes, media_type: str, max_age: int = 0) -> None:
+        tag = hashlib.sha256(content).hexdigest()[:32]
+        cache = f"max-age={max_age}" if max_age else "no-cache"
+        super().__init__(content, media_type=media_type, headers={"Cache-Control": f"private, {cache}", "ETag": f'W/"{tag}"'})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.headers["etag"] in Headers(scope=scope).get("if-none-match", ""):
+            same = {name: self.headers[name] for name in ("etag", "cache-control")}
+            await Response(status_code=304, headers=same)(scope, receive, send)
+        else:
+            await super().__call__(scope, receive, send)
+
+
 def static_response(name: str, media_type: str) -> Response:
     path = STATIC_DIR / name
     if not path.is_file():
         raise HTTPException(404, "no encontrado")
-    return Response(
-        content=path.read_bytes(),
-        media_type=media_type,
-        headers={"Cache-Control": "no-store"},
-    )
+    return KeptResponse(path.read_bytes(), media_type)
 
 
 def order_error(message: str, status_code: int) -> JSONResponse:

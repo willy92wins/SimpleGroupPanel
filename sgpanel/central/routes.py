@@ -32,6 +32,7 @@ from .. import audit, names, users
 from ..card import scrub_positions, taken_at_epoch
 from ..config import STEAM64_RE
 from ..deps import (
+    KeptResponse,
     Principal,
     current_principal,
     forbidden,
@@ -2040,11 +2041,7 @@ def api_server_map_image(
         content = path.read_bytes()
     except OSError as exc:
         raise HTTPException(404, f"no se puede leer la imagen del mapa: {exc}") from exc
-    return Response(
-        content=content,
-        media_type=media_type,
-        headers={"Cache-Control": "private, max-age=300"},
-    )
+    return KeptResponse(content, media_type, max_age=300)
 
 
 @router.get("/api/servers/{server_id}/map/loot-tiers/{tier_id}")
@@ -2634,11 +2631,7 @@ def api_icon_png(
         content = None
     if content is None:
         raise HTTPException(404, "icono desconocido")
-    return Response(
-        content=content,
-        media_type="image/png",
-        headers={"Cache-Control": "private, max-age=86400"},
-    )
+    return KeptResponse(content, "image/png", max_age=86400)
 
 
 @router.put("/api/icons/{classname}")
