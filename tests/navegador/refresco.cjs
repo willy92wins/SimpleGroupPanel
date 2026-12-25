@@ -496,6 +496,39 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
     await p.close();
   });
 
+  await part("R7 muchos en el mapa", async check => {
+    let round = 0;
+    const many = () => {
+      const data = points(), [ana, berto] = data.players;
+      data.players = Array.from({ length: 600 }, (_, n) => ({ ...berto, uid: "p" + n, steam64: String(76561190000001000 + n * 16), name: "Persona " + n, age_seconds: 7200 }));
+      data.players.push({ ...ana, x: 6123 + round * 40 });
+      return data;
+    };
+    const p = await panel({ [map]: many });
+    await showMap(p);
+    check(await p.page.locator("#map-player-list li").count() === 601 && await p.page.locator("#markers .player").count() === 601, "no salen todos en el mapa y en su lista");
+    await p.page.evaluate(() => {
+      window.touched = new Set();
+      const seen = (target) => touched.add((target.nodeType === 1 ? target : target.parentElement).closest("[data-marker]")?.dataset.marker);
+      window.observer = new MutationObserver(list => { for (const r of list) seen(r.target); });
+      for (const s of ["#markers", "#map-player-list"]) observer.observe(document.querySelector(s), { childList: true, subtree: true, attributes: true, characterData: true });
+    });
+    round = 1;
+    await refresh(p);
+    const touched = await p.page.evaluate(() => [...window.touched].filter(Boolean));
+    check(touched.length === 1 && touched[0] === "player:ana", "si solo se mueve una persona, reescribe a " + touched.length);
+    check((await text(p, '#map-player-list [data-marker="player:ana"]')).includes("6163, 8234"), "la que se mueve sale con la posición de antes");
+    // La última de la lista está muy abajo: al llegar a ella se ve entera y se puede pulsar.
+    const last = p.page.locator("#map-player-list li").last(), name = await last.locator(".map-player-name").textContent();
+    await last.scrollIntoViewIfNeeded();
+    await last.locator(".map-player").click();
+    check(await p.until(async () => (await text(p, "#event-context")).includes(name)), "no se puede localizar a la última de la lista: " + name);
+    check(await last.locator('.map-player[aria-current="true"]').count() === 1, "la elegida no queda marcada");
+    await refresh(p);
+    check(await last.locator('.map-player[aria-current="true"]').count() === 1, "el refresco desmarca a la elegida");
+    await p.close();
+  });
+
   await part("Versiones anteriores y permisos", async check => {
     const p = await panel({ [state]: recorded[state].body, [map]: recorded[map].body });
     check((await text(p, "#players-body")).includes("4319, 4915, 267"), "pierde la posición sin live_position");

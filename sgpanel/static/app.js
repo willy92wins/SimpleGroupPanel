@@ -4763,18 +4763,22 @@ function renderMapPlayers() {
       mapPlayerRows.set(key, row);
     }
     row.player = p;
-    const layer = playerLayer(p), button = row.firstElementChild;
-    button.querySelector("i").className = "key " + layer;
+    const button = row.firstElementChild, located = eventPin?.player === key, chosen = !!compareFirst && compareFirst.steam === p.steam64;
+    const meta = `${playerStatus(p)} · ${p.live ? "En vivo" : "hace " + age(p.age_seconds)} · ${Math.round(p.x)}, ${Math.round(p.z)}`;
+    // Casi todas siguen igual de un refresco a otro: con miles de conocidos, reescribirlas paraba el mapa.
+    const painted = JSON.stringify([meta, p.name, p.steam64, located, chosen]);
+    if (row.painted === painted) return row;
+    row.painted = painted;
+    button.querySelector("i").className = "key " + playerLayer(p);
     button.querySelector(".map-player-name").textContent = p.name || "Sin nombre";
-    button.querySelector(".map-player-meta").textContent = `${playerStatus(p)} · ${p.live ? "En vivo" : "hace " + age(p.age_seconds)} · ${Math.round(p.x)}, ${Math.round(p.z)}`;
+    button.querySelector(".map-player-meta").textContent = meta;
     const compare = row.querySelector(".map-compare");
     if (compare) {
       compare.disabled = !canSeeHistory(p.steam64);
       compare.title = compare.disabled ? "Sin Steam64 conocido" : "Comparar rutas y eventos";
       compare.setAttribute("aria-label", "Comparar a " + (p.name || p.steam64 || "Sin nombre"));
-      compare.setAttribute("aria-pressed", String(!!compareFirst && compareFirst.steam === p.steam64));
+      compare.setAttribute("aria-pressed", String(chosen));
     }
-    const located = eventPin?.player === key;
     row.classList.toggle("located", located);
     if (located) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
     return row;
@@ -7846,11 +7850,16 @@ function syncMarkers(data) {
     }
     node.item = item;
     node.layer = kind === "flag" ? "flags" : playerLayer(item);
+    const label = markerLabel(kind, item).replaceAll("\n", ". ");
+    const opacity = node.layer === "offline" ? (.58 + .42 * Math.exp(-item.age_seconds / 86400)).toFixed(2) : "1";
+    const painted = label + "|" + opacity;
+    if (node.painted === painted) return;
+    node.painted = painted;
     node.className = "marker " + kind;
-    node.setAttribute("aria-label", markerLabel(kind, item).replaceAll("\n", ". "));
+    node.setAttribute("aria-label", label);
     put(node, kind === "flag" ? icon("flag") : `<i class="key ${node.layer}" aria-hidden="true"></i>`);
     if (kind === "flag") node.style.color = tierColor(item.tier);
-    node.firstElementChild.style.opacity = node.layer === "offline" ? String(.58 + .42 * Math.exp(-item.age_seconds / 86400)) : "1";
+    node.firstElementChild.style.opacity = opacity;
   }
   for (const f of data.flags) sync("flag", f.group_id, f);
   for (const p of data.players) sync("player", p.uid, p);

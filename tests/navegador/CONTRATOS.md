@@ -32,7 +32,8 @@ Hoy un cambio tarda en verse hasta 15 s más de lo necesario, y una petición qu
 - **R6. Mapa.** `/map` trae `live: true|false` en cada jugador. En vivo: la etiqueta del marcador y la lista lateral dicen «En vivo», sin «Último registro hace…». Si no: «hace X»
   con `age_seconds`. La nota de las capas ya no puede decir que todos van con la última posición ADM.
 - **R7. Ligero.** Un refresco no repinta lo que no está a la vista: con otra sección abierta, las tablas de Jugadores y de Grupos no se tocan, y al abrirlas salen ya con lo último. Si lo que llega es igual
-  que lo que hay, no se repinta nada. La lista de Jugadores sale de 200 en 200, y un refresco o una tecla del buscador solo hacen las filas que se ven.
+  que lo que hay, no se repinta nada. La lista de Jugadores sale de 200 en 200, y un refresco o una tecla del buscador solo hacen las filas que se ven. En el mapa y en su lista lateral
+  solo se tocan los jugadores que han cambiado.
 
 ## 2. Grupos (`grupos.cjs`)
 
