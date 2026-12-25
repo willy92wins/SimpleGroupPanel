@@ -407,6 +407,8 @@
             </div>
             <div class="map-actions">
               <button id="fit-map" class="button"><span data-icon="fit"></span>Encuadrar todo</button>
+              <button id="map-measure" type="button" class="button" aria-pressed="false" aria-controls="map-stage" disabled>Medir distancia</button>
+              <output id="map-distance" for="map-measure" hidden></output>
               <form id="map-coordinate-form">
                 <label class="sr-only" for="map-coordinate-input">Coordenadas X, Z</label>
                 <input id="map-coordinate-input" class="mono" type="text" placeholder="Ej. 1234, 5678" maxlength="80" autocomplete="off" required disabled>

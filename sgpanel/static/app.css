@@ -773,6 +773,9 @@ fieldset:not(.theme-switch) { padding: 0; border: 0; min-width: 0; }
   content: ""; position: absolute; z-index: 4; inset: 0; pointer-events: none;
   border: 2px solid var(--focus); box-shadow: inset 0 0 0 2px var(--bg);
 }
+#map-stage.measuring { cursor: crosshair; }
+#map-measure[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#map-distance { font-size: 13px; }
 #map-stage.map-dragging { cursor: grabbing; }
 #terrain, #markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* Marcador del evento: color propio (ningún marcador de jugador ni de bandera lo usa),
@@ -959,7 +962,7 @@ body:has(#detail.compact-player[open]) { overflow: auto; }
 #menu-name { width: 100%; font-size: 15px; overflow-wrap: anywhere; max-height: 4.35em; overflow-y: auto; }
 #player-menu .button { flex: 1 1 auto; min-height: 40px; }
 #player-menu [data-player-action=compare] { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.in-history :is(.server-events, .layers, #event-context, #map-coordinate-form, #map-help, #map-status) { display: none; }
+.in-history :is(.server-events, .layers, #event-context, #map-measure, #map-distance, #map-coordinate-form, #map-help, #map-status) { display: none; }
 .in-history #map-stage { height: clamp(370px, 100dvh - 370px, 900px); }
 #history-route, #history-active, #history-marks, #history-cursor, #history-cursor-b { position: absolute; top: 0; left: 0; pointer-events: none; }
 #history-marks { width: 100%; height: 100%; z-index: 1; }

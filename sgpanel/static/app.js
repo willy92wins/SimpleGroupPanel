@@ -5408,6 +5408,7 @@ function enterHistory(steam, name, opener, second) {
       p.cursor.replaceChildren(label);
     }
   }
+  if (measurement) setMeasurement(null);
   playerHistory = { players, previous: { ...camera }, opener, sessions: [] };
   if (!state.map && server.world_size > 0) {
     camera.size = server.world_size;
@@ -7455,6 +7456,48 @@ function project(view, x, z) {
 function worldAt(view, x, y) {
   return { x: (x - view.left) / view.scale, z: camera.size - (y - view.top) / view.scale };
 }
+// Los extremos se conservan en metros del mundo, incluso al cambiar el zoom.
+let measurement = null;
+function setMeasurement(points) {
+  measurement = points;
+  $("#map-stage").classList.toggle("measuring", !!points);
+  $("#map-measure").setAttribute("aria-pressed", String(!!points));
+  const output = $("#map-distance");
+  output.hidden = !points;
+  $("#map-coordinate-go").textContent = points ? "Marcar punto" : "Ir a coordenadas";
+  if (!points) output.textContent = "";
+  else if (points.length < 2) output.textContent = points.length ? "Marca el destino." : "Marca el origen.";
+  else {
+    const [a, b] = points;
+    const metres = Math.round(Math.hypot(b.x - a.x, b.z - a.z));
+    output.textContent = metres < 1000 ? metres + " m" : number.format(metres / 1000) + " km";
+  }
+  scheduleMap();
+}
+function measurePoint(x, z) {
+  if (!withinMap(x, z)) return;
+  setMeasurement(measurement.length === 1 ? [measurement[0], { x, z }] : [{ x, z }]);
+}
+function drawMeasurement(ctx, view) {
+  const points = measurement.map(p => project(view, p.x, p.z));
+  ctx.save();
+  ctx.beginPath();
+  for (const p of points) ctx.lineTo(p.x, p.y);
+  ctx.strokeStyle = "#14181d";
+  ctx.lineWidth = 5;
+  ctx.stroke();
+  ctx.strokeStyle = ctx.fillStyle = "#ffd166";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.strokeStyle = "#14181d";
+  for (const p of points) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 function parseMapCoordinates(value) {
   const text = value.trim().replace(/^(?:pos\s*=\s*)?<\s*([^<>]+?)\s*>$/i, "$1");
   const labelled = /^x\s*[:=]?\s*([^,;·\s]+)\s*[,;·]?\s*z\s*[:=]?\s*(\S+)$/i.exec(text);
@@ -7780,6 +7823,7 @@ function updateMap(data, error, retryImage) {
       return;
     }
   }
+  if (measurement && camera.size !== data?.world_size) setMeasurement(null);
   if (Boolean(data) !== Boolean(state.map)) {
     for (const button of $$("#event-list .event-locate")) button.disabled = !data;
   }
@@ -7893,7 +7937,10 @@ function drawMap() {
     drawGrid(ctx, view, overlays);
     if (heat) HeatMap.draw(view, dpi);
     else if (playerHistory) drawHistory(view, dpi);
-    else enabled = drawMapOverlays(view);
+    else {
+      enabled = drawMapOverlays(view);
+      if (measurement?.length) drawMeasurement(ctx, view);
+    }
   } else if (heat) HeatMap.draw(null, dpi);
   else displayTip();
   const status = heat ? "" : mapMessage() || (!pin.hidden || overlays.length ? "" : !state.map ? "Cargando posiciones…" : playerHistory ? "" : !markers.size ? "Sin posiciones registradas." : !enabled ? "Sin marcadores en las capas visibles." : "");
@@ -7902,6 +7949,7 @@ function drawMap() {
   $("#zoom-out").disabled = !ready || camera.zoom <= 1;
   $("#zoom-in").disabled = !ready || camera.zoom >= 32;
   $("#fit-map").disabled = !ready;
+  $("#map-measure").disabled = !ready || !!playerHistory || !!heat;
   $("#map-coordinate-input").disabled = $("#map-coordinate-go").disabled = !ready || !!playerHistory;
   renderMapZoom();
   renderMapCoordinates(view);
@@ -7988,11 +8036,17 @@ function setupMapGestures(stage) {
       stage.classList.remove("map-dragging");
       // Tras un arrastre Chromium a veces omite el clic del toque siguiente, incluso sin movimiento.
       if (mapReady() && event.type === "pointerup" && !moved) {
-        if (event.pointerType === "touch") {
-          if (window.HeatMap?.active) HeatMap.inspect(stagePoint(event));
-          tapTarget = nearestMapButton(stage, event);
+        if (measurement) {
+          const pt = stagePoint(event);
+          const { x, z } = worldAt(mapView(), pt.x, pt.y);
+          measurePoint(x, z);
+        } else {
+          if (event.pointerType === "touch") {
+            if (window.HeatMap?.active) HeatMap.inspect(stagePoint(event));
+            tapTarget = nearestMapButton(stage, event);
+          }
+          if (tapTarget?.isConnected) tapTarget.click();
         }
-        if (tapTarget?.isConnected) tapTarget.click();
       }
       tapTarget = null;
     }
@@ -8016,6 +8070,10 @@ function setupMap() {
   $("#zoom-in").addEventListener("click", () => zoomMap(1.5));
   $("#zoom-out").addEventListener("click", () => zoomMap(1 / 1.5));
   $("#fit-map").addEventListener("click", () => { if (playerHistory) fitHistory(); else fitMap(); scheduleMap(); });
+  $("#map-measure").addEventListener("click", () => {
+    setMeasurement(measurement ? null : []);
+    if (measurement) stage.focus({ preventScroll: true });
+  });
   coordinates.addEventListener("input", () => coordinates.setCustomValidity(""));
   $("#map-coordinate-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -8025,6 +8083,7 @@ function setupMap() {
     if (!withinMap(...position)) return invalid(coordinates, `X y Z deben estar entre 0 y ${camera.size} m en este mapa.`);
     lastMapCoordinates = position.map(Math.round);
     if (window.HeatMap?.active) HeatMap.locate(position);
+    else if (measurement) measurePoint(...position);
     else locateMapPoint({ entry: { pos: position }, label: "Coordenadas" });
     stage.focus({ preventScroll: true });
   });
@@ -8065,6 +8124,7 @@ function setupMap() {
   setupMapGestures(stage);
   stage.addEventListener("pointerleave", () => { mapPointer = null; renderMapCoordinates(); });
   stage.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && measurement) { setMeasurement(null); return; }
     if (event.key === "Escape" && activeTip) { activeTip = null; displayTip(); return; }
     if (!mapReady() || event.target !== stage) return;
     if (event.ctrlKey || event.metaKey) {
