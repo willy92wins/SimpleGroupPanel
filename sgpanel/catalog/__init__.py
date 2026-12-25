@@ -234,7 +234,7 @@ def _materialise(
         if payload is None:
             try:
                 payload = store.parse_members(members)
-            except (pbo.PboError, rap.RapError, cfgtext.CfgTextError):
+            except (pbo.PboError, rap.RapError, cfgtext.CfgTextError, RecursionError):
                 return None
             cache.save_addon(digest, payload)
     try:

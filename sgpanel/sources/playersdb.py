@@ -10,8 +10,8 @@ Players WHERE UID=?`). El blob sigue sin editarse en ningún sitio.
 from __future__ import annotations
 
 import datetime as dt
-import shutil
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -46,13 +46,14 @@ def connect_readonly(path: str | Path) -> sqlite3.Connection:
         raise PlayerDbError(f"no se puede abrir {path}: {exc}") from exc
 
 
-def list_players(path: str | Path | None) -> dict[str, PlayerRow]:
-    """Mapa UID -> PlayerRow. Solo Id, Alive, UID, length(Data)."""
+def list_players(path: str | Path | None, uid: str | None = None) -> dict[str, PlayerRow]:
+    """Mapa UID -> PlayerRow, de todos o solo de `uid`. Solo Id, Alive, UID, length(Data)."""
     if path is None:
         raise PlayerDbError("dayz.players_db no configurado")
     conn = connect_readonly(path)
+    where, args = ("", ()) if uid is None else (" WHERE UID = ?", (uid,))
     try:
-        rows = conn.execute("SELECT Id, Alive, UID, length(Data) AS data_bytes FROM Players").fetchall()
+        rows = conn.execute("SELECT Id, Alive, UID, length(Data) AS data_bytes FROM Players" + where, args).fetchall()
     except sqlite3.Error as exc:
         raise PlayerDbError(f"consulta fallida: {exc}") from exc
     finally:
@@ -81,7 +82,15 @@ def backup_players_db(path: str | Path, backup_dir: str | Path, keep: int = 20) 
     while target.exists():
         counter += 1
         target = directory / f"players-{stamp}-{counter}.db"
-    shutil.copy2(path, target)
+    # El servidor sigue en marcha: copiar el fichero tal cual podría coger una escritura a medias.
+    try:
+        with closing(connect_readonly(path)) as source, closing(sqlite3.connect(target)) as copy:
+            source.execute("BEGIN")
+            source.execute("SELECT count(*) FROM Players").fetchone()  # espera su turno 2 s; backup() esperaría para siempre
+            source.backup(copy)
+    except sqlite3.Error as exc:
+        target.unlink(missing_ok=True)
+        raise PlayerDbError(f"no se puede copiar {path}: {exc}") from exc
     backups = sorted(directory.glob("players-*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
     for stale in backups[keep:]:
         try:

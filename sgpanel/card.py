@@ -180,7 +180,7 @@ def _alive(cfg: Config, uid: str | None) -> bool | None:
     if not uid:
         return None
     try:
-        rows = playersdb.list_players(cfg.dayz.players_db)
+        rows = playersdb.list_players(cfg.dayz.players_db, uid)
     except (playersdb.PlayerDbError, OSError):
         return None
     row = rows.get(uid)

@@ -34,6 +34,17 @@ def _server(tmp_path: Path) -> Path:
     return server
 
 
+def test_a_config_nested_too_deep_only_loses_its_addon(tmp_path: Path) -> None:
+    server = _server(tmp_path)
+    deep = "".join(f"class C{n} {{ " for n in range(2000)) + "};" * 2000
+    for name, member in (("good", ("config.bin", _config((2, 3), "Good"))), ("deep", ("config.cpp", deep.encode()))):
+        (server / "Addons" / f"{name}.pbo").write_bytes(pbofake.build_pbo([member]))
+    catalog = build_catalog(server, [], tmp_path / "cache")
+    assert catalog.state == "ready", catalog.error
+    assert catalog.unreadable == ["Addons/deep.pbo"]
+    assert catalog.lookup("Good") is not None
+
+
 @pytest.mark.parametrize("compress", [False, True])
 def test_pbo_plain_and_cprs(tmp_path: Path, compress: bool) -> None:
     server = _server(tmp_path)
