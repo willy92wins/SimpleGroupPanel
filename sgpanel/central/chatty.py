@@ -461,7 +461,10 @@ class ChattyStore:
 
     # -- canales ----------------------------------------------------------
     def channels(self, *, enabled_only: bool = False) -> list[dict[str, Any]]:
-        """Canales en orden de alta, con la cuenta asociada ya resuelta."""
+        """Canales en orden de alta, con la cuenta asociada ya resuelta. Quién hay y el último mensaje los da `channel()`.
+
+        Se pide cada segundo: buscar aquí el último mensaje de cada canal recorre todos los guardados.
+        """
         conn = self._conn()
         try:
             clause = "WHERE enabled = 1" if enabled_only else ""
@@ -472,28 +475,9 @@ class ChattyStore:
                 int(row["id"]): str(row["login"])
                 for row in conn.execute("SELECT id, login FROM chatty_accounts").fetchall()
             }
-            present = {
-                int(row["channel_id"]): int(row["total"])
-                for row in conn.execute(
-                    "SELECT channel_id, COUNT(*) AS total FROM chatty_presence "
-                    "WHERE left_at IS NULL GROUP BY channel_id"
-                ).fetchall()
-            }
-            last = {
-                int(row["channel_id"]): float(row["last"])
-                for row in conn.execute(
-                    "SELECT channel_id, MAX(at) AS last FROM chatty_events GROUP BY channel_id"
-                ).fetchall()
-            }
         finally:
             conn.close()
-        out = []
-        for row in rows:
-            item = self._channel_json(row, accounts)
-            item["status"]["present"] = present.get(item["id"], 0)
-            item["status"]["last_event_at"] = iso(last.get(item["id"]))
-            out.append(item)
-        return out
+        return [self._channel_json(row, accounts) for row in rows]
 
     def channel(self, channel_id: int) -> dict[str, Any] | None:
         conn = self._conn()
