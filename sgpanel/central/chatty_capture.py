@@ -1362,13 +1362,8 @@ class ChattyService:
             online = central.store.online_players(moment)
             profiles = central.steam_profiles()
             dayz = central.dayz_names()
-            dayz_updates: dict[str, str] = {}
-            for steam64 in online:
-                for player in self._photo_players(central, steam64):
-                    name = str(player.get("dayz_name") or "")
-                    if name:
-                        dayz_updates.setdefault(steam64, name)
-            self.store.remember_dayz_names(dayz_updates, now=moment)
+            playing = {steam64: dayz[steam64] for steam64 in online if steam64 in dayz}
+            self.store.remember_dayz_names(playing, now=moment)
             self._refresh_steam_profiles(central, moment)
         summary = evaluate_alert(
             self.cfg,
@@ -1390,18 +1385,6 @@ class ChattyService:
 
     def clock_value(self, now: float | None) -> float:
         return float(self._clock() if now is None else now)
-
-    @staticmethod
-    def _photo_players(central: Any, steam64: str) -> list[dict[str, Any]]:
-        """Los jugadores de la foto (de cualquier servidor) con ese Steam64."""
-        out: list[dict[str, Any]] = []
-        for server in central.spec.servers:
-            snap = central.store.latest(server.id) or {}
-            state = snap.get("state") if isinstance(snap, dict) else None
-            for player in (state or {}).get("players") or []:
-                if isinstance(player, dict) and str(player.get("steam64") or "") == steam64:
-                    out.append(player)
-        return out
 
     def _refresh_steam_profiles(self, central: Any, moment: float) -> None:
         """Pide los perfiles de Steam que tocan (el ciclo no espera a Steam).

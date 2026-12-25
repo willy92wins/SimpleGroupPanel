@@ -135,10 +135,10 @@ def _snapshot_steam64s(central: Any) -> set[str]:
     """Steam64 de los jugadores que aparecen en las últimas fotos de servidor."""
     out: set[str] = set()
     try:
-        snapshots = central.store.snapshots()
+        photos = [central.store.photo(server.id) for server in central.spec.servers]
     except Exception:  # noqa: BLE001 - una foto rara no tumba la petición
-        snapshots = []
-    for snap in snapshots:
+        photos = []
+    for snap in photos:
         state = snap.get("state") if isinstance(snap, dict) else None
         if not isinstance(state, dict):
             continue
