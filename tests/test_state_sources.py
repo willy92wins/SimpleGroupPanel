@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from sgpanel import identity
 from sgpanel.app import Panel
 from sgpanel.config import MapConfig
 from sgpanel.identity import steam64_to_uid
@@ -328,3 +331,53 @@ def test_online_since_falls_back_to_the_adm_when_going_by_rcon(tmp_path: Path) -
     assert dev is not None and dev["online"] is True
     expected = datetime.fromtimestamp(adm.to_epoch(events[0].at, zone), timezone.utc)
     assert dev["online_since"] == _iso(expected)
+
+
+# -- lo que cuesta un servidor grande ----------------------------------------
+
+
+@pytest.fixture
+def hashes(monkeypatch) -> list[str]:
+    """Los Steam64 de los que se calcula el UID: es lo caro de cruzar identidades."""
+    asked: list[str] = []
+    monkeypatch.setattr(identity, "steam64_to_uid", lambda steam: asked.append(steam) or steam64_to_uid(steam))
+    return asked
+
+
+def test_el_estado_no_recorre_los_miembros_por_cada_personaje(tmp_path, hashes):
+    """Con 300 jugadores en grupos y 1.500 personajes tardaba segundo y medio, en la máquina del juego."""
+    db = tmp_path / "players.db"
+    shutil.copy(FIXTURES / "players.db", db)
+    panel = Panel(make_config(tmp_path, profile_dir=_profile(tmp_path), players_db=db))
+    panel.build_state()  # La primera lee además el registro entero.
+    hashes.clear()
+    before = panel.build_state()
+    few = len(hashes)
+    strangers = [steam64_to_uid(f"765611900000001{n:02d}") for n in range(40)]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executemany("INSERT INTO Players (Alive, UID) VALUES (1, ?)", [(uid,) for uid in strangers])
+
+    hashes.clear()
+    after = panel.build_state()
+
+    assert len(after["players"]) == len(before["players"]) + 40
+    assert len(hashes) == few
+
+
+def test_las_lineas_de_quien_no_tiene_grupo_no_recorren_los_miembros(tmp_path, hashes):
+    """Un registro de 30 MB tarda minutos en leerse si cada línea suya repasa todos los grupos."""
+    panel = Panel(make_config(tmp_path, profile_dir=_profile(tmp_path)))
+    uid = steam64_to_uid("76561190000000199")
+    lines = [
+        (datetime(2026, 12, 25, 10, 0, n), f'10:00:{n:02d} | Player "Alguien" (id={uid} pos=<1.0, 2.0, 3.0>) is connected')
+        for n in range(30)
+    ]
+    hashes.clear()
+    panel._feed_serverlog(lines[:1])
+    one = len(hashes)
+
+    hashes.clear()
+    panel._feed_serverlog(lines)
+
+    assert [event.uid for event in panel.serverlog._events].count(uid) == 30
+    assert len(hashes) == one
