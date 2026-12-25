@@ -54,8 +54,8 @@ from ..deps import (
     form_or_json,
     get_config,
     now as request_now,
+    password_session,
     require_csrf,
-    require_session,
 )
 from ..turns import ActionRoute
 from .access import alt_taken_detail, in_tx_self, require_steam_mode
@@ -116,12 +116,12 @@ def _steam_session_created_at(db_path, session_id: str) -> float | None:
     return None if row is None else float(row["created_at"])
 
 
-async def _session_block(request: Request, principal: Principal) -> dict[str, Any]:
+def _session_block(request: Request, principal: Principal) -> dict[str, Any]:
     """Bloque `session` de `/api/me` (las cuatro claves de §7, siempre)."""
     cfg = get_config(request)
     if principal.kind == "password":
         # V2: la sesión se creó `session_hours` antes de su `expires_at`.
-        session = await require_session(request)
+        session = password_session(request)
         created_at = float(session.expires_at) - float(cfg.auth.session_hours) * 3600.0
         return {
             "session_id": principal.session_id,
@@ -151,7 +151,7 @@ def _cftools_enabled(request: Request) -> bool | None:
 
 
 @router.get("/api/me")
-async def api_me(request: Request, principal: Principal = Depends(current_principal)):
+def api_me(request: Request, principal: Principal = Depends(current_principal)):
     cfg = get_config(request)
     steam_name, avatar_url = _stored_identity(cfg.db_path, principal)
     body: dict[str, Any] = {
@@ -160,7 +160,7 @@ async def api_me(request: Request, principal: Principal = Depends(current_princi
         "owner": principal.owner,
         "perms": sorted(perms.effective(principal.perms, principal.owner)),
         "alts": list(users.alts_of(cfg.db_path, principal.steam64)),
-        "session": await _session_block(request, principal),
+        "session": _session_block(request, principal),
     }
     cftools = _cftools_enabled(request)
     if cftools is not None:

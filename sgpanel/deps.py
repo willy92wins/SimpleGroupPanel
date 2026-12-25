@@ -108,8 +108,12 @@ async def require_session(request: Request) -> Any:
             raise AuthRequired()
         request.state.principal = principal
         return principal
-    token = request.cookies.get(SESSION_COOKIE)
-    session = get_panel(request).auth.validate_session(token)
+    return await run_in_threadpool(password_session, request)
+
+
+def password_session(request: Request) -> Any:
+    """La sesión del modo `password`, que está en la base."""
+    session = get_panel(request).auth.validate_session(request.cookies.get(SESSION_COOKIE))
     if session is None:
         if request.url.path.startswith("/api/"):
             raise HTTPException(401, "sesión requerida")
