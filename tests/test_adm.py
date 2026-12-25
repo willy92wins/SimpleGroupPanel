@@ -342,6 +342,31 @@ def _linea(hora: str, nombre: str, que: str) -> str:
     return f'{hora} | Player "{nombre}" (id={PLAYER_UID} pos=<1, 2, 3>) {que}\n'
 
 
+def _momentos(cabecera: str, *horas: str) -> list[dt.datetime]:
+    lineas = "".join(_linea(hora, "Ana", "is connected") for hora in horas)
+    return [event.at for event in adm.parse_adm(f"AdminLog started on {cabecera}\n{lineas}", MADRID)]
+
+
+def test_dos_lineas_en_el_mismo_segundo_de_la_hora_repetida():
+    """Bastaba una pareja así para fechar al día siguiente todo lo que quedaba de partida."""
+    momentos = _momentos(
+        "2026-10-25 at 00:10:00",
+        "01:50:00", "02:10:00", "02:10:00", "02:50:00", "02:05:00", "02:05:00", "02:40:00", "03:10:00",
+    )
+
+    assert {momento.date() for momento in momentos} == {dt.date(2026, 10, 25)}
+    assert [momento.fold for momento in momentos] == [0, 0, 0, 0, 1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("dia", ["2026-12-20", "2026-10-25"])
+def test_una_correccion_del_reloj_no_es_otro_dia(dia: str):
+    """Windows corrige la hora con saltos de segundos, y con uno de dos quedaba fechado mañana todo lo demás."""
+    momentos = _momentos(f"{dia} at 00:10:00", "02:30:05", "02:30:03", "02:31:00", "12:00:05", "12:00:03", "12:01:00")
+
+    assert {momento.date().isoformat() for momento in momentos} == {dia}
+    assert [momento.fold for momento in momentos] == [0] * 6
+
+
 def test_cada_sondeo_lee_solo_lo_nuevo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """El `.ADM` de un día pasa de 30 MB: releerlo en cada sondeo se lo quita a DayZ."""
     log = tmp_path / "server.ADM"

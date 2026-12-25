@@ -167,6 +167,10 @@ def _position(raw: str | None) -> tuple[float, float, float] | None:
 #: `.ADM` no salta años; evita un bucle infinito con datos corruptos).
 MAX_DAY_SEARCH = 400
 
+#: Lo que puede retroceder la hora de una línea a la siguiente sin ser otro día: Windows corrige el
+#: reloj con saltos de segundos, y uno de dos fechaba mañana todo lo que quedaba de partida.
+CLOCK_STEP_SECONDS = 60.0
+
 
 class _AdmParser:
     def __init__(self, zone: dt.tzinfo | None = None) -> None:
@@ -187,34 +191,22 @@ class _AdmParser:
         return to_epoch(dt.datetime.combine(date, stamp).replace(fold=fold), self.zone)
 
     def _resolve(self, stamp: dt.time) -> dt.datetime | None:
-        """Fecha y `fold` del momento, siempre posterior al anterior.
+        """Fecha y `fold` del momento: el primero que no quede antes de la línea anterior.
 
-        Con zona, la hora repetida es la que tiene **dos** epochs distintos: se
-        elige el primero que no haya pasado todavía y, si el de `fold=0` ya
-        pasó y el de `fold=1` no, se marca `fold=1` (el reloj ha vuelto atrás).
-        Si ninguno de los dos ha pasado aún, la línea es del día siguiente: un
-        hueco de 11 h entre las 20:00 y las 09:00 es medianoche, no un cambio
-        de hora (NEON-R2 P1 #1 y #2).
+        La hora repetida tiene dos: `fold=0` y, una hora después, `fold=1` (el
+        reloj ha vuelto atrás). En la segunda ya se sigue hasta que acaba. Si no
+        vale ninguno, la línea es del día siguiente: un hueco de 11 h entre las
+        20:00 y las 09:00 es medianoche, no un cambio de hora (NEON-R2 P1 #1 y #2).
         """
         if self.date is None:
             return None
-        date = self.date
-        fold = self.fold
-        prev = self._prev_epoch
-        chosen = 0.0
+        date, fold, chosen = self.date, self.fold, 0.0
+        since = float("-inf") if self._prev_epoch is None else self._prev_epoch - CLOCK_STEP_SECONDS
         for _ in range(MAX_DAY_SEARCH):
-            early = self._epoch(date, stamp, 0)
-            late = self._epoch(date, stamp, 1)
-            ambiguous = late != early
-            if prev is None:
-                fold, chosen = 0, early
-            elif fold == 1 and ambiguous and late > prev:
-                fold, chosen = 1, late
-            elif fold == 0 and ambiguous and early <= prev < late:
-                fold, chosen = 1, late
-            else:
-                fold, chosen = 0, early
-            if prev is None or chosen >= prev:
+            first, second = self._epoch(date, stamp, 0), self._epoch(date, stamp, 1)
+            fold = 1 if second > first and (fold == 1 or first < since) else 0
+            chosen = second if fold else first
+            if chosen >= since:
                 break
             date += dt.timedelta(days=1)
             fold = 0
