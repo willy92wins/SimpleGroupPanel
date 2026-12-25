@@ -23,7 +23,7 @@ it. Example bodies live in `tests/fixtures/agent/`. If this document and the cod
   - Unknown or missing token → **401**, no body detail.
   - A `server_id` not in that agent's `servers` list → **403** plus an audit row `agent_server_denied` (agent id,
     server id). Fail-closed.
-- Request bodies are JSON (UTF-8), at most **4 MiB**; over that → **413** (checked before parsing).
+- Request bodies are JSON (UTF-8), at most **4 MiB** (**32 MiB** for `POST /agent/v1/snapshot`); over that → **413** (checked before parsing).
 - Times are ISO-8601 UTC with `Z`. Ids are opaque strings.
 
 ## Endpoints (prefix `/agent/v1`)

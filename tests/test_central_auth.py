@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import pytest
+
 from sgpanel import audit
+from sgpanel.central.api_agent import MAX_BODY_BYTES, MAX_SNAPSHOT_BYTES
 
 from .central_helpers import (
     OWNER,
@@ -77,15 +81,33 @@ def test_foreign_server_is_403_on_commands_and_results(tmp_path: Path):
     assert len(audit.query(cfg.db_path, action="agent_server_denied")) == 2
 
 
-def test_body_over_4_mib_is_413_before_parsing(tmp_path: Path):
+@pytest.mark.parametrize(("path", "limit"), [("/agent/v1/results", MAX_BODY_BYTES), ("/agent/v1/snapshot", MAX_SNAPSHOT_BYTES)])
+def test_a_body_over_the_limit_is_413_before_parsing(tmp_path: Path, path: str, limit: int):
     cfg = make_central_config(tmp_path)
     with central_client(cfg, principal("players.view")) as client:
         response = client.post(
-            "/agent/v1/snapshot",
-            content=b"x" * (4 * 1024 * 1024 + 1),
+            path,
+            content=b"x" * (limit + 1),
             headers={**bearer(TOKEN_A), "Content-Type": "application/json"},
         )
     assert response.status_code == 413
+
+
+def test_the_photo_of_a_server_with_15_000_characters_gets_in(tmp_path: Path):
+    """Con el tope de 4 MiB, un servidor así dejaba de entrar para siempre y salía caído."""
+    cfg = make_central_config(tmp_path)
+    # Lo que ocupa cada personaje en una foto de verdad.
+    players = [{"steam64": f"7656119{n:010d}", "dayz_name": f"Persona {n}", "uid": "u" * 230} for n in range(15_000)]
+    body = json.dumps(snapshot_payload("nexo-1", players=players)).encode()
+    assert len(body) > MAX_BODY_BYTES
+    with central_client(cfg, principal("players.view")) as client:
+        response = client.post(
+            "/agent/v1/snapshot",
+            content=body,
+            headers={**bearer(TOKEN_A), "Content-Type": "application/json"},
+        )
+        assert response.status_code == 200, response.text
+        assert client.get("/api/servers").json()["servers"][0]["status"] == "online"
 
 
 def test_snapshot_requires_server_id(tmp_path: Path):

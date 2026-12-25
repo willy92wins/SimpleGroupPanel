@@ -34,6 +34,10 @@ router = APIRouter()
 #: Tope del cuerpo de una petición de agente (contrato: 4 MiB).
 MAX_BODY_BYTES = 4 * 1024 * 1024
 
+#: El de una foto. Lleva a todos los de `players.db`, unos 300 bytes cada uno: con 4 MiB, un
+#: servidor con 14.000 personajes dejaba de entrar para siempre y salía caído en el panel.
+MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+
 #: Rutas que no exigen sesión en modo central: se protegen con el Bearer.
 UNPROTECTED: tuple[tuple[str, str], ...] = (
     ("/agent/v1/snapshot", "POST"),
@@ -94,17 +98,17 @@ async def require_server(agent: AgentSpec, server_id: str, request: Request) -> 
     raise HTTPException(403, "servidor ajeno")
 
 
-async def _json_object(request: Request) -> dict[str, Any]:
+async def _json_object(request: Request, limit: int = MAX_BODY_BYTES) -> dict[str, Any]:
     """Cuerpo JSON (objeto). 400 si no es JSON válido o no es un objeto.
 
     El tope de tamaño ya lo aplicó `NetGate` (413) antes de leer; aquí se vuelve
     a mirar `Content-Length` solo como defensa para un llamador sin middleware.
     """
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+    if declared and declared.isdigit() and int(declared) > limit:
         raise HTTPException(413, "cuerpo demasiado grande")
     raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
+    if len(raw) > limit:
         raise HTTPException(413, "cuerpo demasiado grande")
     if not raw:
         raise HTTPException(400, "cuerpo vacío")
@@ -133,7 +137,7 @@ async def api_agent_snapshot(
     request: Request, agent: AgentSpec = Depends(require_agent)
 ) -> JSONResponse:
     """Guarda la última foto y devuelve los últimos cursores de eventos almacenados."""
-    body = await _json_object(request)
+    body = await _json_object(request, MAX_SNAPSHOT_BYTES)
     server_id = _required_server_id(body)
     await require_server(agent, server_id, request)
 
@@ -211,6 +215,7 @@ async def api_agent_results(
 
 __all__ = [
     "MAX_BODY_BYTES",
+    "MAX_SNAPSHOT_BYTES",
     "UNPROTECTED",
     "api_agent_commands",
     "api_agent_results",

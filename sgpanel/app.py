@@ -226,8 +226,8 @@ class NetGate:
         self.limiter_ip = limiter_ip
         self.limiter_login = limiter_login
         # Panel 2.0 (F1): el central acepta cuerpos de agente de hasta 4 MiB; el
-        # panel 1.x mantiene su tope (64 KiB). Algunas rutas concretas (subida
-        # de fotos de la red social) tienen un tope mayor por ruta.
+        # panel 1.x mantiene su tope (64 KiB). Algunas rutas concretas (la foto de
+        # un agente, publicar en la red social) tienen un tope mayor por ruta.
         self.max_body_bytes = int(max_body_bytes)
         self.body_limit_overrides = {
             str(path): int(limit) for path, limit in (body_limit_overrides or {}).items()
@@ -1271,8 +1271,11 @@ def create_app(
         )
         whitelist_prefixes = WHITELIST_PREFIXES + ("/agent/v1/",)
         max_body_bytes = api_agent.MAX_BODY_BYTES
-        # Publicar en la red social admite hasta 6 fotos de 4 MiB en base64.
-        max_body_overrides = {"/api/social/posts": social_mod.MAX_POST_BODY_BYTES}
+        max_body_overrides = {
+            "/agent/v1/snapshot": api_agent.MAX_SNAPSHOT_BYTES,
+            # Hasta 6 fotos de 4 MiB en base64.
+            "/api/social/posts": social_mod.MAX_POST_BODY_BYTES,
+        }
     else:
         application_routers = (*routes.ALL_ROUTERS, serverlog_router)
 
