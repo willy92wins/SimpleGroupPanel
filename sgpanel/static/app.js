@@ -4517,6 +4517,7 @@ const hiddenTiers = new Set();
 const markers = new Map();
 const background = { configured: null, version: 0, bitmap: null, phase: "idle", retry: 0 };
 const lootTierLayers = new Map();
+let lootSheet = null;
 let lootTierCatalog = "";
 let mapFrame = 0, mapError = null, activeTip = null;
 // El punto se guarda respecto al mapa: medir su caja en cada fotograma frenaría el arrastre.
@@ -7767,6 +7768,19 @@ async function prepareImage(configured, retryMissing) {
   if (portableWorld()) await portableImage(version);
   else if (version === background.version) imagePhase("missing");
 }
+// Varias zonas de botín se juntan en un lienzo: escalar cada imagen en cada fotograma frenaba el arrastre.
+function lootOverlay(bitmaps) {
+  if (bitmaps.length < 2) { lootSheet = null; return bitmaps[0]; }
+  if (lootSheet?.bitmaps.length !== bitmaps.length || bitmaps.some((bitmap, i) => bitmap !== lootSheet.bitmaps[i])) {
+    const canvas = lootSheet?.canvas || document.createElement("canvas");
+    canvas.width = Math.max(...bitmaps.map((bitmap) => bitmap.width));
+    canvas.height = Math.max(...bitmaps.map((bitmap) => bitmap.height));
+    const ctx = canvas.getContext("2d");
+    for (const bitmap of bitmaps) ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    lootSheet = { bitmaps, canvas };
+  }
+  return lootSheet.canvas;
+}
 function drawGrid(ctx, view, overlays) {
   const { w, h, left, top, scale } = view;
   const size = camera.size, side = size * scale;
@@ -7780,7 +7794,8 @@ function drawGrid(ctx, view, overlays) {
   ctx.fillStyle = gridBackgroundColor;
   ctx.fillRect(left, top, side, side);
   if (background.bitmap) ctx.drawImage(background.bitmap, left, top, side, side);
-  for (const { bitmap } of overlays) ctx.drawImage(bitmap, left, top, side, side);
+  const loot = lootOverlay(overlays.map((layer) => layer.bitmap));
+  if (loot) ctx.drawImage(loot, left, top, side, side);
   ctx.strokeStyle = colors.borderTopColor;
   ctx.lineWidth = 1;
   ctx.strokeRect(left, top, side, side);
