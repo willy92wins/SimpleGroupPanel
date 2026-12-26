@@ -174,11 +174,13 @@ Decodifica el PBO y los PAA (DXT1/DXT3/DXT5, LZO1X y LZSS propios) con la biblio
 En **Mapa → Capas y leyenda → Zonas de botín** se pintan por encima del terreno los niveles de botín de la misión (de Tier 1 a Tier 4 y las zonas especiales). El bloque solo sale si el mapa tiene un catálogo configurado:
 
 - **Chernarus:** va en `maps/chernarus-loot`, también dentro del zip del servidor. Sale de los ficheros de economía que publica Bohemia y conserva su licencia, ADPL-SA (sin uso comercial); el detalle está en su [NOTICE.md](maps/chernarus-loot/NOTICE.md).
-- **Otro mapa:** se genera desde el proyecto de CE Tool de su misión, con la carpeta `layers` al lado del XML:
+- **Otro mapa,** o un Chernarus con el botín cambiado: se saca de la misión de tu servidor. Solo hacen falta dos de sus ficheros, `areaflags.map` y `cfglimitsdefinition.xml`:
 
 ```powershell
-sgpanel-server.exe map-loot-tiers --project CETool/namalsk.xml --out maps/namalsk-loot
+sgpanel-server.exe map-loot-tiers --mission C:\DayZServer\mpmissions\regular.namalsk --out maps\namalsk-loot
 ```
+
+Tarda menos de un minuto. Está probado con las misiones de Chernarus, Livonia, Nasdara y Namalsk. Quien edita la economía con CE Tool puede usar su proyecto en lugar de la misión, con `--project CETool\namalsk.xml` y la carpeta `layers` al lado del XML.
 
 Desde el código fuente, `python -m sgpanel` en lugar de `sgpanel-server.exe`. Después, apunta `loot_tiers` al `loot-tiers.json` generado: en [panel.example.toml](panel.example.toml) está cómo hacerlo en el panel local, para todo un mapa en el central y para un solo servidor. Si el catálogo falta o no vale, el panel no arranca y dice por qué.
 

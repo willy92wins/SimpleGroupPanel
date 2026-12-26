@@ -64,6 +64,63 @@ def test_import_preserves_orientation_and_small_zones(imported):
     assert _alpha(catalog.image("unique")) == [112, 0, 0, 0]
 
 
+def _packed(cells, bits):
+    """Cells go in 32-bit numbers, the first one in the high end."""
+    each = 32 // bits
+    groups = [cells[at:at + each] for at in range(0, len(cells), each)]
+    return struct.pack(f"<{len(groups)}I", *(int("".join(f"{cell:0{bits}b}" for cell in group), 2) for group in groups))
+
+
+def _mission(folder, cells, values, usage_bits=32, value_bits=8):
+    """A server mission: `areaflags.map` goes row by row from the south-west corner, usages first and then values."""
+    folder.mkdir()
+    names = "".join(f'<value name="{name}"/>' for name in values)
+    (folder / "cfglimitsdefinition.xml").write_text(
+        f'<lists><usageflags><usage name="Town"/></usageflags><valueflags>{names}</valueflags></lists>', encoding="utf-8"
+    )
+    usages = b"\xff" * (len(cells) * usage_bits // 8)
+    (folder / "areaflags.map").write_bytes(struct.pack("<6I", 4, 4, 15360, 15360, usage_bits, 0) + usages + _packed(cells, value_bits))
+    return folder
+
+
+#: The same zones as the `imported` project: Tier 1 in the south-east and north-west corners, Unique in the north-west one.
+SAME_CELLS = [0, 0, 0, 2, *[0] * 8, 3, 0, 0, 0]
+
+
+@pytest.mark.parametrize(("usage_bits", "value_bits"), [(32, 8), (32, 4), (0, 4)], ids=["chernarus", "livonia", "namalsk"])
+def test_the_mission_of_the_server_gives_the_same_zones_as_its_project(tmp_path, imported, usage_bits, value_bits):
+    """At full size: halving the map hides two neighbouring cells swapped. Namalsk names seven tiers and paints four."""
+    values = ["Unique", "Tier1", *(f"Tier{tier}" for tier in range(2, 7))]
+    mission = _mission(tmp_path / "mission", SAME_CELLS, values, usage_bits, value_bits)
+    results = []
+    for option, source in (("--mission", mission), ("--project", tmp_path / "ce" / "terrain.xml")):
+        target = tmp_path / "maps" / option
+        assert main(["map-loot-tiers", option, str(source), "--out", str(target)]) == 0
+        results.append({path.name: path.read_bytes() for path in target.iterdir()})
+    assert results[0] == results[1] and sorted(results[0]) == [loottiers.MANIFEST, "tier1.png", "unique.png"]
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda data: data[:20], "cabecera"),
+        (lambda data: struct.pack("<I", 8) + data[4:], "cabecera"),
+        (lambda data: data[:-1], "tamaño inesperado"),
+        (lambda data: data + data[-16:], "tamaño inesperado"),
+        (lambda data: data[:-16] + bytes(16), "no contiene capas"),
+    ],
+    ids=["a-medias", "no-es-cuadrado", "falta-una-casilla", "16-bits-por-casilla", "sin-pintar"],
+)
+def test_a_mission_file_that_cannot_be_read_leaves_nothing(tmp_path, capsys, change, error):
+    mission = _mission(tmp_path / "mission", SAME_CELLS, ["Unique", "Tier1"])
+    area = mission / "areaflags.map"
+    area.write_bytes(change(area.read_bytes()))
+    with pytest.raises(SystemExit) as stopped:
+        main(["map-loot-tiers", "--mission", str(mission), "--out", str(tmp_path / "loot")])
+    assert stopped.value.code == 2 and error in capsys.readouterr().err
+    assert [path.name for path in tmp_path.iterdir()] == ["mission"]
+
+
 def test_standalone_loot_tiers_from_panel_config(tmp_path, imported):
     cfg = make_config(tmp_path)
     cfg.path.write_text('[map]\nloot_tiers = "loot/loot-tiers.json"\n', encoding="utf-8")

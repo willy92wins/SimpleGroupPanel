@@ -143,6 +143,7 @@ key_env = "SGPANEL_CHATTY_KEY"
 # Zonas de botín de cada mapa. La clave es el `map` del servidor y la ruta, relativa a panel.toml.
 # [central.loot_tiers]
 # chernarusplus = "maps/chernarus-loot/loot-tiers.json"
+# namalsk = "maps/namalsk-loot/loot-tiers.json"   # las de otro mapa se sacan de su misión con map-loot-tiers
 
 # [[servers]] del central (varios servidores). Cada uno puede llevar el UUID que
 # CFTools le asigna; sin esa clave, ese servidor no tiene nada de CFTools y sus
