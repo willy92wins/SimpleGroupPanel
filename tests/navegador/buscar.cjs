@@ -924,6 +924,7 @@ bench("BUSCAR EN EL CHAT (Q1 a Q12)", async ({ open, part, recorded }) => {
     await p.page.locator("#chat-text").tap();
     await p.page.setViewportSize({ width: 390, height: 400 });
     await p.advance(300);
+    await p.painted(); // El aviso de que la ventana ha encogido llega con el fotograma siguiente.
     const view = await p.page.evaluate(() => ({ log: document.querySelector("#chat-scroll").clientHeight, focus: document.activeElement.id, send: document.querySelector("#chat-send").getBoundingClientRect().bottom }));
     check(view.log >= 100, `escribiendo con el teclado fuera, del chat se ven ${view.log} px`);
     check(view.focus === "chat-text" && view.send <= 401, `escribiendo con el teclado fuera, se pierde el foco o «Enviar» queda tapado: ${JSON.stringify(view)}`);
