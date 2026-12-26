@@ -587,3 +587,55 @@ La barra de abajo enseña además la versión del panel; eso lo comprueba `tests
 ## 16. El inventario leído de `players.db` (I1, `inventario.cjs`)
 
 - **I1. Una lectura que falla se repite al medio minuto,** y no a los tres, que es lo que se espera tras una buena.
+
+## 17. Buscar en el chat (Q1 a Q12, `buscar.cjs`)
+
+### Lo que contesta el central
+
+`GET /api/chat/search?q=&channel=&before_id=&limit=` (permiso `chat.use`) contesta `{results: [{id, at, author: {id, name, bot}, channel, excerpt, marks}], has_more}`.
+
+- Salen los mensajes que tienen todas las palabras de `q` en el texto o en el nombre de quien escribió, sin mirar mayúsculas ni tildes, del más nuevo al más viejo. `limit` es 20 si no se dice, y 100 como mucho. La página siguiente se pide con `before_id`, el `id` del último. Sin `channel`, los dos canales; con NexoBot apagado, solo `admins`.
+- `at` es un número, en segundos. `excerpt` es el texto en un renglón, entero o un trozo de unas 240 letras con `…` donde se corta. `marks` son tramos `[desde, hasta)` de `excerpt`, contando letras de Unicode: `[...excerpt].slice(desde, hasta)`. Puede venir vacío, si lo que casa es el nombre.
+- 400 con `{detail}` si `q` está vacía o pasa de 2000 letras.
+
+El mensaje y lo que tiene alrededor se piden con lo de siempre: `/api/chat/messages?channel=&before_id=<id + 1>&limit=50` da los que acaban en él, y `after_id=<id>`, los siguientes. Los dos llegan de más viejo a más nuevo, y su `has_more` dice si quedan más por ese lado.
+
+### La pantalla
+
+- **Q1. El buscador.** `#chat-search` (`type="search"`, «Buscar en el chat» para el lector de pantalla) está en la vista Chat, siempre a la vista en el escritorio. En el móvil puede estar detrás de `#chat-search-open`, un botón con el mismo nombre que lo abre y le da el foco.
+- **Q2. Buscar.** Un cuarto de segundo después de la última tecla, o al momento con Intro, pide `/api/chat/search?q=…&limit=20`, sin `channel`: busca en las dos pestañas a la vez. Vale lo último que se ha escrito: una respuesta que llega tarde no pisa a otra más nueva. Vacío o solo con espacios no pide nada.
+- **Q3. Los resultados.** Mientras hay algo escrito, `#chat-results` está en el sitio del historial. Cada uno es `button[data-chat-result="<id>"]`, en el orden en que llegan, con quién lo escribió, la fecha y la hora en un `<time>`, el trozo con cada tramo de `marks` en un `<mark>` y, si NexoBot está activado, en qué
+  pestaña está. Un emoji delante no desplaza las marcas.
+- **Q4. Cuántos hay.** `#chat-search-status` (`role="status"`) dice «Buscando…», «1 mensaje», «7 mensajes», «Más de 20 mensajes» si `has_more`, o «Ningún mensaje con «lo buscado».». Si falla, el error y `#chat-search-retry`, «Reintentar». `#chat-results-more`, «Ver más antiguos», sale solo si quedan: los añade debajo sin mover lo que se está viendo.
+- **Q5. Abrir uno.** Pulsarlo lleva a su sitio en la conversación: la pestaña de su canal, los 50 mensajes que acaban en él y los 50 siguientes, con ese a la vista, señalado y con el foco. Cada fila del chat lleva `data-message="<id>"`; la que se ha abierto, también `data-found`. Las filas solo enseñan la hora, así que
+  entre dos mensajes de días distintos, y antes del primero, hay un `[data-chat-day="2026-12-20"]` con el día, también en el chat de siempre. Es uno por día, aunque lleguen más mensajes por arriba o por abajo.
+- **Q6. Mirando un mensaje antiguo.** Si por debajo quedan más, lo que se ve no es lo último: los mensajes que llegan no se mezclan, nada se marca como leído y los contadores de sin leer siguen al día. «Cargar mensajes anteriores» funciona como siempre, y abajo `#chat-newer`, «Ver los siguientes», trae los 50 que siguen. `#chat-latest`, «Ir a lo
+  último», vuelve al chat de siempre; enviar un mensaje, también. Cuando ya no queda ninguno por debajo, es el chat de siempre: llegan los nuevos y se marcan como leídos.
+- **Q7. Volver.** Con un mensaje abierto, `#chat-results-back`, «Volver a los resultados», enseña la lista donde estaba, con el foco en el que se abrió, sin pedirla otra vez.
+- **Q8. Cerrar.** Esc en el buscador, su botón de borrar (`#chat-search-clear`) o dejarlo vacío cierran la búsqueda. Desde los resultados vuelve el chat donde estaba; con un mensaje abierto, se sigue viendo ese. Pulsar una pestaña del chat también la cierra y enseña ese canal, por lo último. Lo que hubiera a medio escribir sigue ahí.
+- **Q9. Desde la cabecera.** La búsqueda de arriba tiene un grupo «Chat», el último. Con dos letras o más pide `/api/chat/search?q=…&limit=5` un cuarto de segundo después de la última tecla; mientras, `#search-note` dice «Buscando en el chat…». Cada opción lleva el trozo y, al lado, quién y cuándo. Elegir una la abre como en Q5. Si `has_more`, «Ver
+  más» lleva al chat con esa búsqueda hecha. Los demás grupos no esperan al chat. Si falla, salen igual, y la nota dice «No se ha podido buscar en el chat.».
+- **Q10. A quién.** Sin permiso de chat, o en el panel local, no hay buscador ni grupo «Chat», y no sale ninguna petición.
+- **Q11. Textos ajenos.** Un mensaje o un nombre con `<img onerror>` sale como texto en los dos sitios.
+- **Q12. Móvil.** A 360 × 640 caben el buscador, los resultados y el mensaje abierto sin barra horizontal; lo que se toca mide 44 px o más, y la letra del buscador, 16 px o más: con menos, el iPhone amplía la página.
+
+## 18. Nombres que ha usado un jugador (U1 a U7, `nombres.cjs`)
+
+### Lo que contesta el central
+
+`GET /api/servers/{id}/players/{steam64}/names` (permiso `players.view`, o el propio Steam64) contesta `{steam64, names: [{name, seen: [{source, now, since, last}]}], steam_read_at}`.
+
+- Un nombre, una entrada: primero los de ahora y después hacia atrás. `seen` lleva una fila por sitio, en este orden: `dayz`, `steam` y `cftools`. `now` dice si es su nombre actual ahí; `since`, desde cuándo lo tiene; `last`, hasta cuándo se le vio con él. Si lo ha usado varias veces, las dos son de la última. Son horas ISO o `null` si no se sabe.
+- Steam da los diez últimos cambios, con su hora. De los demás solo se sabe cuándo los vio el panel por última vez, así que no traen `since`.
+- `steam_read_at` es de cuándo es lo de Steam: `null` si no ha contestado. Puede tardar unos segundos, lo que tarde Steam.
+
+### La pantalla
+
+- **U1. Dónde y cómo.** En la ficha de un jugador, también si no está en la última foto, `#player-names` lleva el título «Nombres» y una fila `[data-used-name]` por nombre, en el orden en que llegan: el nombre y, por cada sitio, «DayZ», «Steam» o «CFTools» y cuándo. Si es el de ahora, «ahora», o «desde el 19 may 2024» si hay `since`. Si no, «del 5 jun 2015
+  al 8 may 2019», «hasta el 20 dic 2026» o «desde el 5 jun 2015», según lo que se sepa; sin fechas, solo el sitio.
+- **U2. Una petición por ficha.** Se pide al abrirla, y el refresco no la repite. Lo demás de la ficha no la espera. Mientras llega, «Buscando nombres…»; si falla, «No se han podido cargar los nombres.» y `#player-names-retry`, «Reintentar».
+- **U3. Los de CFTools.** Cuando llegan sus estadísticas, los `names` que no estuvieran se añaden al final con «CFTools» y sin fecha, y los que ya estaban llevan también «CFTools». «Alias» deja de salir en las estadísticas.
+- **U4. Muchos.** A la vista, los seis primeros. `#player-names-more`, «Ver los 14 nombres», enseña todos y pasa a «Ver menos». El refresco no lo cierra.
+- **U5. Lo que falta.** Si se le conoce un nombre o ninguno, debajo dice «No se le conocen otros nombres.». Con `steam_read_at` a `null`, «Steam no ha contestado: pueden faltar nombres.».
+- **U6. El panel local** no pide nada: su ficha sigue con «Nombres registrados».
+- **U7. Nombres ajenos.** Uno con `<img onerror>` sale como texto, y uno de 64 letras seguidas cabe a 360 px sin barra horizontal.

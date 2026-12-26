@@ -1670,6 +1670,17 @@ class ChattyStore:
             conn.close()
         return inserted
 
+    def names_of(self, steam64: str) -> list[dict[str, Any]]:
+        """Los nombres que se le han visto a un jugador: `[{source, name, last_seen}]`."""
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT source, name, last_seen FROM player_name_history WHERE steam64 = ?", (steam64,)
+            ).fetchall()
+        finally:
+            conn.close()
+        return [dict(row) for row in rows]
+
     def names_map(
         self, steam64s: Iterable[str] | None = None
     ) -> dict[str, list[dict[str, Any]]]:

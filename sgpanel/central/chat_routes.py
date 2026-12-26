@@ -115,6 +115,31 @@ def api_chat_messages(
     )
 
 
+@router.get("/api/chat/search")
+def api_chat_search(
+    request: Request,
+    principal: Principal = Depends(require_perm(CHAT_PERM)),
+    q: str = Query(""),
+    channel: str | None = Query(None),
+    before_id: str | None = Query(None),
+    limit: int = Query(20),
+) -> JSONResponse:
+    """Busca en lo escrito y en quién lo escribió, de lo más nuevo a lo más viejo. Sin `channel`, en todo el chat."""
+    query = q.strip()
+    if not query:
+        raise HTTPException(400, "escribe lo que quieres buscar")
+    if len(query) > MAX_TEXT_CHARS:
+        raise HTTPException(400, f"la búsqueda supera {MAX_TEXT_CHARS} caracteres")
+    before = None if before_id is None else _chat_id(before_id, "before_id")
+    central = _central(request)
+    if channel is not None:
+        channels = (_valid_channel(channel),)
+    else:
+        channels = CHANNELS if central.nexobot.enabled else (DEFAULT_CHANNEL,)
+    results, has_more = central.chat.search(query, channels=channels, before_id=before, limit=limit)
+    return JSONResponse({"results": results, "has_more": has_more})
+
+
 @router.post("/api/chat/messages")
 def api_chat_send(
     request: Request,

@@ -1192,6 +1192,43 @@ def api_server_player_identity(
     return JSONResponse(body)
 
 
+@router.get("/api/servers/{server_id}/players/{steam64}/names")
+async def api_server_player_names(
+    server_id: str,
+    steam64: str,
+    request: Request,
+    principal: Principal = Depends(current_principal),
+) -> JSONResponse:
+    """Los nombres que ha usado un jugador en DayZ y en Steam, de ahora hacia atrás (`names.used_names`).
+
+    Misma política que `…/identity`. La lista de Steam se lee al pedirla, así
+    que puede tardar lo que tarde Steam (cinco segundos como mucho). Si falla
+    sale lo demás; `steam_read_at` dice de cuándo es, `null` si no se ha leído.
+    """
+    if not STEAM64_RE.fullmatch(steam64):
+        raise HTTPException(400, "Steam64 inválido")
+    server = _server_or_404(request, server_id)
+    if steam64 != str(principal.steam64 or "").strip() and not principal.has("players.view"):
+        raise HTTPException(403, "permiso requerido: players.view")
+    return JSONResponse(await wait_apart(_player_names, request, server.id, steam64, now(request)))
+
+
+def _player_names(request: Request, server_id: str, steam64: str, moment: float) -> dict[str, Any]:
+    central = _central(request)
+    read = names.refresher_for(request.app.state, get_config(request).db_path).aliases(steam64, moment)
+    aliases, read_at = read or ([], None)
+    used = names.used_names(
+        central.chatty_store.names_of(steam64),
+        aliases,
+        dayz_name=central.dayz_name(server_id, steam64),
+        steam_name=(central.steam_profiles().get(steam64) or {}).get("name", ""),
+    )
+    for name in used:
+        for place in name["seen"]:
+            place["since"], place["last"] = snapshot_iso(place["since"]), snapshot_iso(place["last"])
+    return {"steam64": steam64, "names": used, "steam_read_at": snapshot_iso(read_at)}
+
+
 # -- notas, Twitch y usuario del jugador (BRIEF player-notes) ----------------
 
 
