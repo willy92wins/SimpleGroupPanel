@@ -1878,7 +1878,8 @@ class ChattyStore:
         """Steam64 cuyo histórico de nicks se parece a `name` (§4.B).
 
         Se usa en `chatty_player_watch` cuando el modelo da un nombre en vez de
-        un Steam64. Mismo filtro que la alerta: longitud y `name_score`.
+        un Steam64. Filtra por longitud y `name_score`, como la alerta, pero aquí
+        el número del final sí cuenta.
         """
         needle = normalize_loose(name)
         if len(needle) < max(1, int(min_length)):

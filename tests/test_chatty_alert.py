@@ -267,6 +267,52 @@ def test_cada_letra_con_marca_se_compara_sin_ella():
     assert normalize_exact("Иван 漢字") == ""
 
 
+def test_un_nombre_acabado_en_numero_avisa(tmp_path: Path):
+    with env(tmp_path, players=[online_player(PLAYER, name="Carlos")]) as (
+        client,
+        central,
+        cfg,
+        channel,
+        clock,
+    ):
+        _viewers(central, channel, "carlos1988", at=clock() - 30)
+        central.evaluate_incidents(clock())
+        found = _incidents(cfg)
+        assert len(found) == 1
+        assert "parecido al 95 % a «carlos1988»" in found[0]["title"]
+
+
+def test_el_numero_del_final_no_cuenta_si_lo_lleva_uno_solo():
+    def score(player: str, login: str, threshold: float = 0.85) -> float | None:
+        viewers = [{"user_login": login, "user_name": login, "first_seen": T0}]
+        found = find_matches(
+            _players(player), viewers, threshold=threshold, min_name_length=5, ignore_names=["survivor"]
+        )
+        return found[0]["score"] if found else None
+
+    for player, login in (
+        ("Carlos", "carlos1988"),
+        ("Carlos1988", "carlos"),
+        ("C4rl0s", "carlos_1988_"),
+        ("Carlos (1988)", "carlos"),
+        ("Ángel", "angel2001"),
+    ):
+        assert score(player, login) == 0.95, (player, login)
+        assert score(player, login, threshold=1.0) is None, (player, login)
+    # Lo que ya era idéntico lo sigue siendo, también si la cifra es una letra.
+    for player, login in (("Carlos1988", "carlos1988"), ("Carlos99", "carlos"), ("Anton10", "antonio")):
+        assert score(player, login) == 1.0, (player, login)
+    for player, login in (
+        ("Carlos77", "carlos1988"),  # cada uno con el suyo: son otros
+        ("Carlos2001", "carlos1988"),
+        ("Carl", "carl1988"),  # demasiado corto
+        ("Survivor (13)", "survivor"),  # el nombre por defecto de DayZ nunca avisa
+        ("Survivor (13)", "survivorie"),
+        ("Survivor", "survivor1988"),
+    ):
+        assert score(player, login) is None, (player, login)
+
+
 def test_nombres_cortos_y_parecidos_lejanos_no_casan(tmp_path: Path):
     with env(tmp_path, players=[online_player(PLAYER, name="alexis")]) as (
         client,
