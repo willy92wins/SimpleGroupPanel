@@ -41,12 +41,12 @@ import re
 import sqlite3
 import threading
 import time
-import unicodedata
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .. import audit
+from .letters import plain as _plain
 
 #: Autor reservado de NexoBot (BRIEF §2).
 BOT_ID = "nexobot"
@@ -200,23 +200,6 @@ def _message(row: Any) -> dict[str, Any]:
         "mentions": [str(item) for item in mentions],
         "channel": str(row["channel"] or DEFAULT_CHANNEL),
     }
-
-
-class _Letters(dict[int, str]):
-    """Cada letra sin su tilde. Recordarlas cuesta la tercera parte que normalizar cada mensaje entero."""
-
-    def __missing__(self, code: int) -> str:
-        plain = "".join(char for char in unicodedata.normalize("NFKD", chr(code)) if not unicodedata.combining(char))
-        self[code] = plain
-        return plain
-
-
-_LETTERS = _Letters()
-
-
-def _plain(text: str) -> str:
-    """Sin mayúsculas ni tildes: `camion` encuentra «Camión» y `nandu`, «Ñandú»."""
-    return text.lower() if text.isascii() else text.translate(_LETTERS).casefold()
 
 
 def _unformatted(text: str) -> str:

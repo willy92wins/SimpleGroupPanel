@@ -13,7 +13,6 @@ import itertools
 import json
 import random
 import sqlite3
-import string
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,6 +20,7 @@ from types import SimpleNamespace
 
 from sgpanel import audit
 from sgpanel.central import config as central_config
+from sgpanel.central.letters import plain
 from sgpanel.central.store import Store, encode_before
 from sgpanel.identity import steam64_to_uid
 from sgpanel.sources.serverlog import CATEGORIES
@@ -220,6 +220,35 @@ def test_q_busca_por_nombre_steam64_y_texto_sin_mayusculas(tmp_path: Path):
         assert body["events"] == []
         assert body["matched"] == 0
         assert body["next_before"] is None
+
+
+def test_buscar_a_un_jugador_no_mira_mayusculas_ni_tildes(tmp_path: Path):
+    """`lower` de SQLite solo sabe de la A a la Z: «capitán» no encontraba a «CAPITÁN», ni «ñete» a «Ñete»."""
+    cfg = make_central_config(tmp_path)
+    names = {"cap": "CAPITÁN Trueno", "nh": "Ñete", "ru": "Иван", "zo": "zoë_92", "ab": "Abel"}
+    with central_client(cfg, principal("map.view")) as client:
+        send(client, [item(cursor, T0, name=name, uid=f"uid-{cursor}", text="se conectó") for cursor, name in names.items()])
+        # El panel apunta con qué nombre juega cada uno mientras está conectado.
+        client.app.state.central.chatty_store.remember_dayz_names({str(n): name for n, name in enumerate(names.values())})
+        for cursor, needles in {
+            "cap": ("CAPITÁN", "capitán", "Capitan", "PITAN TRU"),
+            "nh": ("ÑETE", "ñete", "nete"),
+            "ru": ("ИВАН", "иван"),
+            "zo": ("ZOË", "zoe_92", "Zoé"),
+            "ab": ("ABEL", "abel"),
+        }.items():
+            for needle in needles:
+                body = fetch(client, q=needle).json()
+                assert cursors(body["events"]) == [cursor] and body["matched"] == 1, needle
+
+
+def test_en_la_descripcion_tampoco_cuentan_las_mayusculas(tmp_path: Path):
+    """Quien mató a quién va en el texto: «ñandú» tiene que encontrar «a manos de Ñandú»."""
+    store = _store(tmp_path)
+    texts = {"mayus": "murió a manos de ÑANDÚ", "inicial": "murió a manos de Ñandú 2"}
+    _publish(store, [item(cursor, T0 + n, name="Ana", text=text) for n, (cursor, text) in enumerate(texts.items())])
+    for needle in ("ñandú", "ÑANDÚ", "Ñandú", "MURIÓ A MANOS"):
+        assert cursors(store.events(SERVER, q=needle)["events"]) == ["inicial", "mayus"], needle
 
 
 # -- 3. `steam64`, `categories`, `since` + `until` -------------------------
@@ -553,19 +582,23 @@ def test_q_encuentra_lo_mismo_que_mirar_campo_a_campo(tmp_path: Path):
         for n in range(150)
     ]
     _publish(store, lines)
-    fold = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
     needles = [piece[i:j] for piece in parts for i in range(len(piece)) for j in (i + 1, i + 3, len(piece))]
+    needles += [change(needle) for needle in needles for change in (str.upper, str.lower, plain)]
     needles += ["solo-en-raw", "uid-1", "steam64", "category", '":"', PLAYER, PLAYER[:9], " y ", "\\\\", '\\"', "u001f"]
     found = 0
     for needle in dict.fromkeys(filter(None, needles)):
-        expected = [
-            line["cursor"]
-            for line in reversed(lines)
-            if any(needle.translate(fold) in line[field].translate(fold) for field in ("name", "steam64", "text"))
-        ]
-        body = store.events(SERVER, q=needle, limit=500)
-        assert cursors(body["events"]) == expected and body["matched"] == len(expected), needle
-        found += bool(expected)
+        names = [name for name in parts if plain(needle) in plain(name)]
+        body = store.events(SERVER, q=needle, names=names, limit=500)
+        seen = cursors(body["events"])
+        assert body["matched"] == len(seen), needle
+        assert seen == [line["cursor"] for line in reversed(lines) if line["cursor"] in seen], needle
+        for line in lines:
+            said = [line["name"], line["steam64"], line["text"]]
+            if line["name"] in names or any(needle.lower() in text.lower() for text in said):
+                assert line["cursor"] in seen, (needle, said)
+            elif line["cursor"] in seen:
+                assert any(plain(needle) in plain(text) for text in said), (needle, said)
+        found += bool(seen)
     assert found > 60
 
 

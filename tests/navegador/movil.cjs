@@ -318,10 +318,11 @@ async function matrix(p, width, check) {
       check(!await page.isVisible(bar) && await page.evaluate(() => document.querySelector("#chat-text").getBoundingClientRect().bottom <= innerHeight), "al escribir en el chat, la barra no se quita o el campo no se ve");
       if (width === 390) await p.shot("390-chat-foco");
       await page.setViewportSize({ width, height: 465 });
-      check(!await page.isVisible(bar) && await page.evaluate(() => {
+      // El panel se ajusta con el aviso de que la ventana ha encogido, que puede llegar un poco después.
+      check(!await page.isVisible(bar) && await p.until(() => page.evaluate(() => {
         const box = document.activeElement.getBoundingClientRect();
         return document.activeElement.id === "chat-text" && box.top >= 0 && box.bottom <= innerHeight;
-      }), "con el teclado del móvil abierto, el campo del chat no se ve entero");
+      })), "con el teclado del móvil abierto, el campo del chat no se ve entero");
       await page.setViewportSize({ width, height: 844 });
       await page.keyboard.press("Tab");
       check(await page.isVisible(bar), "al dejar de escribir en el chat, la barra no vuelve");

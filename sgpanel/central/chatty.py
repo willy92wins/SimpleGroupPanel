@@ -37,6 +37,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from .. import audit
 from .config import ChattyConfig
+from .letters import plain
 
 #: Tipos de evento (`chatty_events.kind`).
 KINDS: tuple[str, ...] = (
@@ -1680,6 +1681,19 @@ class ChattyStore:
         finally:
             conn.close()
         return [dict(row) for row in rows]
+
+    def names_like(self, text: str) -> list[str]:
+        """Los nombres vistos en DayZ con letras de fuera de la A a la Z que llevan `text`, sin mirar mayúsculas ni tildes."""
+        wanted = plain(text)
+        conn = self._conn()
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT name FROM player_name_history "
+                "WHERE source = 'dayz' AND length(name) <> length(CAST(name AS BLOB))"
+            ).fetchall()
+        finally:
+            conn.close()
+        return [row["name"] for row in rows if wanted in plain(row["name"])]
 
     def names_map(
         self, steam64s: Iterable[str] | None = None

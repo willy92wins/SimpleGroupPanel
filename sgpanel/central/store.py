@@ -214,6 +214,11 @@ def _loads(raw: Any, default: Any) -> Any:
     return value if isinstance(value, type(default)) else default
 
 
+def _like(text: str, loose: Iterable[str] = ()) -> str:
+    """Patrón de `LIKE … ESCAPE '!'` que encuentra `text` en cualquier sitio, con cualquier letra en el de las de `loose`."""
+    return "%" + "".join("_" if char in loose else f"!{char}" if char in "!%_" else char for char in text) + "%"
+
+
 def _event_cursor(item: dict[str, Any]) -> str:
     """Clave de deduplicación de un evento: su cursor, su id o su contenido.
 
@@ -485,6 +490,7 @@ class Store:
         category: str | None = None,
         categories: Iterable[str] | None = None,
         q: str | None = None,
+        names: Iterable[str] = (),
         steam64: str | None = None,
         before: str | None = None,
     ) -> dict[str, Any]:
@@ -495,6 +501,7 @@ class Store:
         opcionales y combinables: `since`/`until` por `at`, `category` o
         `categories` (lista), `steam64` exacto y `q` como subcadena sin
         distinguir mayúsculas sobre `SEARCH_FIELDS` (nunca `raw` ni `uid`).
+        Con `q`, valen también los de quien se llame como alguno de `names`.
 
         `matched` cuenta **todos** los que cumplen los filtros (no la página) y
         `next_before` es el cursor de `before` del último evento de la página
@@ -532,18 +539,24 @@ class Store:
             clauses.append("at <= ?")
             params.append(float(until))
         if q:
-            # `lower` de SQLite solo pliega A-Z (sin acentos): basta para el
-            # contrato y evita una función de Python por fila (100 000 filas).
-            search = " OR ".join(
-                f"instr(lower(coalesce(json_extract(payload, '$.{field}'), '')), lower(?)) > 0"
-                for field in SEARCH_FIELDS
-            )
+            # `LIKE` solo iguala mayúsculas de la A a la Z: las demás que se hayan escrito se pasan a minúsculas en cada
+            # campo. Con una función de Python por línea, un millón de eventos eran varios segundos más.
+            q = "".join(char.lower() if len(char.lower()) == 1 else char for char in q)
+            others = {char for char in q if not char.isascii() and len(char.upper()) == 1 and char.upper() != char}
+            text = "json_extract(payload, '$.{}')"
+            for char in others:
+                text = f"replace({text}, '{char.upper()}', '{char}')"
+            found = " OR ".join(f"{text.format(field)} LIKE ? ESCAPE '!'" for field in SEARCH_FIELDS)
+            patterns = [_like(q)] * len(SEARCH_FIELDS)
             if q.isprintable() and not set(q) & {'"', "\\"}:
                 # Tal cual está en la línea: descartar así las que no lo llevan ahorra abrir su JSON.
-                clauses.append("instr(lower(payload), lower(?)) > 0")
-                params.append(str(q))
-            clauses.append(f"({search})")
-            params.extend([str(q)] * len(SEARCH_FIELDS))
+                found = f"payload LIKE ? ESCAPE '!' AND ({found})"
+                patterns.insert(0, _like(q, others))
+            if names:
+                found += " OR json_extract(payload, '$.name') IN (SELECT value FROM json_each(?))"
+                patterns.append(json.dumps(list(names)))
+            clauses.append(f"({found})")
+            params += patterns
         unfiltered = clauses == ["server_id = ?"]
         of_type = f"category IN ({', '.join('?' * len(selected))})"
         paged, paged_params = list(clauses), list(params)
@@ -561,18 +574,10 @@ class Store:
 
         try:
             counts = self._category_counts(conn, server_id)
+            matched = None
             if unfiltered:
                 matched = sum(total for name, total in counts.items() if not selected or name in selected)
-            else:
-                matched = int(
-                    conn.execute(
-                        f"SELECT COUNT(*) AS total FROM server_events INDEXED BY {index} "
-                        f"WHERE {' AND '.join(clauses)} AND {of_type if selected else '1'}",
-                        (*params, *selected),
-                    ).fetchone()["total"]
-                    or 0
-                )
-            if not matched:
+            if matched == 0:
                 rows = []
             elif steam64 and selected:
                 rows = page(of_type, *selected)
@@ -582,6 +587,17 @@ class Store:
                 rows = sorted(rows, key=lambda row: (row["at"], row["id"]), reverse=True)[: size + 1]
             else:
                 rows = page()
+            if matched is None and not before and len(rows) <= size:
+                matched = len(rows)  # Han cabido todos: contarlos aparte sería mirar otra vez cada línea.
+            elif matched is None:
+                matched = int(
+                    conn.execute(
+                        f"SELECT COUNT(*) AS total FROM server_events INDEXED BY {index} "
+                        f"WHERE {' AND '.join(clauses)} AND {of_type if selected else '1'}",
+                        (*params, *selected),
+                    ).fetchone()["total"]
+                    or 0
+                )
         finally:
             conn.close()
         next_before = None

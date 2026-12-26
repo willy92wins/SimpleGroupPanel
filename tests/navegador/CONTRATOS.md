@@ -640,3 +640,10 @@ El mensaje y lo que tiene alrededor se piden con lo de siempre: `/api/chat/messa
 - **U5. Lo que falta.** Si se le conoce un nombre o ninguno, debajo dice «No se le conocen otros nombres.». Con `steam_read_at` a `null`, «Steam no ha contestado: pueden faltar nombres.».
 - **U6. El panel local** no pide nada: su ficha sigue con «Nombres registrados».
 - **U7. Nombres ajenos.** Uno con `<img onerror>` sale como texto, y uno de 64 letras seguidas cabe a 360 px sin barra horizontal.
+
+## 19. Buscar en Eventos (E1 y E2, `eventos.cjs`)
+
+El central busca lo escrito en el nombre, el Steam64 y la descripción, sin mirar mayúsculas de ningún alfabeto. A los jugadores los encuentra también si su nombre lleva tildes y se ha escrito sin ellas: `capitan`, a «CAPITÁN».
+
+- **E1. Lo encontrado.** `#events-search` pide `server-events?q=…` con lo escrito tal cual. En cada fila, el jugador y la descripción llevan en un `<mark>` lo que coincide, aunque allí tenga otras mayúsculas o tildes.
+- **E2. Signos y textos ajenos.** `(2)`, `.*` o `[\` se marcan tal cual, y un nombre con `<img onerror>` sale como texto.
