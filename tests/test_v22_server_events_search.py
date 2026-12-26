@@ -212,7 +212,6 @@ def test_q_busca_por_nombre_steam64_y_texto_sin_mayusculas(tmp_path: Path):
         assert cursors(fetch(client, q="CAZADORNOCTURNO").json()["events"]) == ["nombre"]
         assert cursors(fetch(client, q=PLAYER).json()["events"]) == ["steam"]
         assert cursors(fetch(client, q="RIFLE").json()["events"]) == ["texto"]
-        assert cursors(fetch(client, q="se conecto").json()["events"]) == ["nombre"]
         # `raw` y `uid` no se buscan: el contrato los excluye.
         assert fetch(client, q="rawmarker").json()["matched"] == 0
         assert fetch(client, q="uid-bbb").json()["matched"] == 0
@@ -228,17 +227,28 @@ def test_buscar_a_un_jugador_no_mira_mayusculas_ni_tildes(tmp_path: Path):
     cfg = make_central_config(tmp_path)
     names = {"cap": "CAPITÁN Trueno", "nh": "Ñete", "ru": "Иван", "zo": "zoë_92", "ab": "Abel"}
     with central_client(cfg, principal("map.view")) as client:
-        send(client, [item(cursor, T0 + n, name=name, uid=f"uid-{cursor}", text="se conectó") for n, (cursor, name) in enumerate(names.items())])
+        send(client, [item(cursor, T0, name=name, uid=f"uid-{cursor}", text="se conectó") for cursor, name in names.items()])
+        # El panel apunta con qué nombre juega cada uno mientras está conectado.
+        client.app.state.central.chatty_store.remember_dayz_names({str(n): name for n, name in enumerate(names.values())})
         for cursor, needles in {
             "cap": ("CAPITÁN", "capitán", "Capitan", "PITAN TRU"),
             "nh": ("ÑETE", "ñete", "nete"),
             "ru": ("ИВАН", "иван"),
             "zo": ("ZOË", "zoe_92", "Zoé"),
-            "ab": ("ABEL", "ábel"),
+            "ab": ("ABEL", "abel"),
         }.items():
             for needle in needles:
                 body = fetch(client, q=needle).json()
                 assert cursors(body["events"]) == [cursor] and body["matched"] == 1, needle
+
+
+def test_en_la_descripcion_tampoco_cuentan_las_mayusculas(tmp_path: Path):
+    """Quien mató a quién va en el texto: «ñandú» tiene que encontrar «a manos de Ñandú»."""
+    store = _store(tmp_path)
+    texts = {"mayus": "murió a manos de ÑANDÚ", "inicial": "murió a manos de Ñandú 2"}
+    _publish(store, [item(cursor, T0 + n, name="Ana", text=text) for n, (cursor, text) in enumerate(texts.items())])
+    for needle in ("ñandú", "ÑANDÚ", "Ñandú", "MURIÓ A MANOS"):
+        assert cursors(store.events(SERVER, q=needle)["events"]) == ["inicial", "mayus"], needle
 
 
 # -- 3. `steam64`, `categories`, `since` + `until` -------------------------
@@ -577,14 +587,18 @@ def test_q_encuentra_lo_mismo_que_mirar_campo_a_campo(tmp_path: Path):
     needles += ["solo-en-raw", "uid-1", "steam64", "category", '":"', PLAYER, PLAYER[:9], " y ", "\\\\", '\\"', "u001f"]
     found = 0
     for needle in dict.fromkeys(filter(None, needles)):
-        expected = [
-            line["cursor"]
-            for line in reversed(lines)
-            if any(plain(needle) in plain(line[field]) for field in ("name", "steam64", "text"))
-        ]
-        body = store.events(SERVER, q=needle, limit=500)
-        assert cursors(body["events"]) == expected and body["matched"] == len(expected), needle
-        found += bool(expected)
+        names = [name for name in parts if plain(needle) in plain(name)]
+        body = store.events(SERVER, q=needle, names=names, limit=500)
+        seen = cursors(body["events"])
+        assert body["matched"] == len(seen), needle
+        assert seen == [line["cursor"] for line in reversed(lines) if line["cursor"] in seen], needle
+        for line in lines:
+            said = [line["name"], line["steam64"], line["text"]]
+            if line["name"] in names or any(needle.lower() in text.lower() for text in said):
+                assert line["cursor"] in seen, (needle, said)
+            elif line["cursor"] in seen:
+                assert any(plain(needle) in plain(text) for text in said), (needle, said)
+        found += bool(seen)
     assert found > 60
 
 

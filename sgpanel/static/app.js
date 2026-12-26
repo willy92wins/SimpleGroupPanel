@@ -5107,7 +5107,7 @@ function setEventCounts(categories) {
   const valid = categories && typeof categories === "object" && !Array.isArray(categories);
   for (const key of Object.keys(eventCategories)) setCount("#events-count-" + key, valid ? categories[key] ?? 0 : null);
 }
-// Como busca el central: sin mirar mayúsculas ni tildes, que en NFD van sueltas detrás de su letra.
+// Sin mirar mayúsculas ni tildes, que en NFD van sueltas detrás de su letra.
 function eventHighlight(text, query) {
   const letters = [...searchText(query)];
   if (!letters.length) return esc(text);

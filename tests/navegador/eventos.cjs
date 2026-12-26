@@ -33,7 +33,7 @@ bench("EVENTOS (E1 y E2)", async ({ open, part }) => {
     ["capitan", "CAPITÁN Trueno", "murió a manos de Capitán Ajax", ["CAPITÁN"], ["Capitán"]],
     ["ÑETE", "ñete 2", "se conectó", ["ñete"], []],
     ["иван", "ИВАН", "colocó Fence Kit", ["ИВАН"], []],
-    ["conecto", "Berto", "se conectó", [], ["conectó"]],
+    ["CONECTÓ", "Berto", "se conectó", [], ["conectó"]],
     ["zoe", "Zoe\u0308_92", "se conectó y habló con Zoé", ["Zoë"], ["Zoé"]],
   ]));
 

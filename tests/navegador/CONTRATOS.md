@@ -643,7 +643,7 @@ El mensaje y lo que tiene alrededor se piden con lo de siempre: `/api/chat/messa
 
 ## 19. Buscar en Eventos (E1 y E2, `eventos.cjs`)
 
-El central busca lo escrito en el nombre, el Steam64 y la descripción, sin mirar mayúsculas ni tildes: `capitan` encuentra «CAPITÁN».
+El central busca lo escrito en el nombre, el Steam64 y la descripción, sin mirar mayúsculas de ningún alfabeto. A los jugadores los encuentra también si su nombre lleva tildes y se ha escrito sin ellas: `capitan`, a «CAPITÁN».
 
 - **E1. Lo encontrado.** `#events-search` pide `server-events?q=…` con lo escrito tal cual. En cada fila, el jugador y la descripción llevan en un `<mark>` lo que coincide, aunque allí tenga otras mayúsculas o tildes.
 - **E2. Signos y textos ajenos.** `(2)`, `.*` o `[\` se marcan tal cual, y un nombre con `<img onerror>` sale como texto.

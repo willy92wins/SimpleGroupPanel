@@ -2095,9 +2095,10 @@ def api_server_events(
     """Eventos del servidor, con búsqueda, filtros y paginación (BRIEF v2.2).
 
     Los parámetros nuevos son opcionales: sin ellos la página es la de 1.x y el
-    mapa sigue leyendo la misma ruta. `q` busca sin mirar mayúsculas ni tildes en
-    `name`, `steam64` y `text` (nunca en `raw` ni `uid`); `before` es el cursor
-    opaco que devuelve `next_before` en la respuesta anterior.
+    mapa sigue leyendo la misma ruta. `q` busca sin distinguir mayúsculas en
+    `name`, `steam64` y `text` (nunca en `raw` ni `uid`), y a los jugadores
+    también si su nombre lo lleva con tildes; `before` es el cursor opaco que
+    devuelve `next_before` en la respuesta anterior.
 
     `def` y no `async def`: buscar entre un millón de eventos son segundos, y en el bucle
     pararía el panel para todos.
@@ -2139,7 +2140,8 @@ def api_server_events(
         cursor = ""
     if limit < 0:
         return invalid("limit no puede ser negativo")
-    body = _central(request).store.events(
+    central = _central(request)
+    body = central.store.events(
         server.id,
         since=since,
         until=until,
@@ -2147,6 +2149,7 @@ def api_server_events(
         category=None,
         categories=names,
         q=needle,
+        names=central.chatty_store.names_like(needle) if needle else (),
         steam64=exact_steam or None,
         before=cursor or None,
     )
