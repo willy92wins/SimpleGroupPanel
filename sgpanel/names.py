@@ -386,8 +386,8 @@ def _alias_time(text: object, now: float) -> float | None:
             moment = dt.datetime(year, MONTHS.index(match[2]) + 1, int(match[1]), hour, int(match[5]), tzinfo=dt.timezone.utc)
         except ValueError:  # el 29 de febrero de un año que no lo tiene, por ejemplo
             continue
-        # Un día de margen: el reloj de este equipo puede ir atrasado.
-        if match[3] or moment.timestamp() <= now + 86400.0:
+        # Una hora de margen: el reloj de este equipo puede ir atrasado.
+        if match[3] or moment.timestamp() <= now + 3600.0:
             return moment.timestamp()
     return None
 
@@ -430,14 +430,14 @@ def used_names(
             kept["last"] = max(kept["last"] or 0.0, float(row["last_seen"]))
     told: set[str] = set()
     for index, alias in enumerate(aliases):
+        if alias.name in told:  # si lo ha tenido varias veces, vale la última
+            continue
+        told.add(alias.name)
         kept = place(alias.name, "steam")
-        if alias.name not in told:  # la última vez que lo tuvo
-            told.add(alias.name)
-            until = aliases[index - 1].since if index else None
-            if until is not None or not index:
-                kept["last"] = until
-        if alias.since is not None:
-            kept["since"] = alias.since
+        kept["since"] = alias.since
+        until = aliases[index - 1].since if index else None
+        if until is not None or not index:
+            kept["last"] = until
     for name, source in ((dayz_name, "dayz"), (aliases[0].name if aliases else steam_name, "steam")):
         place(name, source)["now"] = True
     seen.pop("", None)

@@ -37,6 +37,7 @@ Este módulo no sabe de HTTP: la autorización, el CSRF y la auditoría viven en
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -66,6 +67,8 @@ RATE_WINDOW_SECONDS = 60.0
 #: Letras de un mensaje que enseña una búsqueda, y cuántas de ellas van antes de lo encontrado.
 EXCERPT_CHARS = 240
 EXCERPT_BEFORE = 60
+# Lo que da forma a una línea de NexoBot, como lo lee la pantalla.
+_BOT_FORMAT = re.compile(r"^#{1,6}\s+|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -216,6 +219,18 @@ def _plain(text: str) -> str:
     return text.lower() if text.isascii() else text.translate(_LETTERS).casefold()
 
 
+def _unformatted(text: str) -> str:
+    """Lo que escribe NexoBot sin lo que le da forma: tablas, títulos, negritas y código."""
+    lines = []
+    for line in text.splitlines():
+        if not line.strip(" |:-"):  # la raya bajo la cabecera de una tabla
+            continue
+        if "|" in line:
+            line = " · ".join(cell.strip() for cell in line.strip(" |").split("|"))
+        lines.append(_BOT_FORMAT.sub(lambda found: found[1] or found[2] or found[3] or "", line))
+    return "\n".join(lines)
+
+
 def _excerpt(text: str, words: list[str]) -> tuple[str, list[list[int]]]:
     """Un renglón alrededor de la primera coincidencia, y de qué letra a qué letra va cada una."""
     line = " ".join(text.split())
@@ -238,7 +253,7 @@ def _excerpt(text: str, words: list[str]) -> tuple[str, list[list[int]]]:
     begin, end = 0, len(line)
     if end > EXCERPT_CHARS:
         first, after = runs[0] if runs else (0, 0)
-        begin = max(0, min(first - EXCERPT_BEFORE, end - EXCERPT_CHARS))
+        begin = max(0, min(max(first - EXCERPT_BEFORE, after - EXCERPT_CHARS), first, end - EXCERPT_CHARS))
         if begin:  # por una palabra entera, si la hay antes de lo encontrado
             begin = min(line.find(" ", begin) + 1 or first, first)
         cut = max(begin + EXCERPT_CHARS, after)
@@ -442,7 +457,7 @@ class ChatStore:
         limit: int = DEFAULT_LIMIT,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Mensajes con todas las palabras en el texto o en el nombre de su autor, del más nuevo al más viejo, y si quedan más."""
-        words = _plain(query).split()
+        words = list(dict.fromkeys(_plain(query).split()))
         if not words:
             return [], False
         wanted = [_channel(channel) for channel in channels]
@@ -468,7 +483,7 @@ class ChatStore:
             message = _message(row)
             text = message.pop("text")
             del message["mentions"]
-            message["excerpt"], message["marks"] = _excerpt(text.replace("**", "") if message["author"]["bot"] else text, words)
+            message["excerpt"], message["marks"] = _excerpt(_unformatted(text) if message["author"]["bot"] else text, words)
             found.append(message)
         return found, len(rows) > size
 
