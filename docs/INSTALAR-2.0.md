@@ -95,6 +95,12 @@ está**, con una copia al lado (`panel.toml.<fecha>.bak`). Si no vale para la ve
 tocar nada. Si no puede cambiar el programa, vuelve a arrancar el de antes. Si al central no lo arranca una tarea
 programada, añade `-NoTask -NoFirewall` y arráncalo tú.
 
+**Hasta la 2.0.0a30, si el central se caía, su tarea no lo arrancaba otra vez.** Tampoco volvía al parar la tarea y arrancarla
+enseguida: había que arrancarla dos veces. Al actualizar, el instalador la cambia para que vuelva siempre, y no toca nada más
+de ella. Si avisa de que no ha podido, sigue lo que dice. Con la cuenta sin privilegios de
+`deploy/DEPLOY.md` §5 es una orden para una consola de administrador: le pone otra contraseña a la cuenta y registra la
+tarea otra vez. El central se para unos segundos.
+
 **Si avisa de que cualquier usuario puede cambiar el programa o abrir `panel.toml` y `data`**, ejecuta las órdenes que
 da, en ese orden y en una consola de administrador: desde entonces solo podrán los administradores y, lo que necesita, la
 cuenta del central. No hace falta pararlo. Son las de `deploy/DEPLOY.md` §5. El instalador no lo hace solo porque la cuenta
@@ -276,7 +282,7 @@ El script:
 - escribe y valida el `panel.toml` del agente (un puerto libre a partir del 8444, en loopback) con
   `[map] world_size` (ver `-WorldSize`);
 - registra y arranca la tarea programada `SimpleGroupPanel-Agent-<ServerId>` (con Windows, como SYSTEM,
-  se reinicia si cae) y comprueba `/healthz`;
+  y otra vez a los 5 segundos si se cae) y comprueba `/healthz`;
 - al terminar **imprime los bloques `[[servers]]` y `[[agents]]`** para el central.
 
 No abre ningún puerto de entrada. `-Uninstall` quita la tarea (pasa el mismo `-ServerId`).
@@ -288,9 +294,10 @@ otra carpeta:
 powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 -ServerId "nexo-1"
 ```
 
-Cambia el exe y arranca la misma tarea con la misma cuenta. No cambia permisos: si la carpeta está abierta, avisa y da
-las órdenes para cerrarla. El token no cambia, y **`panel.toml` se queda como está**, con
-una copia al lado (`panel.toml.<fecha>.bak`). Si no vale para la versión nueva, dice por qué y se para antes de tocar nada.
+Cambia el exe y arranca la misma tarea con la misma cuenta. Si la tarea es de la 2.0.0a30 o anterior, la cambia para que
+arranque otra vez el agente si se cae. No cambia permisos: si la carpeta está abierta, avisa y da las órdenes para cerrarla.
+El token no cambia, y **`panel.toml` se queda como está**, con una copia al lado (`panel.toml.<fecha>.bak`). Si no vale para
+la versión nueva, dice por qué y se para antes de tocar nada.
 
 Si la carpeta del agente está dentro de otra que puede mover cualquiera, como `C:\Datos\SGPanel-Agent`, el script avisa al
 instalar y al actualizar, y da las órdenes para impedirlo. Son las de `deploy/DEPLOY.md` §5.
@@ -513,7 +520,9 @@ Usa una tarea programada como la del panel local, con otro nombre. En una PowerS
 
 ```powershell
 $dir = "C:\SGPanel-Agent"
-$cmdArgs = '/c ""' + "$dir\sgpanel-server.exe" + '" --config "' + "$dir\panel.toml" + '" >> "' + "$dir\data\agent.log" + '" 2>&1"'
+$command = '"' + "$dir\sgpanel-server.exe" + '" --config "' + "$dir\panel.toml" + '" >> "' + "$dir\data\agent.log" + '" 2>&1'
+# Si el agente se cae, el `for` lo arranca otra vez a los 5 segundos.
+$cmdArgs = '/c "for /l %i in (0,0,1) do @(' + $command + ' & ' + [Environment]::SystemDirectory + '\ping.exe -n 6 127.0.0.1 >nul)"'
 $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument $cmdArgs -WorkingDirectory $dir
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest

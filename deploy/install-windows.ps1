@@ -136,7 +136,10 @@ function Get-ProgramProcess([string]$exe) {
     }
 }
 
+# Al parar su tarea, el programa se cierra solo en un par de segundos: acaba lo que tenga a medias y borra su carpeta temporal.
+# Si no lo hace, se corta.
 function Stop-Program([string]$exe) {
+    for ($i = 0; $i -lt 20 -and (Get-ProgramProcess $exe); $i++) { Start-Sleep -Milliseconds 500 }
     foreach ($process in Get-ProgramProcess $exe) {
         Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $process.ProcessId -Timeout 15 -ErrorAction SilentlyContinue
@@ -175,6 +178,35 @@ function Stop-InstalledTask($task) {
         Start-Sleep -Milliseconds 500
     }
     Stop-Install "La tarea '$($task.TaskName)' sigue en marcha después de pararla, así que no he cambiado el programa. Párala en el Programador de tareas y repite."
+}
+
+# Los argumentos de cmd.exe en la tarea: el programa y, cuando se cierra, otra vez a los 5 segundos. Los reinicios de la tarea no
+# sirven para eso: solo cuentan si Windows no consigue arrancarla. Al pararla se cierra también el bucle, y no vuelve.
+function Get-TaskArguments([string]$command) {
+    return '/c "for /l %i in (0,0,1) do @(' + $command + ' & ' + [Environment]::SystemDirectory + '\ping.exe -n 6 127.0.0.1 >nul)"'
+}
+
+# Las tareas de antes no arrancaban otra vez el programa si se caía: se les cambian los argumentos, y lo demás se queda como está.
+# Las que guardan una contraseña no se dejan cambiar sin ella, y las que no son como las del instalador no se tocan: se dice qué hacer.
+# $command es lo que ejecutaría una tarea nueva, y $order, si la hay, la orden que registra otra vez esta.
+function Update-InstalledTask($task, [string]$command, [string]$order) {
+    $action = @($task.Actions)[0]
+    if ($action.Arguments -match '^/c "for /l ') { return }
+    $why = "no es como la que pone el instalador"
+    if ($action.Arguments -match '^/c "("[^"]+" --config "[^"]+" >> "[^"]+" 2>&1)"$') {
+        $command = $Matches[1]
+        $why = "Windows pide la contraseña de $($task.Principal.UserId)"
+        if ($task.Principal.LogonType -notmatch "Password|S4U") {
+            try {
+                $action.Arguments = Get-TaskArguments $command
+                $task | Set-ScheduledTask -ErrorAction Stop | Out-Null
+                return
+            } catch { $why = $_.Exception.Message.Trim().TrimEnd('.') }
+        }
+    }
+    Write-Warn "Si el programa se cae, puede que la tarea '$($task.TaskName)' no lo arranque otra vez, y no he podido cambiarla: $why."
+    if ($order) { Write-Host "  Cuando esto acabe, ejecuta en una consola de administrador:`n  $order" }
+    else { Write-Host "  En el Programador de tareas, su acción tiene que ser cmd.exe con estos argumentos:`n  $(Get-TaskArguments $command)" }
 }
 
 # Deja el programa nuevo al lado del que hay (.new), que sigue en marcha. Si no cabe, no queda a medias.
@@ -755,18 +787,23 @@ mode = "delete"
     if (-not $Config) { Stop-Install "panel.toml no valida (ver mensaje arriba)." }
 }
 
-# --- 6. Tarea programada (arranca con Windows, como SYSTEM, se reinicia si cae) ---
+# --- 6. Tarea programada (arranca con Windows, como SYSTEM, y otra vez si se cae) ---
 $DataDir = $Config.data_dir
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+$command = '"' + $Exe + '" --config "' + $ConfigPath + '" >> "' + (Join-Path $DataDir "panel.log") + '" 2>&1'
 if ($Task -and -not $NewTask) {
     Write-Step "Arrancando la tarea '$TaskName' con la cuenta que tenía ($($Task.Principal.UserId))"
+    # La de la cuenta sin privilegios de la guía guarda una contraseña que no sabe nadie: su script le pone otra.
+    $order = if ($Task.Principal.LogonType -match "Password|S4U" -and $Task.TaskPath -eq "\") {
+        "powershell -ExecutionPolicy Bypass -File `"$InstallDir\v3-deploy\New-PanelServiceAccount.ps1`" " +
+            "-Account `"$(Split-Path -Leaf $Task.Principal.UserId)`" -InstallDir `"$InstallDir`" -DataDir `"$DataDir`" -TaskName `"$TaskName`""
+    }
+    Update-InstalledTask $Task $command $order
     $Task | Start-ScheduledTask
 } elseif ($NewTask) {
     Write-Step "Registrando la tarea programada '$TaskName'"
     Set-PrivateAcl $DataDir
-    $logPath = Join-Path $DataDir "panel.log"
-    $cmdArgs = '/c ""' + $Exe + '" --config "' + $ConfigPath + '" >> "' + $logPath + '" 2>&1"'
-    $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument $cmdArgs -WorkingDirectory $InstallDir
+    $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument (Get-TaskArguments $command) -WorkingDirectory $InstallDir
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $principal = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `

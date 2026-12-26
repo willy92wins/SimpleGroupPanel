@@ -266,6 +266,7 @@ def _fake_serve(monkeypatch, tmp_path: Path) -> list[dict]:
         lambda _data_dir: SimpleNamespace(cert_path=tmp_path / "c.pem", key_path=tmp_path / "k.pem", fingerprint="ff"),
     )
     monkeypatch.setattr("sgpanel.app.create_app", lambda _cfg: object())
+    monkeypatch.setattr("sgpanel.__main__._port_taken", lambda _host, _port: False)  # da igual lo que haya en este equipo
     fake = types.ModuleType("uvicorn")
     fake.run = lambda _app, **kwargs: runs.append(kwargs)
     monkeypatch.setitem(sys.modules, "uvicorn", fake)

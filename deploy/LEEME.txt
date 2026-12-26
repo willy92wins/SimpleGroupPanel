@@ -5,7 +5,8 @@ SimpleGroup Panel — servidor (Windows)
 2. Doble clic en install.cmd. Pide la carpeta del servidor DayZ y la de -profiles=. Si el
    panel ya está en C:\SGPanel, no pregunta nada: lo actualiza.
 3. El panel se copia a C:\SGPanel y arranca con Windows como tarea programada (SYSTEM).
-   En esa carpeta solo pueden escribir los administradores.
+   Si se cae, vuelve a los 5 segundos; para pararlo, para la tarea. En esa carpeta
+   solo pueden escribir los administradores.
 4. No hace falta Python: todo va dentro de sgpanel-server.exe.
 5. Panel: https://<IP-del-servidor>:8443/login
 6. Configuración editable: C:\SGPanel\panel.toml. Repetir install.cmd no la cambia: si

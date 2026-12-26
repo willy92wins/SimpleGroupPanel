@@ -13,10 +13,12 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import getpass
 import hashlib
 import json
 import secrets
+import socket
 import sys
 import time
 
@@ -29,6 +31,19 @@ def _report_config_error(exc: ConfigError) -> None:
     print("ERROR de configuración — el panel NO arranca:", file=sys.stderr)
     for line in str(exc).splitlines():
         print(f"  - {line}", file=sys.stderr)
+
+
+def _port_taken(host: str, port: int) -> bool:
+    """¿Ya hay otro en marcha en ese puerto?
+
+    Se mira antes que nada. Uvicorn coge el puerto lo último, y para entonces el arranque ya ha cerrado en la base lo
+    que quedó a medias: si hay otro panel, es lo que él tiene abierto.
+    """
+    try:
+        socket.create_server((host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET).close()
+    except OSError as exc:
+        return exc.errno == errno.EADDRINUSE
+    return False
 
 
 def _ssl_args(cfg) -> dict[str, str]:
@@ -46,6 +61,8 @@ def _serve(argv: list[str]) -> int:
     parser.add_argument("--port", type=int, default=None, help="sobrescribe server.port")
     args = parser.parse_args(argv)
 
+    # Todos los arranques van al mismo log, y la tarea lo arranca otra vez si se cae: así se ve cuándo.
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} SimpleGroup Panel v{__version__}", flush=True)
     try:
         cfg = load_config(args.config)
         # §2: la comprobación del bind se hace sobre el valor EFECTIVO, después
@@ -57,6 +74,9 @@ def _serve(argv: list[str]) -> int:
     except ConfigError as exc:
         _report_config_error(exc)
         return 2
+    if _port_taken(host, port):
+        print(f"ERROR: {host}:{port} ya está en uso, ¿hay otro en marcha? Este no arranca.", file=sys.stderr)
+        return 1
 
     cfg.ensure_dirs()
     if cfg.role == "agent":
@@ -67,7 +87,6 @@ def _serve(argv: list[str]) -> int:
         print(f"ERROR: no se pudo preparar el certificado TLS: {exc}", file=sys.stderr)
         return 2
 
-    print(f"SimpleGroup Panel v{__version__}")
     print(f"  Config: {cfg.path}")
     if ssl_args:
         cert = tls.ensure_cert(cfg.data_dir)
@@ -117,7 +136,6 @@ def _serve_agent(cfg, host: str, port: int) -> int:
         _report_config_error(exc)
         return 2
 
-    print(f"SimpleGroup Panel v{__version__} — agente")
     print(f"  Config: {cfg.path}")
     print(f"  Agente: {agent_cfg.id} (servidor {agent_cfg.server_id})")
     print(f"  Central: {agent_cfg.central_url}")

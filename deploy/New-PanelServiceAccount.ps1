@@ -20,7 +20,7 @@
        (lectura) y la carpeta del mod para las ordenes y players.db
        (escritura).
     3. Registra (o reemplaza) la tarea programada que arranca el panel al
-       iniciar Windows con esa cuenta y lo reinicia si se cae.
+       iniciar Windows con esa cuenta, y otra vez si se cae.
 
   No toca el firewall ni Caddy: eso esta en DEPLOY.md, a su lado.
 
@@ -292,7 +292,9 @@ function Get-TaskXml([string]$Exe, [string]$Config, [string]$Log) {
     [void]$task.Triggers.Create(8)      # al iniciar Windows
     $action = $task.Actions.Create(0)   # ejecutar un programa
     $action.Path = "cmd.exe"
-    $action.Arguments = '/c ""' + $Exe + '" --config "' + $Config + '" >> "' + $Log + '" 2>&1"'
+    # Cuando el programa se cierra, lo arranca otra vez a los 5 segundos: es la misma orden que en install-windows.ps1.
+    $action.Arguments = '/c "for /l %i in (0,0,1) do @("' + $Exe + '" --config "' + $Config + '" >> "' + $Log + '" 2>&1 & ' +
+        [Environment]::SystemDirectory + '\ping.exe -n 6 127.0.0.1 >nul)"'
     $action.WorkingDirectory = $InstallDir
     $settings = $task.Settings
     $settings.StartWhenAvailable = $true
@@ -353,13 +355,14 @@ function Register-PanelTask([string]$AccountSid) {
     }
 
     # Si el panel ya estaba en marcha, sigue con la cuenta de antes, y arrancar la tarea no haría nada (`IgnoreNew`).
-    # Si la tarea de antes era S4U, pararla no para el panel: se cierra por su ruta, que no es la de otro panel o agente.
+    # Al parar la tarea se cierra solo en un par de segundos, y así borra su carpeta temporal. Si la de antes era S4U, no: se corta
+    # por su ruta, que no es la de otro panel o agente.
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     for ($i = 0; ; $i++) {
         $old = @(Get-Process -Name "sgpanel-server" -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq [IO.Path]::GetFullPath($exe) })
         if (-not $old -and (Get-ScheduledTask -TaskName $TaskName).State -ne "Running") { break }
-        if ($i -ge 20) { Stop-Script "La tarea '$TaskName' ya es de '$Account', pero el panel de antes no se para. Paralo en el Programador de tareas y vuelve a arrancar la tarea." }
-        $old | Stop-Process -Force -ErrorAction SilentlyContinue
+        if ($i -ge 40) { Stop-Script "La tarea '$TaskName' ya es de '$Account', pero el panel de antes no se para. Paralo en el Programador de tareas y vuelve a arrancar la tarea." }
+        if ($i -ge 20) { $old | Stop-Process -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Milliseconds 500
     }
     Start-ScheduledTask -TaskName $TaskName
@@ -443,8 +446,8 @@ function Invoke-Main {
 
     if (-not (Test-Admin)) { Stop-Script "Ejecuta esta PowerShell como administrador (o usa -DryRun para ver el plan)." }
     if (-not (Test-Path -LiteralPath $InstallDir)) { Stop-Script "No existe $InstallDir." }
-    if (-not $ProfileDir) { Write-Warn "Sin -ProfileDir el panel no podra leer groups.json, vehicles.json ni los .ADM." }
-    if (-not $PlayersDb) { Write-Warn "Sin -PlayersDb el reset de personaje no funcionara (y players.db no se podra leer)." }
+    if (-not $ProfileDir) { Write-Warn "Sin -ProfileDir no doy permiso sobre el perfil de DayZ. Si la cuenta no lo tiene de antes, el panel no podra leer groups.json, vehicles.json ni los .ADM." }
+    if (-not $PlayersDb) { Write-Warn "Sin -PlayersDb no doy permiso sobre su carpeta. Si la cuenta no lo tiene de antes, el reset de personaje no funcionara (y players.db no se podra leer)." }
 
     $sid = Ensure-ServiceAccount $Account
     Set-LogonRights $sid

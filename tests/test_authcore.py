@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
+import socket
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -732,6 +734,7 @@ def test_serve_turns_off_the_access_log_without_a_global_concurrency_cap(
         seen.update(kwargs)
 
     monkeypatch.setattr("uvicorn.run", fake_run)
+    monkeypatch.setattr(panel_main, "_port_taken", lambda host, port: False)  # da igual lo que haya en este equipo
     monkeypatch.setattr("sgpanel.app.create_app", lambda cfg: object())
 
     assert panel_main._serve(["--config", str(config_path)]) == 0
@@ -741,6 +744,18 @@ def test_serve_turns_off_the_access_log_without_a_global_concurrency_cap(
     # El resto del arranque no cambia.
     assert seen["host"] == "127.0.0.1" and seen["port"] == 8443
     assert seen["proxy_headers"] is False
+
+
+def test_a_second_panel_leaves_the_first_one_alone(tmp_path: Path, monkeypatch, capsys):
+    """Al arrancar se cierra en la base lo que quedó a medias. Con otro en marcha, sería lo que él tiene abierto."""
+    monkeypatch.setattr("sgpanel.app.create_app", lambda cfg: pytest.fail("no tenía que llegar"))
+    with socket.create_server(("127.0.0.1", 0)) as first:
+        port = first.getsockname()[1]
+        assert panel_main._serve(["--config", str(_panel_toml(tmp_path, port=port))]) == 1
+    out, err = capsys.readouterr()
+    assert f"127.0.0.1:{port} ya está en uso" in err and not (tmp_path / "data").exists()
+    # Y en el log, que se va acumulando, queda la hora de cada arranque.
+    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d SimpleGroup Panel v{re.escape(__version__)}\n", out)
 
 
 def test_app_startup_with_the_channel_off_revokes_emergency_sessions(tmp_path: Path):
