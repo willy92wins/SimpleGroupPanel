@@ -709,6 +709,11 @@
       <div class="view-title">
         <h1>Chat</h1>
         <span class="chat-scope meta"><span data-icon="server"></span>Todos los servidores</span>
+        <div class="search chat-search-box">
+          <span data-icon="search"></span>
+          <input type="search" id="chat-search" aria-label="Buscar en el chat" placeholder="Buscar en el chat" autocomplete="off" aria-controls="chat-results">
+          <button type="button" class="icon-button" id="chat-search-clear" aria-label="Borrar búsqueda" title="Borrar búsqueda" hidden><span data-icon="close"></span></button>
+        </div>
       </div>
       <div class="card chat-panel">
         <div id="chat-tabs" class="detail-tabs" role="tablist" aria-label="Canales del chat" hidden>
@@ -722,12 +727,26 @@
         <div role="status" aria-atomic="true">
           <p id="chat-status" class="notice warn" hidden></p>
         </div>
+        <div id="chat-results" role="region" aria-label="Resultados del chat" hidden>
+          <div class="chat-results-head">
+            <p id="chat-search-status" class="meta" role="status"></p>
+            <button type="button" class="button" id="chat-search-retry" hidden>Reintentar</button>
+          </div>
+          <div id="chat-matches"></div>
+          <button type="button" class="button" id="chat-results-more" hidden>Ver más antiguos</button>
+        </div>
+        <div id="chat-context" hidden>
+          <span id="chat-context-day"></span>
+          <button type="button" class="button" id="chat-results-back">Volver a los resultados</button>
+          <button type="button" class="button" id="chat-latest">Ir a lo último</button>
+        </div>
         <div id="chat-history-admins" class="chat-history">
           <div id="chat-scroll" tabindex="0" role="region" aria-label="Historial de Administradores">
             <button type="button" class="button small" id="chat-older" hidden>Cargar mensajes anteriores</button>
             <p id="chat-empty" class="empty" role="status">Cargando mensajes…</p>
             <div id="chat-archive"></div>
             <div id="chat-messages" role="log" aria-label="Mensajes nuevos" aria-live="polite" aria-relevant="additions"></div>
+            <button type="button" class="button" id="chat-newer" hidden>Ver los siguientes</button>
           </div>
           <button type="button" class="button accent" id="chat-new" hidden><span data-icon="chevron"></span>Mensajes nuevos</button>
         </div>

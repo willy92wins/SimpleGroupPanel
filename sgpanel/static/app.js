@@ -659,7 +659,7 @@ async function request(path, body, method = body === undefined ? "GET" : "POST",
     return null;
   });
   if (options.signal?.aborted) throw networkError();
-  const optionalProfile = method === "GET" && /^\/api\/servers\/[^/]+\/players\/\d+\/(?:cftools|identity)$/.test(path);
+  const optionalProfile = method === "GET" && /^\/api\/servers\/[^/]+\/players\/\d+\/(?:cftools|identity|names)$/.test(path);
   const centralInventory = server && /^\/api\/servers\/[^/]+\/players\/\d+\/inventory(?:\/snapshot)?$/.test(path);
   if (centralInventory && method === "POST" && response.status === 202 && payload?.order_id && payload.ok !== false) return payload;
   // El POST puede contestar 202 solo con command_id, o 200 con el resultado del agente.
@@ -729,7 +729,7 @@ function utcTitle(ms) {
 function fullTimeAttrs(ms) {
   return `datetime="${new Date(ms).toISOString()}" title="${eventDate(ms / 1000)} (local) · ${utcTitle(ms)}"`;
 }
-function localTime(value, format) {
+function localTime(value, format, label) {
   const ms = timestamp(value);
   const zoned = Number.isFinite(ms);
   if (!zoned && !serverTime(value)) return typeof value === "string" && value ? esc(value) : "—";
@@ -740,7 +740,8 @@ function localTime(value, format) {
   const parts = zoned && format ? [format(ms)] : (zoned ? eventDate(ms / 1000) : dateTime(iso)).split(" ");
   const text = parts.map((part) => '<span class="nowrap">' + esc(part) + "</span>").join(" ");
   const note = zoned ? "" : ' <small class="server-zone">hora del servidor</small>';
-  return `<time datetime="${esc(iso)}"${hint}>${text}${note}</time>`;
+  const aria = label ? ` aria-label="${esc(label)}"` : "";
+  return `<time datetime="${esc(iso)}"${hint}${aria}>${text}${note}</time>`;
 }
 function zoneLabel(date = new Date()) {
   const offset = -date.getTimezoneOffset();
@@ -2389,7 +2390,7 @@ function playerStats(s, view, detail) {
         <section><h3 class="profile-label">Zonas de impacto</h3>${zoneBars(zones, total)}</section>
         <section class="weapon-stats">${weaponStats(s.weapons || [], view)}</section>
       </div>
-      <dl class="stat-connections">${items([["Primera conexión", cfTime(s.first_seen)], ["Última conexión", cfTime(s.last_seen)], ["Alias", names]])}</dl>
+      <dl class="stat-connections">${items([["Primera conexión", cfTime(s.first_seen)], ["Última conexión", cfTime(s.last_seen)], ...(view.detail ? [] : [["Alias", names]])])}</dl>
     </div>
   </section>`;
 }
@@ -2410,6 +2411,63 @@ async function loadIdentity(profile, selected) {
   selected.identity = identity;
   renderDetail();
 }
+function nameSource({ source, now, since, last }) {
+  const site = { dayz: "DayZ", steam: "Steam", cftools: "CFTools" }[source];
+  const start = since && localTime(since, entryDate.format), end = last && localTime(last, entryDate.format);
+  let when = "";
+  if (now) when = start ? "ahora, desde el " + start : "ahora";
+  else if (start && end) when = `del ${start} al ${end}`;
+  else if (start) when = "desde el " + start;
+  else if (end) when = "última vez el " + end;
+  return `<span${now ? ' class="current-name"' : ""}>${esc(site)}${when ? " " + when : ""}</span>`;
+}
+function renderPlayerNames(selected) {
+  if (selected !== state.selected) return;
+  const node = $("#player-names"), data = selected.names;
+  const names = new Map((data?.names || []).map(({ name, seen }) => [name, [...seen]]));
+  const stats = $("#player-summary .profile-cftools").profile;
+  for (const name of stats?.names || []) {
+    if (!names.has(name)) names.set(name, []);
+    const seen = names.get(name);
+    if (!seen.some((s) => s.source === "cftools")) seen.push({ source: "cftools" });
+  }
+  let note = "";
+  if (selected.namesError) note = "No se han podido cargar los nombres.";
+  else if (!data) note = "Buscando nombres…";
+  else {
+    if (names.size <= 1) note = "No se le conocen otros nombres.";
+    if (!data.steam_read_at) note += " Steam no ha contestado: pueden faltar nombres.";
+  }
+  const rows = [...names].slice(0, selected.allNames ? names.size : 6).map(([name, seen]) =>
+    `<div data-used-name><dt><bdi>${esc(name)}</bdi></dt><dd>${seen.map(nameSource).join(" ")}</dd></div>`);
+  const more = names.size > 6 ? `<button type="button" class="row-link" id="player-names-more" aria-expanded="${!!selected.allNames}">${selected.allNames ? "Ver menos" : "Ver los " + names.size + " nombres"}</button>` : "";
+  put($("#player-names-list"), `<div class="cf-heading"><h2>${icon("user")}Nombres</h2>${more}</div><dl>${rows.join("")}</dl>`);
+  putText(node.querySelector("[role=status]"), note.trim());
+  const retry = $("#player-names-retry");
+  if (data && document.activeElement === retry) node.focus({ preventScroll: true });
+  if (selected.namesError || data) retry.hidden = !selected.namesError;
+  retry.setAttribute("aria-disabled", String(!selected.namesError));
+  node.onclick = (event) => {
+    if (event.target.closest("#player-names-more")) {
+      selected.allNames = !selected.allNames;
+      renderPlayerNames(selected);
+    }
+    if (event.target === retry && selected.namesError) {
+      retry.focus({ preventScroll: true });
+      loadPlayerNames(selected);
+    }
+  };
+}
+async function loadPlayerNames(selected) {
+  selected.namesError = false;
+  renderPlayerNames(selected);
+  try {
+    const data = await request(playerPath(selected.id, "names"));
+    if (data.steam64 !== selected.id || !Array.isArray(data.names)) throw new Error();
+    selected.names = data;
+  } catch { selected.namesError = true; }
+  renderPlayerNames(selected);
+}
 function mountCftools(node, overview, steam) {
   if (!validSteam(steam) || !node.isConnected) return;
   const path = playerPath(steam, "cftools");
@@ -2417,7 +2475,10 @@ function mountCftools(node, overview, steam) {
     clearCftools(node);
     put(node, '<div class="cf-bans"></div><div class="cf-results"><p class="cf-loading meta" role="status">Cargando estadísticas…</p></div>');
     node.profile = { path, steam, nextRead: 0, bans: [], order: "kills", expanded: false };
-    if (overview.id === "detail-overview") loadIdentity(node.profile, state.selected);
+    if (overview.id === "detail-overview") {
+      node.profile.detail = true;
+      loadIdentity(node.profile, state.selected);
+    }
   }
   const view = node.profile, history = node.querySelector(".cf-bans"), results = node.querySelector(".cf-results");
   const showStatus = () => showPlayerStatus(view, overview, history);
@@ -2444,6 +2505,10 @@ function mountCftools(node, overview, steam) {
       put(results, `<p role="status" class="cf-loading meta">${esc(data.configured ? note :
         "Estadísticas no disponibles: CFTools no está configurado en el panel central.")}</p>`);
       return;
+    }
+    if (view.detail && state.selected?.id === steam) {
+      view.names = data.stats.names || [];
+      renderPlayerNames(state.selected);
     }
     const weapons = data.stats.weapons || [];
     put(results, playerStats(data.stats, view, data.detail));
@@ -2855,8 +2920,13 @@ function renderDetail() {
         (shortcuts ? `<div class="actions character-actions">${shortcuts}</div>` : ""), identity);
     }
     $("#player-tabs").hidden = true;
-    put($("#player-summary"), '<div class="profile-cftools"></div><div class="profile-inventory"></div>');
+    put($("#player-summary"), `<section id="player-names" tabindex="-1">
+      <div id="player-names-list"></div>
+      <p role="status" class="meta"></p>
+      <button type="button" class="button small" id="player-names-retry" hidden>Reintentar</button>
+    </section><div class="profile-cftools"></div><div class="profile-inventory"></div>`);
     mountCftools($("#player-summary .profile-cftools"), $("#detail-overview"), id);
+    if (selected.namesError === undefined) loadPlayerNames(selected);
     mountLoadout($("#player-summary .profile-inventory"), id);
     return;
   }
@@ -8400,10 +8470,193 @@ function showChatBotPhase(phase, tool, busy) {
   const announcement = text && phase !== "queued" ? working : text;
   if (status.textContent !== announcement) status.textContent = announcement;
 }
-function selectChatChannel(channel) {
+let chatSearch;
+function findChat(query, before) {
+  const params = new URLSearchParams({ q: query, limit: 20 });
+  if (before) params.set("before_id", before);
+  return request("/api/chat/search?" + params);
+}
+function chatExcerpt({ excerpt, marks }) {
+  const letters = [...excerpt], part = (from, to) => esc(letters.slice(from, to).join(""));
+  let html = "", end = 0;
+  for (const [from, to] of marks || []) {
+    html += part(end, from) + "<mark>" + part(from, to) + "</mark>";
+    end = to;
+  }
+  return html + part(end);
+}
+function chatResultMeta({ author, channel, at }, showChannel) {
+  const where = channel === "nexobot" ? "NexoBot" : "Administradores";
+  return `<bdi>${esc(author.name)}</bdi>${localTime(at, chatDate.format)}` +
+    (showChannel ? `<span class="chat-channel">${where}</span>` : "");
+}
+function chatResult(message) {
+  return `<button type="button" data-chat-result="${esc(message.id)}">
+    <span class="meta">${chatResultMeta(message, true)}</span>
+    <bdi>${chatExcerpt(message)}</bdi></button>`;
+}
+async function searchChatPage(search, page) {
+  if (search.loading || search !== chatSearch || !allowedView("chat")) return;
+  clearTimeout(search.timer);
+  search.loading = true;
+  const status = $("#chat-search-status"), more = $("#chat-results-more"), retry = $("#chat-search-retry");
+  const list = $("#chat-matches"), { items, query } = search;
+  status.textContent = "Buscando…";
+  for (const button of [more, retry]) button.setAttribute("aria-disabled", "true");
+  try {
+    const { results, has_more } = page || await findChat(query, items.at(-1)?.id);
+    if (chatSearch !== search) return;
+    const first = items.length, focused = [more, retry].find((button) => button === document.activeElement);
+    list.insertAdjacentHTML("beforeend", results.map(chatResult).join(""));
+    items.push(...results);
+    const n = items.length;
+    status.textContent = !n ? `Ningún mensaje con «${query}».` :
+      (has_more ? "Más de " : "") + n + (n === 1 ? " mensaje" : " mensajes");
+    more.hidden = !has_more;
+    retry.hidden = true;
+    if (first && list.nextElementSibling === status.parentElement) list.before(status.parentElement);
+    if (focused) {
+      const row = list.children[first] || $("#chat-search");
+      row.focus({ preventScroll: true });
+      if (focused === retry) row.scrollIntoView({ block: "nearest" });
+    }
+  } catch (error) {
+    if (chatSearch !== search) return;
+    status.textContent = error.message;
+    retry.hidden = false;
+    more.hidden = true;
+    if (items.length) {
+      list.after(status.parentElement);
+      retry.focus({ preventScroll: true });
+      status.parentElement.scrollIntoView({ block: "nearest" });
+    }
+  } finally {
+    search.loading = false;
+    if (chatSearch === search) for (const button of [more, retry]) button.removeAttribute("aria-disabled");
+  }
+}
+function openChatResult(item) {
+  chatSearch.scroll = $("#chat-results").scrollTop;
+  chatSearch.result = item;
+  chatSearch.listing = false;
+  $("#chat-results").hidden = true;
+  selectChatChannel(item.channel, item);
+}
+function showChatResults() {
+  const results = $("#chat-results");
+  if (results.hidden && chatSession?.open) {
+    showChatTabs(chatSession);
+    chatSession.historyTop = $("#chat-scroll").scrollTop;
+    chatSession.follow = !chatSession.newer && chatAtEnd();
+  }
+  results.hidden = false;
+}
+function backToChatResults() {
+  chatSearch.listing = true;
+  showChatResults();
+  const results = $("#chat-results");
+  results.scrollTop = chatSearch.scroll;
+  const button = $("#chat-matches").children[chatSearch.items.indexOf(chatSearch.result)];
+  button.focus({ preventScroll: true });
+  button.scrollIntoView({ block: "nearest" });
+}
+function latestChat() {
+  closeChatSearch();
+  if (chatSession.newer || chatSession.last === null) startChatPolling(true, chatSession);
+  else {
+    chatSession.target = null;
+    $("#chat-context").hidden = true;
+    const found = $("#chat-scroll [data-found]");
+    found.removeAttribute("data-found");
+    found.removeAttribute("tabindex");
+    chatToEnd();
+    markChatRead(chatSession);
+  }
+  $("#chat-scroll").focus({ preventScroll: true });
+}
+function closeChatSearch() {
+  const restore = chatSearch?.listing && chatSession?.open;
+  clearTimeout(chatSearch?.timer);
+  chatSearch = null;
+  $("#chat-search").value = "";
+  $("#chat-results-back").hidden = true;
+  $("#chat-results").hidden = $("#chat-search-clear").hidden = true;
+  $("#chat-matches").replaceChildren();
+  if (restore) {
+    showChatTabs(chatSession);
+    const log = $("#chat-scroll");
+    log.scrollTop = chatSession.follow ? log.scrollHeight : chatSession.historyTop || 0;
+  }
+}
+function updateChatSearch(immediate = false, page) {
+  const query = $("#chat-search").value.trim();
+  if (!query || !allowedView("chat")) {
+    closeChatSearch();
+    if (chatSession?.open) pollChat();
+    return;
+  }
+  if (chatSearch?.query === query && chatSearch.listing) {
+    if (immediate && !chatSearch.items.length) searchChatPage(chatSearch);
+    return;
+  }
+  clearTimeout(chatSearch?.timer);
+  const search = chatSearch = { query, items: [], listing: true };
+  chatOptions.close();
+  $("#chat-search-clear").hidden = false;
+  showChatResults();
+  $("#chat-results-more").hidden = $("#chat-search-retry").hidden = true;
+  $("#chat-matches").replaceChildren();
+  $("#chat-results").scrollTop = 0;
+  const status = $("#chat-search-status");
+  $("#chat-matches").before(status.parentElement);
+  status.textContent = "Buscando…";
+  if (immediate) searchChatPage(search, page);
+  else search.timer = setTimeout(() => searchChatPage(search), 250);
+}
+function chatFromHeader(query, page, item) {
+  if (!allowedView("chat")) return;
+  closeChatSearch();
+  $("#chat-search").value = query;
+  updateChatSearch(true, page);
+  switchTab("chat");
+  if (item) openChatResult(item);
+  else if (matchMedia("(pointer: coarse)").matches) $("#chat-matches button")?.focus({ preventScroll: true });
+  else $("#chat-search").focus();
+}
+function setupChatSearch() {
+  const input = $("#chat-search");
+  input.addEventListener("input", () => updateChatSearch());
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    if (event.key === "Escape") input.value = "";
+    updateChatSearch(true);
+  });
+  $("#chat-search-clear").onclick = () => {
+    input.value = "";
+    updateChatSearch();
+    input.focus();
+  };
+  $("#chat-matches").onclick = (event) => {
+    const button = event.target.closest("[data-chat-result]");
+    const item = button && chatSearch?.items.find((row) => String(row.id) === button.dataset.chatResult);
+    if (item) openChatResult(item);
+  };
+  $("#chat-results-back").onclick = backToChatResults;
+  $("#chat-latest").onclick = latestChat;
+  $("#chat-newer").onclick = () => loadChat(chatSession, false, true);
+  $("#chat-results-more").onclick = $("#chat-search-retry").onclick = (event) => {
+    event.currentTarget.focus({ preventScroll: true });
+    searchChatPage(chatSearch);
+  };
+}
+function selectChatChannel(channel, target) {
   chatChannel = channel;
   try { sessionStorage.setItem("sgp-chat-channel", channel); } catch { /* Solo esta página. */ }
-  if (chatSession?.open && chatSession.channel !== channel) startChatPolling(true, chatSession);
+  if (chatSession?.open && (chatSession.channel !== channel || chatSearch || chatSession.target)) {
+    if (!target) closeChatSearch();
+    startChatPolling(true, chatSession, target);
+  }
 }
 function showChatTabs(session) {
   const admins = $("#chat-history-admins");
@@ -8417,20 +8670,20 @@ function showChatTabs(session) {
     admins.removeAttribute("role");
     admins.removeAttribute("aria-labelledby");
   }
-}
-function showChatChannel(session) {
-  const bot = session.channel === "nexobot", input = $("#chat-text");
-  showChatTabs(session);
-  $("#chat-scroll").setAttribute("aria-label", bot ? "Historial de NexoBot" : "Historial de Administradores");
   for (const tab of $$("#chat-tabs [role=tab]")) {
     const active = tab.dataset.channel === session.channel;
-    tab.setAttribute("aria-selected", String(active));
+    tab.setAttribute("aria-selected", String(active && !chatSearch?.listing));
     tab.tabIndex = active ? 0 : -1;
     const panel = $("#" + tab.getAttribute("aria-controls"));
     panel.hidden = !active;
     // Los dos paneles comparten un único historial con sus manejadores de scroll.
     if (active && !panel.contains($("#chat-scroll"))) panel.append($("#chat-scroll"), $("#chat-new"));
   }
+}
+function showChatChannel(session) {
+  const bot = session.channel === "nexobot", input = $("#chat-text");
+  showChatTabs(session);
+  $("#chat-scroll").setAttribute("aria-label", bot ? "Historial de NexoBot" : "Historial de Administradores");
   $("#chat-mention-help").hidden = bot;
   $("#chat-bot-help").hidden = !bot;
   $("#chat-label").textContent = bot ? "Pregunta a NexoBot" : "Mensaje para Administradores";
@@ -8469,7 +8722,7 @@ async function checkChatMentions(session) {
   try {
     const { mentions, unread } = await request("/api/chat/unread");
     if (session !== chatSession || version !== chatReadVersion) return;
-    const following = session.open && session.follow ? session.channel : null;
+    const following = session.open && session.follow && !chatSearch?.listing && !session.newer ? session.channel : null;
     if (unread && following !== "nexobot") chatUnread("nexobot", unread.nexobot);
     if (following === "admins") return;
     if (unread) chatUnread("admins", unread.admins);
@@ -8499,15 +8752,22 @@ function syncChatPolling() {
   if ((chatSession?.open ?? null) === open) return;
   startChatPolling(open);
 }
-function startChatPolling(open, previous) {
+function startChatPolling(open, previous, target) {
+  if (!open && chatSearch) closeChatSearch();
   clearInterval(chatTimer);
   const session = chatSession = {
-    open, channel: chatChannel, first: null, last: null,
+    open, channel: chatChannel, first: null, last: null, target,
     people: previous?.people, botEnabled: previous?.botEnabled, peopleAt: previous?.peopleAt,
   };
   if (open !== false && $("#toast button")) put($("#toast"), "");
+  $("#chat-context").hidden = !target;
+  $("#chat-results-back").hidden = !target;
+  $("#chat-newer").hidden = true;
+  if (target?.channel === "nexobot") session.botEnabled = true;
+  if (target) put($("#chat-context-day"), "Abriendo mensaje…");
+  $("#chat-context").classList.remove("past");
   if (open) {
-    $("#tab-chat").setAttribute("aria-busy", "true");
+    $("#chat-scroll").removeAttribute("aria-busy");
     $("#chat-empty").textContent = "Cargando mensajes…";
     $("#chat-empty").hidden = false;
     $("#chat-older").hidden = $("#chat-new").hidden = true;
@@ -8526,7 +8786,7 @@ function startChatPolling(open, previous) {
   chatOptions.close();
   if (open === null) {
     chatMentions = null;
-    $("#tab-chat").removeAttribute("aria-busy");
+    $("#chat-scroll").removeAttribute("aria-busy");
     return;
   }
   pollChat();
@@ -8769,10 +9029,40 @@ function chatRow(message, people) {
   const body = chatText(message, people, bot, videos);
   const content = bot ? `<div class="bot-text"><span class="chat-ai">IA</span> <strong>${esc(author.name)}</strong>${body}</div>` :
     `<span><strong>${playerLink(author.id, author.name || author.id, "chat-author:" + message.id)}:</strong> ${body}</span>`;
-  const title = esc(chatDate.format(date));
-  return `<div class="chat-row${bot ? " bot" : own ? " own" : ""}" title="${title}">
-    <time datetime="${date.toISOString()}" aria-label="${title}">${chatTime.format(date)}</time>
+  const title = chatDate.format(date);
+  return `<div data-message="${esc(message.id)}" class="chat-row${bot ? " bot" : own ? " own" : ""}" title="${esc(title)}">
+    ${localTime(at, chatTime.format, title)}
     ${content}${videoCards(videos)}</div>`;
+}
+function chatRows(session, messages, older) {
+  let day = older ? null : session.lastDay, html = "";
+  const today = new Date(), current = eventDay.format(today);
+  const yesterday = eventDay.format(today.setDate(today.getDate() - 1));
+  for (const message of messages) {
+    const ms = message.at * 1000, key = eventInputTime(ms).slice(0, 10);
+    if (key !== day) {
+      day = key;
+      const date = eventDay.format(ms);
+      const label = date === current ? "Hoy" : date === yesterday ? "Ayer" : entryDate.format(ms);
+      html += `<div data-chat-day="${key}">${localTime(message.at, () => label)}</div>`;
+    }
+    html += chatRow(message, session.people || []);
+  }
+  if (!older) session.lastDay = day;
+  else {
+    // Si la página empieza a mitad de día, el separador pasa a la primera fila nueva.
+    const first = $("#chat-scroll [data-chat-day]");
+    if (first && first.dataset.chatDay === day) first.remove();
+  }
+  return html;
+}
+function showFoundMessage(log, target) {
+  const row = log.querySelector(`[data-message="${CSS.escape(String(target.id))}"]`);
+  row.dataset.found = "";
+  row.tabIndex = -1;
+  row.focus({ preventScroll: true });
+  const space = Math.max(0, log.clientHeight - row.offsetHeight);
+  log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - space / 3;
 }
 function chatAtEnd() {
   const log = $("#chat-scroll");
@@ -8783,6 +9073,9 @@ function chatToEnd() {
   chatSession.follow = true;
   log.scrollTop = log.scrollHeight;
   $("#chat-new").hidden = true;
+}
+function chatPeopleDue(session) {
+  return !session.loadingPeople && (!session.people || Date.now() - session.peopleAt >= 30000);
 }
 async function loadChatPeople(session) {
   if (session.loadingPeople) { session.refreshPeople = true; return; }
@@ -8795,30 +9088,61 @@ async function loadChatPeople(session) {
     session.people = participants;
     session.peopleAt = Date.now();
     session.botEnabled = participants.some((p) => p.bot === true || p.id === "nexobot");
+    if (changed && globalSearch.hasQuery()) globalSearch.refresh();
+    if (!session.open) return;
     const focused = document.activeElement;
-    const moveFocus = !session.botEnabled && ($("#chat-tabs").contains(focused) || $("#chat-history-nexobot").contains(focused));
+    const moveFocus = !session.botEnabled && ($("#chat-tabs").contains(focused) ||
+      $("#chat-history-nexobot").contains(focused) || (session.channel === "nexobot" && $("#chat-context").contains(focused)));
     if (!session.botEnabled && session.channel === "nexobot") {
       selectChatChannel("admins");
     } else if (changed) {
-      showChatTabs(session);
+      if (chatSearch?.listing && $("#chat-form").hidden) showChatChannel(session);
+      else showChatTabs(session);
       if (chatOptions.completing) chatOptions.show();
     }
-    if (moveFocus) $("#chat-text").focus();
+    if (moveFocus) (chatSearch?.listing ? $("#chat-search") : $("#chat-text")).focus();
   } catch { /* El historial sigue disponible. Se reintenta sin borrar la última lista válida. */ }
   finally {
     session.loadingPeople = false;
     if (session === chatSession && session.refreshPeople && chatOptions.completing) loadChatPeople(session);
   }
 }
-async function loadChat(session, older = false) {
+async function markChatRead(session) {
+  const { channel, last } = session;
+  if (!session.follow || last === null || session.readThrough === last || session.reading || chatSearch?.listing) return;
+  session.reading = true;
+  try {
+    await request("/api/chat/read", { last_id: last, channel });
+    chatReadVersion++;
+    if (session !== chatSession) return checkChatMentions(chatSession);
+    session.readThrough = last;
+    session.unreadAt = 0;
+    if (session.last === last) {
+      chatUnread(channel, 0);
+      if (channel === "admins") chatCount(0);
+    }
+  } catch (error) {
+    if (session === chatSession) notice($("#chat-status"), error.message);
+  } finally {
+    session.reading = false;
+  }
+}
+async function loadChat(session, older = false, newer = false) {
+  if (chatSearch?.listing || (session.newer && !older && !newer)) {
+    if (!older && chatPeopleDue(session)) loadChatPeople(session);
+    if (performance.now() >= (session.unreadAt || 0)) checkChatMentions(session);
+    return;
+  }
   const initial = session.last === null;
+  const target = initial && session.target;
   const pending = older ? "loadingOlder" : "pending";
   if (session[pending] || (older && (initial || !session.more))) return;
   session[pending] = true;
   if (initial) $("#chat-scroll").setAttribute("aria-busy", "true");
   const { channel } = session;
   const params = new URLSearchParams({ channel, limit: 50 });
-  if (older) params.set("before_id", session.first);
+  if (target) params.set("before_id", target.id + 1);
+  else if (older) params.set("before_id", session.first);
   else if (!initial) params.set("after_id", session.last);
   try {
     // Al restaurar NexoBot, no leer ningún canal hasta comprobar los participantes.
@@ -8832,18 +9156,25 @@ async function loadChat(session, older = false) {
       }
       showChatChannel(session);
     }
-    const [data] = await Promise.all([
+    const [data, after] = await Promise.all([
       request("/api/chat/messages?" + params),
-      !older && (!session.people || Date.now() - session.peopleAt >= 30000) ? loadChatPeople(session) : null,
+      target ? request("/api/chat/messages?" + new URLSearchParams({ channel, limit: 50, after_id: target.id })) : null,
+      !older && chatPeopleDue(session) ? loadChatPeople(session) : null,
     ]);
-    if (session !== chatSession) return;
-    const { messages, has_more, bot_busy, bot_phase, bot_tool } = data;
+    if (session !== chatSession || chatSearch?.listing) return;
+    if (target && data.messages.at(-1)?.id !== target.id) {
+      $("#chat-empty").hidden = true;
+      notice($("#chat-status"), "El mensaje ya no está disponible.");
+      return;
+    }
+    const { bot_busy, bot_phase, bot_tool } = after || data;
+    const messages = after ? data.messages.concat(after.messages) : data.messages;
     // Solo los mensajes que llegan en directo se anuncian al lector de pantalla.
-    const log = $("#chat-scroll"), list = $(older || initial ? "#chat-archive" : "#chat-messages");
+    const log = $("#chat-scroll"), list = $(older || initial || newer ? "#chat-archive" : "#chat-messages");
     const follow = initial || chatAtEnd(), height = log.scrollHeight;
-    const rows = messages.map((message) => chatRow(message, session.people || [])).join("");
+    const rows = messages.length ? chatRows(session, messages, older) : "";
     if (older || initial) {
-      session.more = has_more && messages.length > 0;
+      session.more = data.has_more && messages.length > 0;
       $("#chat-older").hidden = !session.more;
     }
     if (messages.length) {
@@ -8863,27 +9194,28 @@ async function loadChat(session, older = false) {
     if (initial) $("#chat-empty").textContent = "Aún no hay mensajes.";
     $("#chat-empty").hidden = session.first !== null;
     if (channel === "nexobot") showChatBotPhase(bot_phase, bot_tool, bot_busy);
-    if (follow) chatToEnd();
-    else if (messages.length) $("#chat-new").hidden = false;
-    if (initial || messages.length || session.retryRead) {
-      session.retryRead = true;
-      await request("/api/chat/read", { last_id: session.last, channel });
-      chatReadVersion++;
-      session.unreadAt = 0;
-      if (session !== chatSession) {
-        checkChatMentions(chatSession);
+    if (target || newer) {
+      session.newer = (after || data).has_more;
+      const next = $("#chat-newer");
+      if (newer && document.activeElement === next) log.focus({ preventScroll: true });
+      next.hidden = !session.newer;
+      $("#chat-context").classList.toggle("past", session.newer);
+      put($("#chat-context-day"), "Resultado del " + localTime(session.target.at, entryDate.format));
+      if (target) showFoundMessage(log, target);
+      session.follow = !session.newer && chatAtEnd();
+      if (session.newer) {
+        notice($("#chat-status"), "");
         return;
       }
-      session.retryRead = false;
-      chatUnread(channel, 0);
-      if (channel === "admins") chatCount(0);
-    }
+    } else if (follow) chatToEnd();
+    else if (messages.length) $("#chat-new").hidden = false;
     const warning = channel === "nexobot" ? "No se pudo comprobar la disponibilidad de NexoBot. Reintentando…" :
       "No se pudieron cargar los participantes. Reintentando…";
     notice($("#chat-status"), session.people ? (initial && session.channelNotice || "") : warning);
+    await markChatRead(session);
   } catch (error) {
     if (session !== chatSession) return;
-    if (error.status === 403 && !session.retryRead) clearInterval(chatTimer);
+    if (error.status === 403) clearInterval(chatTimer);
     if (initial && session.last === null) $("#chat-empty").hidden = true;
     notice($("#chat-status"), error.message);
   } finally {
@@ -9030,20 +9362,43 @@ function updateChatDraft() {
   $("#chat-send").disabled = draft.sending || !draft.text.trim() || length > 2000;
 }
 function setupChat() {
+  setupChatSearch();
+  // En iOS el teclado reduce el área visible sin cambiar la altura de la página.
+  const viewport = window.visualViewport;
+  if (viewport) {
+    const fit = () => {
+      if (mobileScreen.matches) document.body.style.setProperty("--chat-height", viewport.height + "px");
+    };
+    viewport.addEventListener("resize", () => { if (chatSession?.open) fit(); });
+    for (const input of [$("#chat-search"), $("#chat-text")]) input.addEventListener("focus", fit);
+  }
   const log = $("#chat-scroll"), input = $("#chat-text");
   const form = $("#chat-form"), send = $("#chat-send");
   try {
     if (sessionStorage.getItem("sgp-chat-channel") === "nexobot") chatChannel = "nexobot";
   } catch { /* Almacenamiento deshabilitado. */ }
   bindTabs($$("#chat-tabs [role=tab]"), (tab) => selectChatChannel(tab.dataset.channel));
+  let logHeight = log.clientHeight;
   new ResizeObserver(() => {
-    if (chatSession?.open && chatSession.follow) chatToEnd();
+    const previous = logHeight;
+    logHeight = log.clientHeight;
+    if (!chatSession?.open || chatSearch?.listing) return;
+    if (chatSession.follow) return chatToEnd();
+    if (logHeight >= previous || document.activeElement !== input) return;
+    // Si el teclado tapa el resultado, conservarlo a la vista sin volver a él si ya se pasó de largo.
+    const row = log.querySelector("[data-found]");
+    if (!row) return;
+    const top = row.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    if (top >= 0 && top < previous && top + row.offsetHeight > logHeight) row.scrollIntoView({ block: "center" });
   }).observe(log);
   log.addEventListener("scroll", () => {
-    if (!chatSession.open) return;
-    chatSession.follow = chatAtEnd();
+    if (!chatSession.open || chatSearch?.listing) return;
+    chatSession.follow = !chatSession.newer && chatAtEnd();
     $("#chat-older").tabIndex = log.scrollTop < 40 ? 0 : -1;
-    if (chatSession.follow) $("#chat-new").hidden = true;
+    if (chatSession.follow) {
+      $("#chat-new").hidden = true;
+      markChatRead(chatSession);
+    }
     if (log.scrollTop <= 1) loadChat(chatSession, true);
   });
   $("#chat-older").addEventListener("click", () => loadChat(chatSession, true));
@@ -9080,7 +9435,12 @@ function setupChat() {
       await request("/api/chat/messages", { text, channel });
       if (draft.text === text) draft.text = "";
       // Leer desde el último id mostrado incluye también los mensajes cruzados durante el POST.
-      if (chatSession.open && chatSession.channel === channel) loadChat(chatSession);
+      if (chatSession.open && chatSession.channel === channel) {
+        if (chatSession.target) {
+          closeChatSearch();
+          startChatPolling(true, chatSession);
+        } else loadChat(chatSession);
+      }
     } catch (error) {
       draft.error = error.message;
     } finally {
@@ -10039,6 +10399,18 @@ const globalSearch = (() => {
   const popup = $("#search-popup"), list = $("#search-results"), status = $("#search-status");
   const clear = $("#search-clear"), note = $("#search-note"), expanded = new Set();
   let opener, timer, options = [], active = -1, askedForTasks = false, moving = false;
+  let chatLookup;
+
+  async function lookupChat(lookup) {
+    if (lookup !== chatLookup || !allowedView("chat")) return;
+    try {
+      lookup.page = await findChat(lookup.query);
+      if (!Array.isArray(lookup.page.results)) lookup.page = null;
+    } catch { lookup.page = null; }
+    if (lookup !== chatLookup) return;
+    if (lookup.page?.results.length && chatSession?.open === false && chatPeopleDue(chatSession)) loadChatPeople(chatSession);
+    refresh();
+  }
 
   function open() {
     if (input.disabled) return;
@@ -10125,6 +10497,7 @@ const globalSearch = (() => {
     const categories = ["vistas"];
     if (allowedView("players")) categories.push("jugadores");
     if (allowedView("groups")) categories.push("grupos");
+    if (allowedView("chat")) categories.push("mensajes del chat");
     if (allowedView("tasks")) categories.push("tareas");
     if (servers.length > 1) categories.push("servidores");
     return "Busca " + new Intl.ListFormat("es", { type: "disjunction" }).format(categories) + ".";
@@ -10133,23 +10506,28 @@ const globalSearch = (() => {
     timer = null;
     const query = input.value.trim(), needle = searchText(query);
     const previous = options[active]?.key;
-    let html = "", total = 0, taskNote = "", busy = false;
+    let html = "", total = 0, taskNote = "", chatNote = "", busy = false;
     popup.hidden = !needle && !mobile.matches;
     options = [];
-    function option(key, glyph, label, detail, run) {
+    const showChannel = chatSession?.botEnabled ?? chatLookup?.page?.results.some((item) => item.channel === "nexobot");
+    function option(key, glyph, label, detail, run, message) {
       const index = options.push({ key, run }) - 1;
-      const extra = detail ? `<small${validSteam(detail) ? ' class="steam-id"' : ""}>${esc(detail)}</small>` : "";
+      const extra = message ? `<small>${chatResultMeta(message, showChannel)}</small>` :
+        detail ? `<small${validSteam(detail) ? ' class="steam-id"' : ""}>${esc(detail)}</small>` : "";
       return `<div id="search-option-${index}" role="option" aria-selected="false" data-index="${index}">` +
-        icon(glyph) + `<span>${esc(label)}</span>` + extra + "</div>";
+        icon(glyph) + `<span>${message ? chatExcerpt(message) : esc(label)}</span>` + extra + "</div>";
     }
-    function group(name, matches, row, more) {
+    function group(name, matches, row, more, hasMore) {
       if (!matches.length) return;
       total += matches.length;
-      const key = "more:" + name, count = number.format(matches.length);
+      const key = "more:" + name, count = number.format(matches.length) + (hasMore ? "+" : "");
       const shown = expanded.has(key) ? matches : matches.slice(0, 5);
       html += `<div role="group" aria-label="${name}, ${count}"><div class="search-heading" aria-hidden="true">${name}<span class="count">${count}</span></div>`;
       html += shown.map(row).join("");
-      if (matches.length > shown.length) html += option(key, "arrow", "Ver " + number.format(matches.length - shown.length) + " más", "", more);
+      if (hasMore || matches.length > shown.length) {
+        const label = hasMore === undefined ? "Ver " + number.format(matches.length - shown.length) + " más" : "Ver más";
+        html += option(key, "arrow", label, "", more);
+      }
       html += "</div>";
     }
     if (needle) {
@@ -10193,17 +10571,24 @@ const globalSearch = (() => {
             $("#server-select").focus();
           }));
       }
+      if (chatLookup?.query === query && allowedView("chat")) {
+        const { page } = chatLookup;
+        if (page === undefined) { chatNote = "Buscando en el chat…"; busy = true; }
+        else if (!page) chatNote = "No se ha podido buscar en el chat.";
+        else group("Chat", page.results, (item) =>
+          option("chat:" + item.id, "chat", "", "", () => chatFromHeader(query, page, item), item),
+          () => chatFromHeader(query, page), page.has_more);
+      }
     }
     put(list, html);
     list.hidden = !options.length;
     input.setAttribute("aria-expanded", String(!list.hidden));
-    const message = !needle ? help() : [!total && !busy ? "Sin resultados." : "", taskNote].filter(Boolean).join(" ");
+    const message = !needle ? help() : [!total && !busy && !chatNote ? "Sin resultados." : "", taskNote, chatNote].filter(Boolean).join(" ");
     note.textContent = message;
     if (message) input.setAttribute("aria-describedby", note.id);
     else input.removeAttribute("aria-describedby");
     const count = total === 1 ? "1 resultado" : number.format(total) + " resultados";
-    const announcement = !needle ? "" : !total && busy ? "Buscando tareas para «" + query + "»…" :
-      count + " para «" + query + "»." + (taskNote ? " " + taskNote : "");
+    const announcement = !needle ? "" : [!total && busy ? "" : count + " para «" + query + "».", taskNote, chatNote].filter(Boolean).join(" ");
     if (status.textContent !== announcement) status.textContent = announcement;
     const index = reveal >= 0 ? reveal : options.findIndex((choice) => choice.key === previous);
     if (index < 0) popup.scrollTop = 0;
@@ -10214,6 +10599,13 @@ const globalSearch = (() => {
   }
   function updateQuery() {
     clearTimeout(timer);
+    clearTimeout(chatLookup?.timer);
+    chatLookup = null;
+    const query = input.value.trim();
+    if (allowedView("chat") && [...query].length >= 2) {
+      chatLookup = { query };
+      chatLookup.timer = setTimeout(lookupChat, 250, chatLookup);
+    }
     clear.hidden = !input.value;
     expanded.clear();
     if (!input.value.trim()) { askedForTasks = false; render(); return; }
