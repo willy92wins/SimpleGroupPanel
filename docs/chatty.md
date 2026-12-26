@@ -157,10 +157,13 @@ el *broadcaster* o un moderador del canal. Para un canal seguido:
 
 - Eventos, presencias y coincidencias: **30 días** (`retention_days`). La purga
   corre una vez al día, por lotes de 10 000 filas, y no bloquea las lecturas.
-- Histórico de nicks de los jugadores (`player_name_history`): **365 días**. Es
-  dato del jugador del propio servidor, no de Twitch. Se llena desde el día del
-  despliegue con lo que confirma Steam, lo que trae la foto de DayZ y lo que
-  aprende CFTools; el pasado no se puede recuperar.
+- Histórico de nicks de los jugadores (`player_name_history`): **365 días** desde
+  la última vez que se ve a alguien con ese nombre. Es dato del jugador del propio
+  servidor, no de Twitch, y sale en su ficha, en «Nombres». Se llena desde el día
+  del despliegue con lo que confirma Steam, lo que aprende CFTools y, también con
+  Chatty apagado, lo que trae la foto de DayZ. De DayZ no se puede recuperar lo
+  anterior. Los diez últimos cambios de Steam se leen al abrir la ficha y no se
+  guardan aquí.
 - Dejar de seguir un canal **no borra** sus datos: deja de capturarse y lo que
   había se queda hasta que le toque la retención.
 - Las descargas CSV/JSONL se auditan (`chatty_download`) con los filtros y el
