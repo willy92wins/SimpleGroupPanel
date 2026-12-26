@@ -33,10 +33,17 @@ la hora; uno que **acierta**, dentro de 24 h (y así se refresca también la
 foto). Un ``429`` no es un fallo de la cuenta: corta el lote y abre un
 enfriamiento global (``Retry-After`` o 15 min) sin marcar a nadie (NEON-R1 P1
 #3). El resultado del último intento vive en ``steam_name_attempts.ok``.
+
+Los **nombres anteriores** (``used_names``) salen de lo que el panel ha ido
+apuntando y de la lista que Steam enseña en el perfil, con sus diez últimos
+cambios. Esa lista se pide al abrir una ficha y se guarda una hora, en memoria.
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import functools
+import json
 import logging
 import re
 import sqlite3
@@ -48,7 +55,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +68,22 @@ STEAM64_PATTERN = re.compile(r"7656119[0-9]{10}")
 
 #: Perfil público en XML: ``<steamID>`` (CDATA) es el nombre visible.
 PROFILE_URL = "https://steamcommunity.com/profiles/{steam64}/?xml=1"
+
+#: Los diez últimos cambios de nombre, en JSON y con las fechas en inglés.
+ALIASES_URL = "https://steamcommunity.com/profiles/{steam64}/ajaxaliases/?l=english"
+
+#: Con esta cookie Steam da esas horas en UTC. Sin ella, en la suya: la del Pacífico, con cambio de verano.
+UTC_COOKIE = "timezoneOffset=0,0"
+
+#: «27 Dec, 2013 @ 5:38am». Las de este año llegan sin año: «1 Dec @ 4:50pm».
+ALIAS_TIME = re.compile(r"([0-9]{1,2}) ([A-Z][a-z]{2})(?:, ([0-9]{4}))? @ ([0-9]{1,2}):([0-9]{2})(am|pm)")
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+#: Lo leído vale una hora: abrir la misma ficha varias veces no pregunta otra vez.
+ALIASES_SECONDS = 3600.0
+
+#: Sitios donde alguien tiene nombre, en el orden en que se enseñan.
+NAME_SOURCES = ("dayz", "steam", "cftools")
 
 #: Único host al que se pide un perfil (NEON-R1 P1 #1).
 STEAMCOMMUNITY_HOST = "steamcommunity.com"
@@ -226,7 +249,7 @@ def _build_opener() -> urllib.request.OpenerDirector:
     )
 
 
-def http_get(url: str, timeout: float = DEFAULT_TIMEOUT) -> bytes:
+def http_get(url: str, timeout: float = DEFAULT_TIMEOUT, *, cookie: str = "") -> bytes:
     """GET a Steam con TLS verificado, sin redirecciones y con tope de tamaño.
 
     Antes de abrir nada se exige ``https`` y host ``steamcommunity.com``: un
@@ -234,7 +257,10 @@ def http_get(url: str, timeout: float = DEFAULT_TIMEOUT) -> bytes:
     """
     _validate_profile_url(url)
     # Sin `Accept`, Steam contesta 429 a menudo (medido: 4 de 7 sin él, 0 de 5 con él).
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/xml, */*"})
+    headers = {"User-Agent": USER_AGENT, "Accept": "text/xml, */*"}
+    if cookie:
+        headers["Cookie"] = cookie
+    request = urllib.request.Request(url, headers=headers)
     with _build_opener().open(request, timeout=timeout) as response:
         status = int(getattr(response, "status", 200) or 200)
         if 300 <= status < 400:  # defensa si un handler no lanzara el HTTPError
@@ -311,8 +337,20 @@ def fetch_steam_profile(
     """
     if not is_steam64(steam64):
         return None
+    body = _steam_body(profile_url(steam64), http_get, timeout, raise_on_rate_limit)
+    if body is None:
+        return None
+    fields = _profile_elements(body, "steamID", AVATAR_TAG)
+    name = clean_name(fields.get("steamID"))
+    if not name:
+        return None
+    return SteamProfile(name=name, avatar_url=clean_avatar_url(fields.get(AVATAR_TAG)))
+
+
+def _steam_body(url: str, http_get: HttpGet, timeout: float, raise_on_rate_limit: bool) -> bytes | None:
+    """Lo que contesta Steam; ``None`` si falla o si es demasiado grande para ser lo que se pide."""
     try:
-        body = http_get(profile_url(steam64), timeout=timeout)
+        body = http_get(url, timeout=timeout)
     except urllib.error.HTTPError as exc:
         if int(getattr(exc, "code", 0) or 0) == 429 and raise_on_rate_limit:
             raise SteamRateLimited(_retry_after_seconds(exc)) from exc
@@ -321,19 +359,99 @@ def fetch_steam_profile(
     except Exception as exc:  # noqa: BLE001 - red, TLS, plazo: todo es «sin nombre»
         logger.warning("No se pudo pedir un perfil a Steam: %s", type(exc).__name__)
         return None
-    if body is None:
-        return None
     if isinstance(body, str):
         body = body.encode("utf-8", "replace")
-    if not isinstance(body, (bytes, bytearray)):
+    if not isinstance(body, (bytes, bytearray)) or len(body) > MAX_RESPONSE_BYTES:
         return None
-    if len(body) > MAX_RESPONSE_BYTES:
+    return bytes(body)
+
+
+@dataclass(frozen=True)
+class SteamAlias:
+    """Un nombre que se puso en Steam y cuándo (epoch), si se entiende la fecha."""
+
+    name: str
+    since: float | None = None
+
+
+def _alias_time(text: object, now: float) -> float | None:
+    """La hora de un cambio de nombre. Sin año es de este, o del pasado si cayera en el futuro."""
+    match = ALIAS_TIME.fullmatch(str(text or "").strip())
+    if match is None or match[2] not in MONTHS:
         return None
-    fields = _profile_elements(bytes(body), "steamID", AVATAR_TAG)
-    name = clean_name(fields.get("steamID"))
-    if not name:
+    this_year = dt.datetime.fromtimestamp(now, dt.timezone.utc).year
+    hour = int(match[4]) % 12 + 12 * (match[6] == "pm")
+    for year in [int(match[3])] if match[3] else [this_year, this_year - 1]:
+        try:
+            moment = dt.datetime(year, MONTHS.index(match[2]) + 1, int(match[1]), hour, int(match[5]), tzinfo=dt.timezone.utc)
+        except ValueError:  # el 29 de febrero de un año que no lo tiene, por ejemplo
+            continue
+        # Una hora de margen: el reloj de este equipo puede ir atrasado.
+        if match[3] or moment.timestamp() <= now + 3600.0:
+            return moment.timestamp()
+    return None
+
+
+def fetch_steam_aliases(steam64: str, *, http_get: HttpGet, timeout: float = DEFAULT_TIMEOUT, now: float) -> list[SteamAlias] | None:
+    """Los últimos cambios de nombre en Steam, de más nuevo a más viejo; ``None`` si no se han podido leer.
+
+    El primero es el nombre de ahora. Un ``429`` lanza ``SteamRateLimited``.
+    """
+    if not is_steam64(steam64):
         return None
-    return SteamProfile(name=name, avatar_url=clean_avatar_url(fields.get(AVATAR_TAG)))
+    body = _steam_body(ALIASES_URL.format(steam64=steam64), http_get, timeout, True)
+    try:
+        rows = json.loads(body or b"")
+    except (ValueError, RecursionError):  # una página de error, no la lista
+        return None
+    if not isinstance(rows, list):
+        return None
+    changes = [row for row in rows if isinstance(row, dict)]
+    aliases = [SteamAlias(clean_name(row.get("newname")), _alias_time(row.get("timechanged"), now)) for row in changes]
+    return [alias for alias in aliases if alias.name]
+
+
+def used_names(
+    history: Iterable[Mapping[str, Any]], aliases: Sequence[SteamAlias], *, dayz_name: object = "", steam_name: object = ""
+) -> list[dict[str, Any]]:
+    """Los nombres que ha usado, primero los de ahora y luego hacia atrás: ``{"name", "seen": [{"source", "now", "since", "last"}]}``.
+
+    ``history`` es lo que ha ido viendo el panel (``source``, ``name``, ``last_seen``) y ``aliases``, los cambios que da
+    Steam. De un nombre que está en los dos mandan las horas de Steam: el panel solo sabe cuándo lo vio.
+    """
+    seen: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def place(name: object, source: str) -> dict[str, Any]:
+        return seen.setdefault(clean_name(name), {}).setdefault(source, {"source": source, "now": False, "since": None, "last": None})
+
+    for row in history:
+        if row["source"] in NAME_SOURCES:
+            kept = place(row["name"], row["source"])
+            kept["last"] = max(kept["last"] or 0.0, float(row["last_seen"]))
+    told: set[str] = set()
+    for index, alias in enumerate(aliases):
+        if alias.name in told:  # si lo ha tenido varias veces, vale la última
+            continue
+        told.add(alias.name)
+        kept = place(alias.name, "steam")
+        kept["since"] = alias.since
+        until = aliases[index - 1].since if index else None
+        if until is not None or not index:
+            kept["last"] = until
+    for name, source in ((dayz_name, "dayz"), (aliases[0].name if aliases else steam_name, "steam")):
+        place(name, source)["now"] = True
+    seen.pop("", None)
+
+    def order(name: str) -> tuple[Any, ...]:
+        rows = seen[name].values()
+        current = [NAME_SOURCES.index(row["source"]) for row in rows if row["now"]]
+        latest = max(row["last"] or row["since"] or 0.0 for row in rows)
+        return (not current, min(current, default=0), -latest, name)
+
+    return [
+        {"name": name, "seen": sorted(seen[name].values(), key=lambda row: NAME_SOURCES.index(row["source"]))}
+        for name in sorted(seen, key=order)
+    ]
 
 
 def fetch_steam_name(
@@ -506,6 +624,7 @@ class SteamNameRefresher:
         self._lock = threading.Lock()
         self._busy = False
         self._cooldown_until = 0.0
+        self._aliases: dict[str, tuple[list[SteamAlias], float]] = {}
         self._threads: list[threading.Thread] = []
 
     @property
@@ -543,6 +662,32 @@ class SteamNameRefresher:
                 self._busy = False
             return []
         return wanted
+
+    def aliases(self, steam64: str, now: float) -> tuple[list[SteamAlias], float] | None:
+        """Sus cambios de nombre en Steam y cuándo se leyeron; ``None`` si aún no se han podido leer.
+
+        **Espera a Steam** si lo guardado tiene más de una hora. Si Steam falla, vale lo guardado.
+        """
+        now = float(now)
+        with self._lock:
+            kept = self._aliases.get(steam64)
+            if now < self._cooldown_until or (kept is not None and abs(now - kept[1]) < ALIASES_SECONDS):
+                return kept
+        get = http_getter(self._state)
+        if get is http_get:
+            get = functools.partial(http_get, cookie=UTC_COOKIE)
+        try:
+            aliases = fetch_steam_aliases(steam64, http_get=get, timeout=self._timeout, now=now)
+        except SteamRateLimited as exc:
+            self._start_cooldown(now, exc.retry_after)
+            return kept
+        if aliases is None:
+            return kept
+        with self._lock:
+            for old in [key for key, (_names, at) in self._aliases.items() if abs(now - at) > ATTEMPT_INTERVAL_SECONDS]:
+                del self._aliases[old]
+            self._aliases[steam64] = (aliases, now)
+        return aliases, now
 
     def wait(self, timeout: float | None = None) -> None:
         """Espera a los hilos lanzados (solo tests y cierre limpio)."""
@@ -684,6 +829,8 @@ def avatars_of(db: Path) -> dict[str, str]:
 
 
 __all__ = [
+    "ALIASES_SECONDS",
+    "ALIASES_URL",
     "ATTEMPT_INTERVAL_SECONDS",
     "AVATAR_HOST_SUFFIX",
     "AVATAR_TAG",
@@ -698,6 +845,7 @@ __all__ = [
     "RATE_LIMIT_COOLDOWN_SECONDS",
     "STEAM64_PATTERN",
     "STEAMCOMMUNITY_HOST",
+    "SteamAlias",
     "SteamNameRefresher",
     "SteamProfile",
     "SteamRateLimited",
@@ -709,6 +857,7 @@ __all__ = [
     "due_for_attempt",
     "due_records",
     "due_steam64s",
+    "fetch_steam_aliases",
     "fetch_steam_name",
     "fetch_steam_profile",
     "http_get",
@@ -718,4 +867,5 @@ __all__ = [
     "refresher_for",
     "resolve",
     "steam_names_of",
+    "used_names",
 ]

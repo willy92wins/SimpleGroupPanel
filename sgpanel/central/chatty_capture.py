@@ -1388,22 +1388,25 @@ class ChattyService:
         """Alerta de sniping, nicks DayZ, refresco de Steam y retención.
 
         Lo llama `Central.evaluate_incidents` en el mismo ciclo que la regla de
-        conflicto. Con Chatty apagado devuelve `{}` y no toca nada.
+        conflicto. Con Chatty apagado devuelve `{}`: solo apunta con qué nombre
+        juega cada uno, que sale en su ficha, y borra lo que ha caducado.
         """
-        if not self.enabled:
-            return {}
         moment = float(self.clock_value(now))
-        self.evaluated_at = moment
         central = self.central
         online: dict[str, str] = {}
         profiles: dict[str, dict[str, str]] = {}
         dayz: dict[str, str] = {}
         if central is not None:
             online = central.store.online_players(moment)
-            profiles = central.steam_profiles()
             dayz = central.dayz_names()
             playing = {steam64: dayz[steam64] for steam64 in online if steam64 in dayz}
             self.store.remember_dayz_names(playing, now=moment)
+        if not self.enabled:
+            self.store.purge(now=moment)
+            return {}
+        self.evaluated_at = moment
+        if central is not None:
+            profiles = central.steam_profiles()
             self._refresh_steam_profiles(central, moment)
         summary = evaluate_alert(
             self.cfg,

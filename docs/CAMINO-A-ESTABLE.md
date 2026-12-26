@@ -28,8 +28,9 @@ cuenta como probado en real.
 
 ## 2. Despliegue y actualización
 
-- [ ] **Actualizar desde la 1.1.1.** Un panel 1.1.1 con sus datos (cuentas, permisos, historial) pasa a la 2.0
-      sin perder nada y sin pasos a mano que no estén en `docs/INSTALAR-2.0.md`.
+- [x] **Actualizar desde la 1.1.1.** Un panel 1.1.1 con sus datos (cuentas, permisos, historial) pasa a la 2.0
+      sin perder nada y sin pasos a mano que no estén en `docs/INSTALAR-2.0.md`. (Alpha.31, 26-12: desde la 1.0.0 y la
+      1.1.1 se conserva todo, y se puede volver atrás. La 1.1.1, desde su código y no desde su zip.)
 - [ ] **Central con varios agentes durante días.** Al menos dos agentes en máquinas distintas, una semana sin
       reinicios a mano: reconexiones, cortes de red y reinicios del servidor DayZ.
 - [ ] **`world_size` en cada agente.** Las posiciones del mapa cuadran en todos los servidores.

@@ -180,7 +180,7 @@ En **Mapa → Capas y leyenda → Zonas de botín** se pintan por encima del ter
 sgpanel-server.exe map-loot-tiers --mission C:\DayZServer\mpmissions\regular.namalsk --out maps\namalsk-loot
 ```
 
-Tarda menos de un minuto. Está probado con las misiones de Chernarus, Livonia, Nasdara y Namalsk. Quien edita la economía con CE Tool puede usar su proyecto en lugar de la misión, con `--project CETool\namalsk.xml` y la carpeta `layers` al lado del XML.
+Tarda menos de un minuto. Está probado con las misiones de Chernarus, Livonia, Sakhal, Nasdara y Namalsk. Quien edita la economía con CE Tool puede usar su proyecto en lugar de la misión, con `--project CETool\namalsk.xml` y la carpeta `layers` al lado del XML.
 
 Desde el código fuente, `python -m sgpanel` en lugar de `sgpanel-server.exe`. Después, apunta `loot_tiers` al `loot-tiers.json` generado: en [panel.example.toml](panel.example.toml) está cómo hacerlo en el panel local, para todo un mapa en el central y para un solo servidor. Si el catálogo falta o no vale, el panel no arranca y dice por qué.
 
