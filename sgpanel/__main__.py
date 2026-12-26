@@ -6,7 +6,7 @@
 - `sgpanel check-config --config X` — carga y valida `panel.toml` sin arrancar (`--json`: qué dice, sin claves).
 - `sgpanel emergency-link --config X` — enlace de un solo uso para entrar sin Steam (V3 §12).
 - `sgpanel map-from-game --out mapa.png` — PNG del mapa desde el DayZ local.
-- `sgpanel map-loot-tiers` — capas de botín del mapa desde un proyecto de CE Tool.
+- `sgpanel map-loot-tiers` — zonas de botín del mapa desde la misión de su servidor o un proyecto de CE Tool.
 - `sgpanel agent-token` — token nuevo del agente (32 bytes) y su sha256.
 """
 

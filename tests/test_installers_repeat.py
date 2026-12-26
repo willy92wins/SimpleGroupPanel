@@ -395,12 +395,16 @@ def test_the_panel_gets_everything_in_the_zip_but_a_config_or_data(server: DayzS
     zones = folder / "maps" / "chernarus-loot" / "loot-tiers.json"
     zones.parent.mkdir(parents=True)
     zones.write_text("las de la version anterior", encoding="ascii")
+    own = folder / "maps" / "namalsk-loot" / "loot-tiers.json"
+    own.parent.mkdir()
+    own.write_text("las que saco el dueno de su mision", encoding="ascii")
 
     result = run_installer(release / PANEL, "-NoTask", "-NoFirewall", "-InstallDir", folder)
 
     assert result.returncode == 0, _output(result)
     _assert_kept(config, before)
     assert zones.read_bytes() == (ROOT / "maps" / "chernarus-loot" / "loot-tiers.json").read_bytes()
+    assert own.read_text(encoding="ascii") == "las que saco el dueno de su mision"
     assert (folder / "sgpanel-server.exe").read_bytes() == (release / "sgpanel-server.exe").read_bytes()
     assert {path.name for path in release.iterdir()} <= {path.name for path in folder.iterdir()}
     assert not _leftovers(folder)
