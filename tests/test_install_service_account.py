@@ -606,8 +606,8 @@ def test_a_panel_that_does_not_stop_is_an_error(tmp_path: Path):
 
 
 @needs_powershell
-def test_the_task_definition_starts_the_panel_at_boot_and_restarts_it_every_minute(tmp_path: Path):
-    """La tarea tiene que arrancar el panel al iniciar Windows, reiniciarlo cada minuto, sin límite de tiempo y con IgnoreNew."""
+def test_the_task_definition_starts_the_panel_at_boot_and_again_when_it_ends(tmp_path: Path):
+    """La tarea tiene que arrancar el panel al iniciar Windows y otra vez si se cierra, sin límite de tiempo y con IgnoreNew."""
     folder = tmp_path / "Mi Panel & Datos"
     (folder / "data").mkdir(parents=True)
     exe, config, log = folder / "sgpanel-server.exe", folder / "panel.toml", folder / "data" / "panel.log"
@@ -623,9 +623,8 @@ def test_the_task_definition_starts_the_panel_at_boot_and_restarts_it_every_minu
     root = ET.fromstring(re.sub(r"^<\?xml[^>]*\?>", "", result.stdout.strip()))
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     assert root.findtext("t:Actions/t:Exec/t:Command", namespaces=ns) == "cmd.exe"
-    assert root.findtext("t:Actions/t:Exec/t:Arguments", namespaces=ns) == (
-        f'/c ""{exe}" --config "{config}" >> "{log}" 2>&1"'
-    )
+    again = root.findtext("t:Actions/t:Exec/t:Arguments", namespaces=ns)
+    assert f'("{exe}" --config "{config}" >> "{log}" 2>&1 & ' in again and again.startswith('/c "for /l %i in (0,0,1) do @(')
     assert root.findtext("t:Actions/t:Exec/t:WorkingDirectory", namespaces=ns) == str(folder)
     assert root.find("t:Triggers/t:BootTrigger", namespaces=ns) is not None
     assert root.findtext("t:Settings/t:RestartOnFailure/t:Count", namespaces=ns) == "999"

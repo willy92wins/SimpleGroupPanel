@@ -459,20 +459,31 @@ rutas.
 ## 6. Arrancar el panel como servicio
 
 El paso 5 ya registró la tarea `SimpleGroupPanel` con esa cuenta: al iniciar
-Windows, reinicio automático cada minuto si se cae, ejecución sin límite de
+Windows, otra vez a los 5 segundos si el panel se cae, ejecución sin límite de
 tiempo, y la salida a `C:\SGPanel\data\panel.log`. Si prefieres registrarla a
 mano (o usar `-NoTask`), lo que hace es:
 
-- acción: `cmd.exe /c ""C:\SGPanel\sgpanel-server.exe" --config "C:\SGPanel\panel.toml" >> "C:\SGPanel\data\panel.log" 2>&1"`,
-  carpeta de trabajo `C:\SGPanel`;
+- acción: `cmd.exe /c "for /l %i in (0,0,1) do @("C:\SGPanel\sgpanel-server.exe" --config "C:\SGPanel\panel.toml" >> "C:\SGPanel\data\panel.log" 2>&1 & C:\Windows\System32\ping.exe -n 6 127.0.0.1 >nul)"`,
+  carpeta de trabajo `C:\SGPanel`. El `for` es lo que arranca otra vez el panel cuando
+  se cierra, y el `ping`, la espera;
 - desencadenador: al iniciar el sistema;
 - cuenta: la de servicio, con su contraseña y **sin** «ejecutar con los privilegios
   más altos» (RunLevel Limited). Ponle antes una que sepas, con
   `Set-LocalUser svc-sgpanel -Password (Read-Host -AsSecureString)`. No marques la
   opción de no almacenar la contraseña (S4U): al parar la tarea, el panel seguiría
   en marcha;
-- configuración: `StartWhenAvailable`, 999 reinicios cada minuto, instancia
-  única.
+- configuración: `StartWhenAvailable`, instancia única y 999 reinicios cada minuto, que
+  solo cuentan si Windows no consigue arrancar la tarea.
+
+Para pararlo, para la tarea: si cierras solo el programa, vuelve a los 5 segundos. Para
+reiniciarlo, párala y arráncala, y vuelve en unos segundos:
+
+```powershell
+Stop-ScheduledTask -TaskName SimpleGroupPanel; Start-ScheduledTask -TaskName SimpleGroupPanel
+```
+
+Cada arranque deja en `panel.log` una línea con la fecha y la versión: si hay más de
+los que has hecho tú, el panel se está cayendo, y el motivo suele estar justo encima.
 
 Comprobaciones:
 

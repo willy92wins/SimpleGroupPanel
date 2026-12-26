@@ -855,6 +855,10 @@ function Stop-Install([string]$msg) { Write-Host "ERROR: $msg"; exit 1 }
 function Get-ScheduledTask($TaskName, $TaskPath, $ErrorAction) { $Tasks | Where-Object { -not $TaskName -or $_.TaskName -eq $TaskName } }
 function Stop-ScheduledTask { process { Write-Host "parada: $($_.TaskName)" } }
 function Start-ScheduledTask { process { Write-Host "arrancada: $($_.TaskName)" } }
+function Set-ScheduledTask {
+    [CmdletBinding()] param([Parameter(ValueFromPipeline)]$InputObject)
+    process { if ($env:FAKE_REFUSES) { throw 'Acceso denegado.' }; Write-Host "cambiada: $($InputObject.Actions[0].Arguments)" }
+}
 function Get-CimInstance { [pscustomobject]@{ Name = 'sgpanel-server.exe'; ProcessId = 0; ExecutablePath = $env:FAKE_PROCESS } }
 function Start-Sleep { }
 """
@@ -862,16 +866,24 @@ EXE = r"C:\SGPanel\sgpanel-server.exe"
 RUN_BY_CMD = {"Execute": "cmd.exe", "Arguments": rf'/c ""{EXE}" --config "C:\SGPanel\panel.toml" >> "C:\SGPanel\data\panel.log" 2>&1"'}
 
 
-def _fake_task(name: str, state: str = "Ready", **action: str) -> dict:
-    return {"TaskName": name, "TaskPath": "\\", "State": state, "Actions": [action or RUN_BY_CMD]}
+#: La de ahora arranca otra vez el programa cuando se cierra.
+PING = rf"{os.environ.get('SystemRoot')}\system32\ping.exe"
+AGAIN = rf'/c "for /l %i in (0,0,1) do @({RUN_BY_CMD["Arguments"][4:-1]} & {PING} -n 6 127.0.0.1 >nul)"'
+
+
+def _fake_task(name: str, state: str = "Ready", logon: str = "ServiceAccount", **action: str) -> dict:
+    return {
+        "TaskName": name, "TaskPath": "\\", "State": state, "Actions": [action or RUN_BY_CMD],
+        "Principal": {"UserId": "SYSTEM" if logon == "ServiceAccount" else "svc-sgpanel", "LogonType": logon},
+    }
 
 
 def _with_fake_scheduler(
-    tmp_path: Path, call: str, tasks: list[dict], process: str = "", shell: str = "powershell"
+    tmp_path: Path, call: str, tasks: list[dict], process: str = "", shell: str = "powershell", **more: str
 ) -> tuple[int, str]:
     script = tmp_path / "funciones.ps1"
     script.write_text(FAKE_SCHEDULER + "#" + shared_functions(PANEL) + call, encoding="utf-8-sig")
-    env = {"FAKE_TASKS": json.dumps(tasks), "FAKE_PROCESS": process}
+    env = {"FAKE_TASKS": json.dumps(tasks), "FAKE_PROCESS": process, **more}
     result = run_installer(script, shell=shutil.which(shell), env=env)
     return result.returncode, _output(result).strip()
 
@@ -913,6 +925,78 @@ def test_a_task_that_does_not_stop_is_an_error(tmp_path: Path):
         tmp_path, f"Stop-InstalledTask (Find-InstalledTask '{EXE}'); 'sigue'", [_fake_task("SimpleGroupPanel", "Running")]
     )
     assert code == 1 and "ERROR: " in output and "sigue en marcha" in output, output
+
+
+def test_the_task_starts_the_program_again_each_time_it_ends(tmp_path: Path):
+    """La orden de la tarea con cmd.exe de verdad, en una carpeta con un nombre difícil. Aquí, sin esperar entre una vez y otra."""
+    folder = tmp_path / "Mi Panel (1) & Datos"
+    folder.mkdir()
+    (tmp_path / "se_cierra.py").write_text("import sys\n\n\ndef main():\n    print(sys.argv[1:])\n    return 3\n", encoding="utf-8")
+    exe, log = make_exe(folder, "sgpanel-server", "se_cierra:main"), folder / "panel.log"
+    code, arguments = _with_fake_scheduler(tmp_path, f"Get-TaskArguments '\"{exe}\" --config \"{folder}\" >> \"{log}\" 2>&1'", [])
+    assert code == 0 and arguments.count(" -n 6 ") == 1, arguments
+
+    process = subprocess.Popen(
+        f"cmd.exe {arguments.replace(' -n 6 ', ' -n 1 ')}", cwd=folder, env=installer_env(PYTHONPATH=str(tmp_path)),
+        stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        limit = time.monotonic() + 60
+        while process.poll() is None and time.monotonic() < limit and not (log.exists() and log.read_text().count("\n") >= 3):
+            time.sleep(0.1)
+        assert process.poll() is None, "se ha rendido"
+    finally:
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
+        process.wait(timeout=30)
+    assert set(log.read_text().splitlines()[:3]) == {str(["--config", str(folder)])}
+
+
+@pytest.mark.parametrize("logon", ["ServiceAccount", "Interactive"])
+def test_a_task_from_before_starts_the_program_again_from_now_on(tmp_path: Path, logon: str):
+    call = f"Update-InstalledTask (Find-InstalledTask '{EXE}') 'otra orden' 'otro guion'"
+    code, output = _with_fake_scheduler(tmp_path, call, [_fake_task("SGPanel-Caddy", logon=logon)])
+    assert (code, output.lower()) == (0, f"cambiada: {AGAIN}".lower())
+    assert _with_fake_scheduler(tmp_path, call, [_fake_task("SGPanel-Caddy", Execute="cmd.exe", Arguments=AGAIN)]) == (0, "")
+
+
+@pytest.mark.parametrize(
+    ("task", "refuses", "why"),
+    [
+        (_fake_task("SGPanel-Caddy", logon="Password"), "", " de svc-sgpanel."),
+        (_fake_task("SGPanel-Caddy", logon="S4U"), "", " de svc-sgpanel."),
+        (_fake_task("A mano", Execute=EXE, Arguments=r"--config C:\SGPanel\panel.toml"), "", ": no es como la que pone el instalador."),
+        (_fake_task("Protegida"), "si", ": Acceso denegado."),
+    ],
+    ids=["con-contraseña", "s4u", "otra-orden", "no-se-deja"],
+)
+def test_a_task_that_cannot_be_changed_says_what_to_do(tmp_path: Path, task: dict, refuses: str, why: str):
+    """No para la actualización: el panel arranca como antes. Y si hay un guion que la registra otra vez, basta con él."""
+    command = RUN_BY_CMD["Arguments"][4:-1]
+    for order, expected in (("", AGAIN), ("el guion", "el guion")):
+        call = f"Update-InstalledTask (Find-InstalledTask '{EXE}') '{command}' '{order}'; 'sigue'"
+        code, output = _with_fake_scheduler(tmp_path, call, [task], FAKE_REFUSES=refuses)
+        warning, _, what, goes_on = output.splitlines()
+        assert code == 0 and goes_on == "sigue", output
+        assert warning.startswith("AVISO: Si el programa se cae") and task["TaskName"] in warning and warning.endswith(why), output
+        assert what.strip().lower() == expected.lower(), output
+
+
+def test_the_guides_and_the_service_account_script_use_the_same_command(tmp_path: Path):
+    """La tarea se registra en cuatro sitios: los dos instaladores, el guion de la cuenta de servicio y, a mano, con las guías."""
+    script = DEPLOY / "New-PanelServiceAccount.ps1"
+    folder = r"C:\SGPanel"
+    xml = powershell(
+        f". '{script}'; [xml](Get-TaskXml '{folder}\\sgpanel-server.exe' '{folder}\\panel.toml' '{folder}\\data\\panel.log') |"
+        " ForEach-Object { $_.Task.Actions.Exec.Arguments }"
+    )
+    assert xml.lower() == AGAIN.lower()
+    (by_hand,) = re.findall(r"^- acción: `cmd\.exe (.*)`,$", (DEPLOY / "DEPLOY.md").read_text(encoding="utf-8"), re.MULTILINE)
+    assert by_hand.lower() == AGAIN.lower().replace(PING.lower(), r"c:\windows\system32\ping.exe")
+
+    (agent,) = [block for block in _guide_blocks(ROOT / "docs" / "INSTALAR-2.0.md") if "New-ScheduledTaskAction" in block]
+    lines = agent.split("$action = ")[0]
+    expected = AGAIN.replace(folder, r"C:\SGPanel-Agent").replace("panel.log", "agent.log")
+    assert powershell(f"{lines}; $cmdArgs").lower() == expected.lower()
 
 
 def test_permissions_that_cannot_be_read_do_not_stop_the_update(tmp_path: Path):
@@ -2460,6 +2544,112 @@ def _install_at(folder: Path, release: Path, server: DayzServer, script: str, ta
 def _stop(task: str) -> None:
     running = "Get-Process sgpanel-server -ErrorAction SilentlyContinue"
     powershell(f"Stop-ScheduledTask {task}; while ({running}) {{ Start-Sleep -Milliseconds 250 }}")
+
+
+def _crash() -> None:
+    """Como si se cayera. Empaquetado son dos procesos, y se cierran los dos."""
+    powershell("Get-Process sgpanel-server | Stop-Process -Force")
+
+
+def _restart(task: str) -> None:
+    """La línea de la guía para reiniciarlo. Acaba cuando el de antes ya se ha cerrado."""
+    old = ",".join(_panel_processes())
+    powershell(
+        f"Stop-ScheduledTask {task}; Start-ScheduledTask {task};"
+        f" while (Get-Process -Id {old} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 250 }}"
+    )
+
+
+def _left_of_the_task() -> str:
+    """Lo que podría arrancar otra vez el programa después de parar la tarea: el bucle de cmd.exe y su espera."""
+    return powershell(
+        "Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'cmd.exe', 'ping.exe' -and"
+        " $_.CommandLine -match 'sgpanel-server|-n 6 127' } | ForEach-Object CommandLine"
+    )
+
+
+def _unpacked() -> set[Path]:
+    """Donde se descomprime el programa empaquetado cuando lo arranca SYSTEM. Al cerrarse borra su carpeta, si no lo cortan."""
+    return {folder for temp in ("Temp", "SystemTemp") for folder in Path("C:/Windows", temp).glob("_MEI*")}
+
+
+def _without_the_command(task: str) -> str:
+    return re.sub("(?s)<Arguments>.*?</Arguments>", "", powershell(f"Export-ScheduledTask -TaskName '{task}'"))
+
+
+@on_a_clean_machine
+@pytest.mark.parametrize("script", [PANEL, AGENT])
+def test_a_program_that_dies_comes_back_unless_its_task_was_stopped(release: Path, server: DayzServer, tmp_path: Path, script: str):
+    """También con la tarea de un instalador de antes, que no lo arrancaba otra vez: al actualizar se le cambia la orden y nada más."""
+    folder, task = tmp_path / "SGPanel", f"SGPanelPrueba-{uuid.uuid4().hex[:8]}"
+    arguments = f"(Get-ScheduledTask '{task}').Actions[0].Arguments"
+    others = _unpacked()
+    try:
+        first = _install_at(folder, release, server, script, task)
+        assert first.returncode == 0, _output(first) + _log(folder)
+        port = re.search(r"(?m)^port = (\d+)", (folder / "panel.toml").read_text(encoding="utf-8"))[1]
+        url = f"https://127.0.0.1:{port}/login" if script == PANEL else f"http://127.0.0.1:{port}/healthz"
+        now = powershell(arguments)
+        before = f'/c "{now.split("@(")[1].split(" & ")[0]}"'
+        change = "$task.Actions[0].Arguments = $env:BEFORE; [void]($task | Set-ScheduledTask)"
+        powershell(f"$task = Get-ScheduledTask '{task}'; {change}", BEFORE=before)
+        rest = _without_the_command(task)
+
+        updated = run_installer(release / script, "-InstallDir", folder)
+
+        assert updated.returncode == 0 and "AVISO: Si el programa" not in updated.stdout, _output(updated) + _log(folder)
+        assert powershell(arguments) == now and _without_the_command(task) == rest
+        # Solo la del que está en marcha: el de antes ha borrado la suya.
+        assert len(_unpacked() - others) == int("SGPANEL_TEST_EXE" in os.environ)
+        _crash()
+        assert _answers(url), _log(folder)
+        # Mientras el de antes se cierra, el log está ocupado y el nuevo no puede arrancar: se quedaba parado.
+        _restart(task)
+        assert _answers(url), _log(folder)
+        _stop(task)
+        time.sleep(12)
+        assert not _left_of_the_task() and not _panel_processes() and _task(task) == f"{task}|SYSTEM|Ready"
+    finally:
+        run_installer(release / script, "-InstallDir", folder, "-TaskName", task, "-Uninstall")
+
+
+@on_a_clean_machine
+def test_the_task_of_the_service_account_is_registered_again_with_the_order_it_gets(
+    release: Path, server: DayzServer, no_service_account: None, default_folder: Path
+):
+    """Guarda una contraseña que no sabe nadie, y sin ella Windows no deja cambiarla. Mientras tanto, el panel sigue en marcha."""
+    port = _free_port()
+    assert _install_at_the_default_folder(release, server, port).returncode == 0, _log(default_folder)
+    _run_the_service_account_script(default_folder, "-ProfileDir", server.profiles, "-PlayersDb", server.players_db)
+    arguments = "(Get-ScheduledTask SimpleGroupPanel).Actions[0].Arguments"
+    now = powershell(arguments)
+    before = f'/c "{now.split("@(")[1].split(" & ")[0]}"'
+    powershell(
+        """
+        Set-LocalUser svc-sgpanel -Password (ConvertTo-SecureString $env:SECRET -AsPlainText -Force)
+        $service = New-Object -ComObject Schedule.Service; $service.Connect()
+        $tasks = $service.GetFolder('\\')
+        $task = $tasks.GetTask('SimpleGroupPanel').Definition
+        $task.Actions.Item(1).Arguments = $env:BEFORE
+        [void]$tasks.RegisterTaskDefinition('SimpleGroupPanel', $task, 6, 'svc-sgpanel', $env:SECRET, 1)
+        """,
+        SECRET=f"aA1!{uuid.uuid4()}", BEFORE=before,
+    )
+
+    updated = run_installer(release / PANEL, "-InstallDir", default_folder)
+
+    assert updated.returncode == 0 and "AVISO: Si el programa se cae" in updated.stdout, _output(updated) + _log(default_folder)
+    assert powershell(arguments) == before
+    (order,) = re.findall(r"^  (powershell .*New-PanelServiceAccount.*)$", updated.stdout, re.MULTILINE)
+    done = subprocess.run(order, shell=True, capture_output=True, text=True, errors="replace", timeout=180.0, env=installer_env())
+    assert done.returncode == 0, done.stdout + done.stderr + _log(default_folder)
+    assert powershell(arguments) == now and _task("SimpleGroupPanel") == "SimpleGroupPanel|svc-sgpanel|Running"
+    assert _answers(f"https://127.0.0.1:{port}/login"), _log(default_folder)
+    _crash()
+    assert _answers(f"https://127.0.0.1:{port}/login"), _log(default_folder)
+    assert set(_panel_processes().values()) == {"svc-sgpanel"}
+    again = run_installer(release / PANEL, "-InstallDir", default_folder)
+    assert again.returncode == 0 and "AVISO: Si el programa" not in again.stdout, _output(again)
 
 
 @on_a_clean_machine
