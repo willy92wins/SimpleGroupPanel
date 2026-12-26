@@ -2095,7 +2095,7 @@ def api_server_events(
     """Eventos del servidor, con búsqueda, filtros y paginación (BRIEF v2.2).
 
     Los parámetros nuevos son opcionales: sin ellos la página es la de 1.x y el
-    mapa sigue leyendo la misma ruta. `q` busca sin distinguir mayúsculas en
+    mapa sigue leyendo la misma ruta. `q` busca sin mirar mayúsculas ni tildes en
     `name`, `steam64` y `text` (nunca en `raw` ni `uid`); `before` es el cursor
     opaco que devuelve `next_before` en la respuesta anterior.
 

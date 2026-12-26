@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import copy
 import datetime as dt
+import functools
 import hashlib
 import json
 import math
@@ -31,6 +32,7 @@ from .. import audit
 from ..identity import IdentityError, steam64_to_uid
 from ..sources.serverlog import CATEGORIES
 from .config import CentralSpec
+from .letters import plain
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS server_snapshots (
@@ -212,6 +214,13 @@ def _loads(raw: Any, default: Any) -> Any:
     except (TypeError, ValueError):
         return default
     return value if isinstance(value, type(default)) else default
+
+
+def _loose(text: str) -> str:
+    """Patrón de `LIKE … ESCAPE '!'` con cualquier letra donde puede ir una tilde (á, ç, ñ…): `LIKE` solo iguala de la A a la Z."""
+    return "%" + "".join(
+        "_" if not char.isascii() or char in "aceinouyACEINOUY" else f"!{char}" if char in "!%_" else char for char in text
+    ) + "%"
 
 
 def _event_cursor(item: dict[str, Any]) -> str:
@@ -493,8 +502,8 @@ class Store:
         Sin los argumentos nuevos el cuerpo es el de siempre (`events` y
         `categories` idénticos) más `matched` y `next_before`. Filtros, todos
         opcionales y combinables: `since`/`until` por `at`, `category` o
-        `categories` (lista), `steam64` exacto y `q` como subcadena sin
-        distinguir mayúsculas sobre `SEARCH_FIELDS` (nunca `raw` ni `uid`).
+        `categories` (lista), `steam64` exacto y `q` como subcadena sin mirar
+        mayúsculas ni tildes sobre `SEARCH_FIELDS` (nunca `raw` ni `uid`).
 
         `matched` cuenta **todos** los que cumplen los filtros (no la página) y
         `next_before` es el cursor de `before` del último evento de la página
@@ -532,18 +541,13 @@ class Store:
             clauses.append("at <= ?")
             params.append(float(until))
         if q:
-            # `lower` de SQLite solo pliega A-Z (sin acentos): basta para el
-            # contrato y evita una función de Python por fila (100 000 filas).
-            search = " OR ".join(
-                f"instr(lower(coalesce(json_extract(payload, '$.{field}'), '')), lower(?)) > 0"
-                for field in SEARCH_FIELDS
-            )
             if q.isprintable() and not set(q) & {'"', "\\"}:
-                # Tal cual está en la línea: descartar así las que no lo llevan ahorra abrir su JSON.
-                clauses.append("instr(lower(payload), lower(?)) > 0")
-                params.append(str(q))
-            clauses.append(f"({search})")
-            params.extend([str(q)] * len(SEARCH_FIELDS))
+                # Tal cual está en la línea: descartar así las que no lo llevan ahorra abrir su JSON y llamar a Python.
+                clauses.append("payload LIKE ? ESCAPE '!'")
+                params.append(_loose(q))
+            # Cada campo que se mira se nota: el Steam64, solo si lo escrito son cifras.
+            fields = [field for field in SEARCH_FIELDS if field != "steam64" or q.isdecimal()]
+            clauses.append("sgpanel_says(" + ", ".join(f"json_extract(payload, '$.{field}')" for field in fields) + ")")
         unfiltered = clauses == ["server_id = ?"]
         of_type = f"category IN ({', '.join('?' * len(selected))})"
         paged, paged_params = list(clauses), list(params)
@@ -551,6 +555,11 @@ class Store:
             paged.append("(at, id) < (?, ?)")
             paged_params.extend(decode_before(before))
         conn = audit.connect(self.db_path)
+        if q:
+            wanted = plain(q)
+            # Los mismos nombres y textos salen una y otra vez.
+            says = functools.lru_cache(4096)(lambda text: text is not None and wanted in plain(str(text)))
+            conn.create_function("sgpanel_says", len(fields), lambda *texts: any(map(says, texts)))
 
         def page(condition: str = "1", *values: str) -> list[Any]:
             return conn.execute(
@@ -561,18 +570,10 @@ class Store:
 
         try:
             counts = self._category_counts(conn, server_id)
+            matched = None
             if unfiltered:
                 matched = sum(total for name, total in counts.items() if not selected or name in selected)
-            else:
-                matched = int(
-                    conn.execute(
-                        f"SELECT COUNT(*) AS total FROM server_events INDEXED BY {index} "
-                        f"WHERE {' AND '.join(clauses)} AND {of_type if selected else '1'}",
-                        (*params, *selected),
-                    ).fetchone()["total"]
-                    or 0
-                )
-            if not matched:
+            if matched == 0:
                 rows = []
             elif steam64 and selected:
                 rows = page(of_type, *selected)
@@ -582,6 +583,17 @@ class Store:
                 rows = sorted(rows, key=lambda row: (row["at"], row["id"]), reverse=True)[: size + 1]
             else:
                 rows = page()
+            if matched is None and not before and len(rows) <= size:
+                matched = len(rows)  # Han cabido todos: contarlos aparte sería mirar otra vez cada línea.
+            elif matched is None:
+                matched = int(
+                    conn.execute(
+                        f"SELECT COUNT(*) AS total FROM server_events INDEXED BY {index} "
+                        f"WHERE {' AND '.join(clauses)} AND {of_type if selected else '1'}",
+                        (*params, *selected),
+                    ).fetchone()["total"]
+                    or 0
+                )
         finally:
             conn.close()
         next_before = None

@@ -13,7 +13,6 @@ import itertools
 import json
 import random
 import sqlite3
-import string
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,6 +20,7 @@ from types import SimpleNamespace
 
 from sgpanel import audit
 from sgpanel.central import config as central_config
+from sgpanel.central.letters import plain
 from sgpanel.central.store import Store, encode_before
 from sgpanel.identity import steam64_to_uid
 from sgpanel.sources.serverlog import CATEGORIES
@@ -212,6 +212,7 @@ def test_q_busca_por_nombre_steam64_y_texto_sin_mayusculas(tmp_path: Path):
         assert cursors(fetch(client, q="CAZADORNOCTURNO").json()["events"]) == ["nombre"]
         assert cursors(fetch(client, q=PLAYER).json()["events"]) == ["steam"]
         assert cursors(fetch(client, q="RIFLE").json()["events"]) == ["texto"]
+        assert cursors(fetch(client, q="se conecto").json()["events"]) == ["nombre"]
         # `raw` y `uid` no se buscan: el contrato los excluye.
         assert fetch(client, q="rawmarker").json()["matched"] == 0
         assert fetch(client, q="uid-bbb").json()["matched"] == 0
@@ -220,6 +221,24 @@ def test_q_busca_por_nombre_steam64_y_texto_sin_mayusculas(tmp_path: Path):
         assert body["events"] == []
         assert body["matched"] == 0
         assert body["next_before"] is None
+
+
+def test_buscar_a_un_jugador_no_mira_mayusculas_ni_tildes(tmp_path: Path):
+    """`lower` de SQLite solo sabe de la A a la Z: «capitán» no encontraba a «CAPITÁN», ni «ñete» a «Ñete»."""
+    cfg = make_central_config(tmp_path)
+    names = {"cap": "CAPITÁN Trueno", "nh": "Ñete", "ru": "Иван", "zo": "zoë_92", "ab": "Abel"}
+    with central_client(cfg, principal("map.view")) as client:
+        send(client, [item(cursor, T0 + n, name=name, uid=f"uid-{cursor}", text="se conectó") for n, (cursor, name) in enumerate(names.items())])
+        for cursor, needles in {
+            "cap": ("CAPITÁN", "capitán", "Capitan", "PITAN TRU"),
+            "nh": ("ÑETE", "ñete", "nete"),
+            "ru": ("ИВАН", "иван"),
+            "zo": ("ZOË", "zoe_92", "Zoé"),
+            "ab": ("ABEL", "ábel"),
+        }.items():
+            for needle in needles:
+                body = fetch(client, q=needle).json()
+                assert cursors(body["events"]) == [cursor] and body["matched"] == 1, needle
 
 
 # -- 3. `steam64`, `categories`, `since` + `until` -------------------------
@@ -553,15 +572,15 @@ def test_q_encuentra_lo_mismo_que_mirar_campo_a_campo(tmp_path: Path):
         for n in range(150)
     ]
     _publish(store, lines)
-    fold = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
     needles = [piece[i:j] for piece in parts for i in range(len(piece)) for j in (i + 1, i + 3, len(piece))]
+    needles += [change(needle) for needle in needles for change in (str.upper, str.lower, plain)]
     needles += ["solo-en-raw", "uid-1", "steam64", "category", '":"', PLAYER, PLAYER[:9], " y ", "\\\\", '\\"', "u001f"]
     found = 0
     for needle in dict.fromkeys(filter(None, needles)):
         expected = [
             line["cursor"]
             for line in reversed(lines)
-            if any(needle.translate(fold) in line[field].translate(fold) for field in ("name", "steam64", "text"))
+            if any(plain(needle) in plain(line[field]) for field in ("name", "steam64", "text"))
         ]
         body = store.events(SERVER, q=needle, limit=500)
         assert cursors(body["events"]) == expected and body["matched"] == len(expected), needle

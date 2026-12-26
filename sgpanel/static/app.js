@@ -5107,11 +5107,14 @@ function setEventCounts(categories) {
   const valid = categories && typeof categories === "object" && !Array.isArray(categories);
   for (const key of Object.keys(eventCategories)) setCount("#events-count-" + key, valid ? categories[key] ?? 0 : null);
 }
+// Como busca el central: sin mirar mayúsculas ni tildes, que en NFD van sueltas detrás de su letra.
 function eventHighlight(text, query) {
-  if (!query) return esc(text);
-  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return String(text ?? "").split(new RegExp("(" + literal + ")", "gi"))
-    .map((part, i) => i % 2 ? "<mark>" + esc(part) + "</mark>" : esc(part)).join("");
+  const letters = [...searchText(query)];
+  if (!letters.length) return esc(text);
+  const found = letters.map((letter) => letter.replace(/[.*+?^${}()|[\]\\]/, "\\$&") + "\\p{M}*").join("");
+  const shown = (part) => esc(part.normalize("NFC"));
+  return String(text ?? "").normalize("NFD").split(new RegExp("(" + found + ")", "giu"))
+    .map((part, i) => i % 2 ? "<mark>" + shown(part) + "</mark>" : shown(part)).join("");
 }
 function historyEventRow(entry, query) {
   const row = document.createElement("tr"), date = new Date(entry.t * 1000);
