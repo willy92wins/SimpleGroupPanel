@@ -82,9 +82,13 @@ ROOM_WRITERS = 20
 #: Tope de la cola de escrituras en memoria (PLAN-BASE §6).
 MAX_PENDING = 50_000
 
-#: Reintentos tras una degradación en Helix.
+#: Reintentos tras una degradación en Helix. El primero es también lo máximo que
+#: se espacian los sondeos mientras Twitch no contesta.
 TOKEN_RETRY_SECONDS = 900.0
 MOD_RETRY_SECONDS = 1800.0
+
+#: Sondeos seguidos sin respuesta de Twitch con los que el canal baja a IRC.
+HELIX_FAILURES = 3
 
 
 # -- parser de IRC ----------------------------------------------------------
@@ -407,6 +411,7 @@ class ChattyService:
                 "last_role_check": 0.0,
                 "retry_after": 0.0,
                 "degraded": "",
+                "failures": 0,
                 "chatters_complete": True,
             },
         )
@@ -1124,10 +1129,11 @@ class ChattyService:
         if moment - float(rt["last_chatters_poll"]) < float(self.config.chatters_poll_seconds):
             return False
         rt["last_chatters_poll"] = moment
+        account_id = int((channel.get("account") or {}).get("id") or 0)
         token_pair = self._token_for_channel(channel, moment)
         client = self.accounts.client
         if token_pair is None or client is None:
-            self._degrade(channel_id, "token_invalid", TOKEN_RETRY_SECONDS, moment)
+            self._without_token(channel_id, account_id, moment)
             return False
         token, moderator_id = token_pair
         raw = self.store.channel_row(channel_id) or {}
@@ -1136,7 +1142,8 @@ class ChattyService:
             try:
                 users = client.get_users(token, login=str(channel["login"]))
             except TwitchError:
-                users = []
+                self._no_answer(channel_id, moment)
+                return False
             broadcaster_id = str(users[0].get("id") or "") if users else ""
             if broadcaster_id:
                 self.store.update_channel(channel_id, broadcaster_id=broadcaster_id)
@@ -1149,28 +1156,21 @@ class ChattyService:
             )
         except TwitchError as exc:
             if exc.status == 401:
-                account_id = int((channel.get("account") or {}).get("id") or 0)
                 fresh = self.accounts.refresh_account(account_id, moment)
-                if fresh is not None:
-                    token = self.accounts.access_token(fresh, moment)
-                    if token:
-                        try:
-                            result = client.get_chatters(
-                                token, broadcaster_id=broadcaster_id, moderator_id=moderator_id
-                            )
-                        except TwitchError as second:
-                            self._degrade(
-                                channel_id,
-                                "token_invalid" if second.status == 401 else "helix_error",
-                                TOKEN_RETRY_SECONDS,
-                                moment,
-                            )
-                            return False
-                    else:
+                renewed = self.accounts.access_token(fresh, moment)
+                if not renewed:
+                    self._without_token(channel_id, account_id, moment)
+                    return False
+                try:
+                    result = client.get_chatters(
+                        renewed, broadcaster_id=broadcaster_id, moderator_id=moderator_id
+                    )
+                except TwitchError as second:
+                    if second.status == 401:
+                        # Ni recién renovado: no se renueva otra vez en cada sondeo.
                         self._degrade(channel_id, "token_invalid", TOKEN_RETRY_SECONDS, moment)
-                        return False
-                else:
-                    self._degrade(channel_id, "token_invalid", TOKEN_RETRY_SECONDS, moment)
+                    else:
+                        self._no_answer(channel_id, moment)
                     return False
             elif exc.status == 403:
                 # Ya no es moderadora: el canal baja a IRC y se reintenta en 30 min.
@@ -1182,7 +1182,7 @@ class ChattyService:
                 rt["retry_after"] = moment + 60.0
                 return False
             else:
-                self._degrade(channel_id, "helix_error", TOKEN_RETRY_SECONDS, moment)
+                self._no_answer(channel_id, moment)
                 return False
         # La respuesta se aplica en una transacción que comprueba que el canal
         # sigue activo y con la misma cuenta que se usó para el sondeo: un Get
@@ -1194,7 +1194,7 @@ class ChattyService:
         }
         applied = self.store.apply_helix_chatters(
             channel_id,
-            account_id=int((channel.get("account") or {}).get("id") or 0),
+            account_id=account_id,
             seen=seen,
             at=moment,
             live_at_start=rt["live"],
@@ -1217,6 +1217,7 @@ class ChattyService:
         # La pasada completa fue bien: el canal deja de estar degradado.
         rt["degraded"] = ""
         rt["error"] = ""
+        rt["failures"] = 0
         rt["chatters_complete"] = bool(result.complete)
         absent: dict[str, int] = rt["absent"]
         for login in seen:
@@ -1247,11 +1248,38 @@ class ChattyService:
                 )
         return True
 
-    def _degrade(self, channel_id: int, reason: str, retry_seconds: float, now: float) -> None:
+    def _without_token(self, channel_id: int, account_id: int, now: float) -> None:
+        """Sin token para pedir la lista: la cuenta ya no vale o Twitch no lo ha renovado."""
+        row = self.accounts.account_row(account_id)
+        if row is not None and str(row["status"]) == "ok":
+            self._no_answer(channel_id, now)
+        else:
+            # Mirarla no le pide nada a Twitch: al volver a conectarla, la lista
+            # llega en el siguiente sondeo.
+            self._degrade(channel_id, "token_invalid", 0.0, now)
+
+    def _no_answer(self, channel_id: int, now: float) -> None:
+        """Fallo pasajero (red, 5xx): se repite en el siguiente sondeo.
+
+        La lista anterior sigue valiendo hasta `HELIX_FAILURES` fallos seguidos.
+        Desde ahí se espacia un minuto más cada vez: una petición sin respuesta
+        para este hilo hasta 20 s, y es el que guarda el chat.
+        """
         rt = self._rt(channel_id)
+        rt["failures"] += 1
+        extra = rt["failures"] - HELIX_FAILURES
+        if extra >= 0:
+            self._degrade(channel_id, "helix_error", min(60.0 * (extra + 1), TOKEN_RETRY_SECONDS), now)
+
+    def _degrade(self, channel_id: int, reason: str, retry_seconds: float, now: float) -> None:
+        """Baja el canal a IRC; el evento se apunta una vez por motivo."""
+        rt = self._rt(channel_id)
+        known = rt["degraded"] == reason
         rt["error"] = reason
         rt["retry_after"] = float(now) + float(retry_seconds)
         rt["degraded"] = str(reason)
+        if known:
+            return
         self._emit(
             channel_id,
             "capture_degraded",
