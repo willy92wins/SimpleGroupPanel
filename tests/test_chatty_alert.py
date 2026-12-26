@@ -13,7 +13,7 @@ import sqlite3
 from pathlib import Path
 
 from sgpanel import audit
-from sgpanel.central.chatty import ChattyStore, init_db, name_score, normalize_loose
+from sgpanel.central.chatty import ChattyStore, init_db, name_score, normalize_exact, normalize_loose
 from sgpanel.central.chatty_match import build_matcher, find_matches
 
 from .central_helpers import (
@@ -234,6 +234,37 @@ def test_sn1per_joe99_casa_con_sniperjoe_y_sniperjoettv(tmp_path: Path):
         assert 0.85 <= pairs["sniperjoettv"] < 1.0
         assert found[0]["evidence"]["viewer_login"] == "sniperjoe"
         assert "idéntico a" in found[0]["title"] or "parecido al 100 %" in found[0]["title"]
+
+
+def test_un_nombre_con_tilde_avisa_igual(tmp_path: Path):
+    """En Twitch no hay tildes ni eñes: se quita la marca, no la letra."""
+    with env(tmp_path, players=[online_player(PLAYER, name="Ángel")]) as (
+        client,
+        central,
+        cfg,
+        channel,
+        clock,
+    ):
+        _viewers(central, channel, "angel", at=clock() - 30)
+        central.evaluate_incidents(clock())
+        found = _incidents(cfg)
+        assert len(found) == 1
+        assert found[0]["evidence"]["player_name"] == "Ángel"
+        assert found[0]["evidence"]["score"] == 1.0
+
+
+def test_cada_letra_con_marca_se_compara_sin_ella():
+    for name, login in (
+        ("Iñaki", "inaki"),
+        ("Toñín", "tonin"),
+        ("PINGÜINO", "pinguino"),
+        ("Señor Lobo", "senorlobo"),
+        ("A\u0301ngel", "angel"),  # la misma tilde, escrita aparte
+    ):
+        assert normalize_exact(name) == normalize_loose(name) == login
+    assert normalize_loose("Ñ1c0_99") == "nico"
+    # Lo que no tiene letra de Twitch detrás sigue sin contar.
+    assert normalize_exact("Иван 漢字") == ""
 
 
 def test_nombres_cortos_y_parecidos_lejanos_no_casan(tmp_path: Path):

@@ -279,9 +279,13 @@ _LEET = str.maketrans(
 
 
 def normalize_exact(name: str) -> str:
-    """NFKC + casefold + solo `[a-z0-9]` (la exacta normalizada del base)."""
+    """NFKD + casefold + solo `[a-z0-9]` (la exacta normalizada del base).
+
+    NFKD separa la tilde, la diéresis o la virgulilla de su letra y se quita solo
+    la marca: en Twitch no las hay, y «Ángel» es «angel».
+    """
     text = str(name or "")
-    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKC", text).casefold()
+    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKD", text).casefold()
     return _KEEP.sub("", base)
 
 
@@ -290,7 +294,7 @@ def normalize_loose(name: str) -> str:
     text = str(name or "")
     # Camino rápido para lo que ya es ASCII (los logins de Twitch lo son):
     # `unicodedata.normalize` sobre 20 000 nicks por ciclo no sale gratis.
-    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKC", text).casefold()
+    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKD", text).casefold()
     return _TRAILING_DIGITS.sub("", _KEEP.sub("", base.translate(_LEET)))
 
 
