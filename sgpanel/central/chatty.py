@@ -279,9 +279,13 @@ _LEET = str.maketrans(
 
 
 def normalize_exact(name: str) -> str:
-    """NFKC + casefold + solo `[a-z0-9]` (la exacta normalizada del base)."""
+    """NFKD + casefold + solo `[a-z0-9]` (la exacta normalizada del base).
+
+    NFKD separa la tilde, la diéresis o la virgulilla de su letra y se quita solo
+    la marca: en Twitch no las hay, y «Ángel» es «angel».
+    """
     text = str(name or "")
-    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKC", text).casefold()
+    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKD", text).casefold()
     return _KEEP.sub("", base)
 
 
@@ -290,7 +294,7 @@ def normalize_loose(name: str) -> str:
     text = str(name or "")
     # Camino rápido para lo que ya es ASCII (los logins de Twitch lo son):
     # `unicodedata.normalize` sobre 20 000 nicks por ciclo no sale gratis.
-    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKC", text).casefold()
+    base = text.casefold() if text.isascii() else unicodedata.normalize("NFKD", text).casefold()
     return _TRAILING_DIGITS.sub("", _KEEP.sub("", base.translate(_LEET)))
 
 
@@ -1874,7 +1878,8 @@ class ChattyStore:
         """Steam64 cuyo histórico de nicks se parece a `name` (§4.B).
 
         Se usa en `chatty_player_watch` cuando el modelo da un nombre en vez de
-        un Steam64. Mismo filtro que la alerta: longitud y `name_score`.
+        un Steam64. Filtra por longitud y `name_score`, como la alerta, pero aquí
+        el número del final sí cuenta.
         """
         needle = normalize_loose(name)
         if len(needle) < max(1, int(min_length)):

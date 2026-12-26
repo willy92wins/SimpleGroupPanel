@@ -23,11 +23,15 @@ pasa de 0, pares a distancia 1 o 2 (cota `(t - 0,5)(la+lb) - 1`); ningún par
 que alcance el umbral las incumple (demostración en `_Matcher.best`),
 por ventana de longitudes (`2·min/(la+lb) >= t`) y por `quick_ratio` de
 `SequenceMatcher`; solo los que pasan llegan a `ratio()`.
+
+Dos nombres iguales salvo que uno acaba en número («Carlos» y «carlos1988»)
+puntúan `NUMBER_SCORE`. Se buscan aparte, por igualdad (`_Matcher.number_apart`).
 """
 
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 from collections import Counter
 from difflib import SequenceMatcher
@@ -64,6 +68,22 @@ SOURCE_LABELS: dict[str, str] = {
 
 #: Tope de pares que se copian a la evidencia.
 MAX_EVIDENCE_MATCHES = 10
+
+#: Parecido de dos nombres iguales salvo que uno acaba en número.
+NUMBER_SCORE = 0.95
+
+#: El número del final, con los signos que lleve («_1988», «(13)»).
+_END_NUMBER = re.compile(r"\d[\d\W_]*$")
+
+
+def without_number(name: str) -> str:
+    """El nombre normalizado sin el número del final, o "" si no acaba en número.
+
+    `normalize_loose` lee antes casi todas las cifras como letras («carlos1988» es
+    «carlosi9bb»), y así tiene que ser: el 10 de «Anton10» son letras.
+    """
+    cut = _END_NUMBER.sub("", name)
+    return normalize_loose(cut) if cut != name else ""
 
 
 def _pair_keys(text: str, reach: int) -> list[str]:
@@ -129,6 +149,8 @@ class _Matcher:
         self.threshold = float(threshold)
         self.entries: list[tuple[str, str, str, str]] = []  # steam64, norm, name, source
         self.exact: dict[str, set[int]] = {}
+        #: Nombre sin el número del final -> los que acaban en número.
+        self.numbered: dict[str, list[int]] = {}
         self.lengths: list[int] = []
         self.counters: list[dict[str, int]] = []
         self.by_length: dict[int, list[int]] = {}
@@ -154,6 +176,20 @@ class _Matcher:
         self.bigrams.add(position, norm)
         self.skips.add(position, norm)
         self.exact.setdefault(norm, set()).add(position)
+        bare = without_number(name)
+        if bare:
+            self.numbered.setdefault(bare, []).append(position)
+
+    def number_apart(self, name: str, norm: str) -> list[tuple[str, str, str, str]]:
+        """Los nombres iguales a este salvo que uno de los dos acaba en número.
+
+        Con un número en cada uno no vale: «carlos88» y «Carlos77» son otros.
+        """
+        bare = without_number(name)
+        if not bare:
+            return [self.entries[position] for position in self.numbered.get(norm, ())]
+        same = [self.entries[position] for position in self.exact.get(bare, ())]
+        return [entry for entry in same if not without_number(entry[2])]
 
     def _window_ok(self, left: int, right: int) -> bool:
         total = left + right
@@ -276,19 +312,19 @@ class _Matcher:
         return scored
 
 
-def viewer_names(viewer: dict[str, Any]) -> list[str]:
-    """Los nombres normalizados de una cuenta presente (login y display)."""
+def viewer_names(viewer: dict[str, Any]) -> list[tuple[str, str]]:
+    """Los nombres de una cuenta presente (login y display), cada uno con su forma normalizada."""
     login = str(viewer.get("user_login") or "")
     display = str(viewer.get("user_name") or "")
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     norm = normalize_loose(login)
     if norm:
-        out.append(norm)
+        out.append((login, norm))
     # El display casi siempre repite el login: no se normaliza dos veces.
     if display and display.casefold() != login.casefold():
         other = normalize_loose(display)
-        if other and other not in out:
-            out.append(other)
+        if other and other != norm:
+            out.append((display, other))
     return out
 
 
@@ -306,7 +342,8 @@ def build_matcher(
         for norm, name, source in names:
             if len(norm) < max(1, int(min_name_length)):
                 continue
-            if norm in ignored:
+            # Sin «Survivor» tampoco cuenta «Survivor (13)».
+            if norm in ignored or (without_number(name) or norm) in ignored:
                 continue
             matcher.add(str(steam64), norm, name, source)
     return matcher
@@ -342,10 +379,13 @@ def find_matches(
         login = str(viewer.get("user_login") or "").strip().lower()
         if not login:
             continue
-        for needle in viewer_names(viewer):
+        for viewer_name, needle in viewer_names(viewer):
             if len(needle) < max(1, int(min_name_length)):
                 continue
-            for score, entry in matcher.best(needle):
+            hits = matcher.best(needle)
+            if threshold <= NUMBER_SCORE:
+                hits += [(NUMBER_SCORE, entry) for entry in matcher.number_apart(viewer_name, needle)]
+            for score, entry in hits:
                 steam64, _norm, name, source = entry
                 key = (steam64, login)
                 current = found.get(key)

@@ -273,6 +273,132 @@ def test_429_no_cierra_presencias(tmp_path: Path):
     assert [row["user_login"] for row in store.open_presence_rows(channel["id"])] == ["ana"]
 
 
+def _polls(service, channel, clock, *steps: int) -> list[bool]:
+    """Un sondeo de presentes por cada segundo pedido, contado desde el reloj."""
+    return [service.poll_chatters(channel["id"], clock() + step) for step in steps]
+
+
+def _degraded(service, store, channel) -> list[str]:
+    """Motivos apuntados al bajar el canal a IRC, en orden."""
+    service.flush()
+    body = store.events(channel_ids=[channel["id"]], kinds=["capture_degraded"])
+    return [event["extra"]["reason"] for event in reversed(body["events"])]
+
+
+def _token_expires_in(accounts, clock, seconds: float) -> None:
+    conn = audit.connect(accounts.db_path)
+    try:
+        conn.execute("UPDATE chatty_accounts SET expires_at = ?", (clock() + seconds,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+NEW_TOKENS = {"access_token": "access-2", "refresh_token": "refresh-2", "expires_in": 14400, "scope": "chat:read"}
+
+
+def test_un_fallo_pasajero_al_renovar_el_permiso_no_baja_el_canal(tmp_path: Path):
+    """Antes, un 503 en ese momento dejaba el canal 15 minutos en IRC."""
+    http = FakeHttp()
+    http.add("GET", "/helix/chat/chatters", 200, _chatters("ana"))
+    http.add("POST", "id.twitch.tv/oauth2/token", 503, {"message": "Service Unavailable"})
+    http.add("POST", "id.twitch.tv/oauth2/token", 200, NEW_TOKENS)
+    service, store, accounts, clock, channel = _helix_service(tmp_path, http)
+    _token_expires_in(accounts, clock, 100)
+    assert _polls(service, channel, clock, 0) == [False]
+    assert service.mode_of(channel["id"]) == "helix"
+    assert _polls(service, channel, clock, 61) == [True]
+    assert [row["user_login"] for row in store.open_presence_rows(channel["id"])] == ["ana"]
+    assert _degraded(service, store, channel) == []
+
+
+def test_a_la_tercera_sin_respuesta_el_canal_baja_a_irc_y_vuelve_solo(tmp_path: Path):
+    """Con Twitch caído, la última lista ya no vale. Se sigue pidiendo y el evento se apunta una vez."""
+    http = FakeHttp()
+    http.add("GET", "/helix/chat/chatters", 503, {"message": "Service Unavailable"})
+    service, store, accounts, clock, channel = _helix_service(tmp_path, http)
+    assert _polls(service, channel, clock, 0, 61) == [False, False]
+    assert service.mode_of(channel["id"]) == "helix"
+    assert _polls(service, channel, clock, 122, 183, 244) == [False, False, False]
+    assert service.mode_of(channel["id"]) == "irc"
+    assert (service.channel_status(channel["id"]) or {})["error"] == "helix_error"
+    assert _degraded(service, store, channel) == ["helix_error"]
+    http.routes = []
+    http.add("GET", "/helix/chat/chatters", 200, _chatters("ana"))
+    assert _polls(service, channel, clock, 305) == [True]
+    assert service.mode_of(channel["id"]) == "helix"
+    # Y la cuenta empieza de nuevo: otro fallo suelto no lo vuelve a bajar.
+    http.routes = []
+    http.add("GET", "/helix/chat/chatters", 503, {"message": "Service Unavailable"})
+    assert _polls(service, channel, clock, 366) == [False]
+    assert service.mode_of(channel["id"]) == "helix"
+
+
+def test_con_twitch_caido_se_pregunta_cada_vez_menos(tmp_path: Path):
+    """Cada petición sin respuesta para hasta 20 s el hilo que también guarda el chat."""
+    http = FakeHttp()
+    http.add("GET", "/helix/chat/chatters", 503, {"message": "Service Unavailable"})
+    service, store, accounts, clock, channel = _helix_service(tmp_path, http)
+    _polls(service, channel, clock, *range(0, 3600, 61))
+    assert len(http.calls) < 15
+    http.routes = []
+    http.add("GET", "/helix/chat/chatters", 200, _chatters("ana"))
+    assert _polls(service, channel, clock, 3600 + 900) == [True]
+
+
+def test_solo_baja_por_canal_desconocido_si_twitch_contesta_que_no_existe(tmp_path: Path):
+    http = FakeHttp()
+    http.add("GET", "/helix/users", 503, {"message": "Service Unavailable"})
+    http.add("GET", "/helix/users", 200, {"data": []})
+    service, store, accounts, clock, channel = _helix_service(tmp_path, http)
+    store.update_channel(channel["id"], broadcaster_id="")
+    assert _polls(service, channel, clock, 0) == [False]
+    assert service.mode_of(channel["id"]) == "helix"
+    assert _polls(service, channel, clock, 61) == [False]
+    assert service.mode_of(channel["id"]) == "irc"
+    assert _degraded(service, store, channel) == ["broadcaster_unknown"]
+
+
+def test_al_volver_a_conectar_la_cuenta_la_lista_llega_en_el_siguiente_sondeo(tmp_path: Path):
+    """Una cuenta que ya no vale baja el canal en el acto, y mirarla no le pide nada a Twitch."""
+    http = FakeHttp()
+    http.add("GET", "/helix/chat/chatters", 200, _chatters("ana"))
+    http.add("POST", "id.twitch.tv/oauth2/token", 400, {"message": "Invalid refresh token"})
+    service, store, accounts, clock, channel = _helix_service(tmp_path, http)
+    _token_expires_in(accounts, clock, 0)
+    assert _polls(service, channel, clock, 0) == [False]
+    assert service.mode_of(channel["id"]) == "irc"
+    asked = len(http.calls)
+    assert _polls(service, channel, clock, 61, 122) == [False, False]
+    assert len(http.calls) == asked
+    assert _degraded(service, store, channel) == ["token_invalid"]
+    accounts._write_tokens(
+        user_id="4242",
+        login="cuenta_bot",
+        display_name="CuentaBot",
+        scopes="chat:read moderator:read:chatters user:read:moderated_channels",
+        access="access-3",
+        refresh="refresh-3",
+        expires_at=clock() + 7200,
+        validated_at=clock(),
+        now=clock(),
+    )
+    assert _polls(service, channel, clock, 183) == [True]
+    assert service.mode_of(channel["id"]) == "helix"
+
+
+def test_un_permiso_recien_renovado_que_twitch_rechaza_no_se_renueva_en_cada_sondeo(tmp_path: Path):
+    http = FakeHttp()
+    http.add("GET", "/helix/chat/chatters", 401, {"message": "Missing scope"})
+    http.add("POST", "id.twitch.tv/oauth2/token", 200, NEW_TOKENS)
+    service, store, accounts, clock, channel = _helix_service(tmp_path, http)
+    assert _polls(service, channel, clock, *range(0, 900, 61)) == [False] * 15
+    assert sum("oauth2/token" in url for url in http.urls()) == 1
+    assert _polls(service, channel, clock, 915) == [False]
+    assert sum("oauth2/token" in url for url in http.urls()) == 2
+    assert _degraded(service, store, channel) == ["token_invalid"]
+
+
 # -- 9. arranque tras un cierre sucio ---------------------------------------
 
 

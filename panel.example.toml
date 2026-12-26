@@ -107,7 +107,8 @@ retention_days = 30
 # Canales seguidos a la vez. Tope duro 100: es el límite de Twitch por conexión.
 max_channels = 100
 # Parecido mínimo de nicks para avisar (0,70-1,00). 1,00 solo casa lo idéntico
-# tras normalizar; 0,85 avisa de «sniperjoe» contra «sniperjoettv».
+# tras normalizar; 0,85 avisa de «sniperjoe» contra «sniperjoettv». Si solo cambia
+# el número del final, como «Carlos» y «carlos1988», cuenta como 0,95.
 match_threshold = 0.85
 # Longitud mínima (ya normalizada) de los dos lados para comparar.
 min_name_length = 5

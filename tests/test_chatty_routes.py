@@ -226,7 +226,8 @@ def test_before_recorre_todas_las_paginas_una_sola_vez(tmp_path: Path):
         channel = _channel(client)
         _events(client, channel["id"], 7)
         seen: list[int] = []
-        params = {"limit": 2}
+        # Sin filtro entraría la muestra de espectadores que el panel apunta a los 3 segundos.
+        params = {"limit": 2, "kinds": "join,message"}
         for _ in range(10):
             body = client.get("/api/chatty/events", params=params).json()
             assert body["matched"] == 7

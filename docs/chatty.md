@@ -110,7 +110,8 @@ auditoría, en los logs ni en una herramienta de NexoBot. En la base van cifrado
 4. Los tokens se validan al arrancar y **cada hora** (requisito de Twitch). El
    refresh token se renueva en cada refresco y se guarda, cifrado, en la misma
    transacción. Si Twitch lo rechaza, la cuenta pasa a `invalid` y sus canales
-   vuelven a IRC sin perder datos.
+   vuelven a IRC sin perder datos. Al conectarla otra vez, la lista completa
+   llega en el siguiente sondeo.
 
 ## 4. Pedir al streamer que haga moderadora a la cuenta
 
@@ -128,6 +129,10 @@ el *broadcaster* o un moderador del canal. Para un canal seguido:
 4. Cada 30 minutos se vuelve a comprobar: si deja de ser moderadora (o Get
    Chatters responde 403), el canal baja a modo IRC, se registra el evento
    `capture_degraded` con `reason=not_moderator` y la tarjeta lo indica.
+5. Un fallo pasajero de Twitch no baja el canal: la lista se vuelve a pedir en
+   el siguiente sondeo. Con tres seguidos sin respuesta pasa a modo IRC
+   (`reason=helix_error`), se pide cada vez menos (como mínimo, cada 15 minutos)
+   y vuelve solo en cuanto Twitch contesta.
 
 ## 5. Qué muestra cada modo
 
