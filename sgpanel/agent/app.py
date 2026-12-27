@@ -79,6 +79,7 @@ def create_agent_app(
 
     @app.get("/healthz")
     async def healthz():
-        return JSONResponse(runner.status.as_dict())
+        # La guía lo mira con PowerShell 5.1, que sin la codificación enseña «Ã³rdenes».
+        return JSONResponse(runner.status.as_dict(), media_type="application/json; charset=utf-8")
 
     return app

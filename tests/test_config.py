@@ -42,6 +42,25 @@ def _write(tmp_path: Path, dayz_extra: str = "") -> Path:
     return path
 
 
+# -- lo que guarda el Bloc de notas -------------------------------------------
+
+
+def test_a_file_saved_by_an_old_notepad_is_read(tmp_path: Path):
+    """Hasta Windows Server 2019 pone una marca al principio del UTF-8, y el panel decía «Invalid statement (at line 1)»."""
+    path = _write(tmp_path)
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+
+    assert load_config(path).server.port == 8443
+
+
+def test_a_file_in_another_encoding_says_what_to_do(tmp_path: Path):
+    path = _write(tmp_path)
+    path.write_bytes("# España\n".encode("cp1252") + path.read_bytes())
+
+    with pytest.raises(ConfigError, match="no está en UTF-8: guárdalo otra vez"):
+        load_config(path)
+
+
 # -- valores por defecto ------------------------------------------------------
 
 

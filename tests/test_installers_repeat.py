@@ -26,6 +26,9 @@ from pathlib import Path
 
 import pytest
 
+from sgpanel.central import config as central_config
+from sgpanel.config import ConfigError, load_config
+
 from .installer_helpers import (
     DEPLOY,
     ROOT,
@@ -385,7 +388,6 @@ def test_the_panel_installer_says_which_values_it_does_not_use(release: Path, se
 def test_the_panel_gets_everything_in_the_zip_but_a_config_or_data(server: DayzServer, tmp_path: Path):
     """Las zonas de botín van junto a `panel.toml`. Lo del dueño no se pisa, aunque haya otro panel junto al zip."""
     release = unzipped_release(tmp_path / "SGPanel-Server")
-    shutil.copytree(ROOT / "maps" / "chernarus-loot", release / "maps" / "chernarus-loot")
     (release / "panel.toml").write_text("[server]\n", encoding="ascii")
     (release / "data").mkdir()
     (release / "data" / "panel.db").write_bytes(b"los de otro panel")
@@ -698,8 +700,50 @@ def test_an_update_says_when_any_user_can_open_the_secrets(
     assert not _orders(run_installer(*update).stdout)
 
 
+def _commands(text: str) -> list[str]:
+    return re.findall(r"```powershell\n(.*?)```", text, re.DOTALL)
+
+
 def _guide_blocks(guide: Path) -> list[str]:
-    return re.findall(r"```powershell\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
+    return _commands(guide.read_text(encoding="utf-8"))
+
+
+def _central_steps() -> dict[str, str]:
+    """Los pasos con los que la guía monta un central: {"1.3": lo que dice, …}."""
+    guide = (ROOT / "docs" / "INSTALAR-2.0.md").read_text(encoding="utf-8").split("\n### Actualizar el central\n")[0]
+    _, *parts = re.split(r"^### (1\.\d) .*\n", guide, flags=re.MULTILINE)
+    return dict(zip(parts[::2], parts[1::2], strict=True))
+
+
+def _central_of_the_guide() -> str:
+    """El `panel.toml` del paso 1.5, con lo que manda rellenar."""
+    (config,) = re.findall(r"```toml\n(.*?)```", _central_steps()["1.5"], re.DOTALL)
+    mine = {"7656119XXXXXXXXXX": "76561190000000001", "<equipo>": "equipo", "<los 64 caracteres que imprime>": "a" * 64}
+    for blank, value in mine.items():
+        assert config.count(blank) == 1, blank
+        config = config.replace(blank, value)
+    assert not re.search(r"<[^>\n]+>|XXX", config), "queda algo por rellenar que la guía no dice"
+    return config
+
+
+def test_the_steps_of_the_guide_leave_a_central_ready_to_start(release: Path, tmp_path: Path):
+    """No decía de dónde sale el programa ni que `panel.toml` no vale hasta tener los bloques del agente."""
+    folder, steps = tmp_path / "SGPanel", _central_steps()
+    create, copy = (commands.replace(r"C:\SGPanel", str(folder)) for commands in _commands(steps["1.3"]))
+    (check,) = (commands.replace(r"C:\SGPanel", str(folder)) for commands in _commands(steps["1.5"]))
+    config = folder / "panel.toml"
+
+    powershell(create)
+    powershell(f"Set-Location -LiteralPath '{release}'; {copy}")
+
+    named = re.findall(r"C:\\SGPanel\\((?:v3-deploy|maps)[^\s`]*)", "".join(steps.values()))
+    assert named and all((folder / name).is_file() for name in named), named
+    text = _central_of_the_guide()
+    config.write_text(text.split("# Por cada servidor DayZ")[0], encoding="utf-8")
+    with pytest.raises(ConfigError, match=r"\[\[servers\]\]"):  # por eso el agente va antes
+        central_config.load(load_config(config))
+    config.write_text(text, encoding="utf-8")
+    assert str(config) in powershell(f"{check}; exit $LASTEXITCODE")
 
 
 def test_an_update_says_how_to_close_the_secrets_of_a_panel_mounted_by_hand(
@@ -2250,6 +2294,27 @@ def test_the_script_of_the_guide_moves_the_panel_to_an_account_without_privilege
 def _run_the_service_account_script(folder: Path, *arguments: object) -> None:
     result = run_installer(DEPLOY / "New-PanelServiceAccount.ps1", "-InstallDir", folder, *arguments)
     assert result.returncode == 0, _output(result) + _log(folder)
+
+
+@on_a_clean_machine
+def test_the_guide_mounts_a_central_on_a_clean_machine(release: Path, default_folder: Path):
+    """Las órdenes del apartado 1, tal cual y en su orden. Sin Caddy ni dominio, así que solo responde dentro de la máquina."""
+    folder, steps = default_folder, _central_steps()
+    create, copy = _commands(steps["1.3"])
+    (check,), (mount, answers) = _commands(steps["1.5"]), _commands(steps["1.6"])
+
+    powershell(create)
+    powershell(f"Set-Location -LiteralPath '{release}'; {copy}")
+    (folder / "panel.toml").write_text(_central_of_the_guide(), encoding="utf-8")
+    powershell(f"{check}; exit $LASTEXITCODE")
+    mounted = powershell(f"{mount}; exit $LASTEXITCODE")
+
+    assert "Hecho." in mounted and mounted.count("AVISO: Sin -") == 2, mounted
+    assert _answers("http://127.0.0.1:8443/login"), _log(folder)
+    assert powershell(answers.splitlines()[0]) == "200"
+    name, account, state = _task("SimpleGroupPanel").split("|")
+    assert account.endswith("svc-sgpanel") and state == "Running"
+    assert _who_writes(folder, outside=folder / "data") <= ADMINS
 
 
 #: Las claves de un panel. Con el panel en marcha, `panel.db` está abierta para escribir.

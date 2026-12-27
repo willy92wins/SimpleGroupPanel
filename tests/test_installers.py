@@ -120,8 +120,8 @@ def test_private_means_only_system_and_administrators(tmp_path: Path, shell: str
 @needs_windows
 @pytest.mark.parametrize(
     ("guide", "name", "secret"),
-    [(INSTALAR_MD, "SGPanel-Agent", "agent.token"), (DEPLOY_MD, "SGPanel", "panel.toml")],
-    ids=["agente", "panel"],
+    [(INSTALAR_MD, "SGPanel-Agent", "agent.token"), (DEPLOY_MD, "SGPanel", "panel.toml"), (INSTALAR_MD, "SGPanel", "panel.toml")],
+    ids=["agente", "panel", "central"],
 )
 def test_the_guide_leaves_the_secrets_of_a_manual_folder_private(tmp_path: Path, guide: Path, name: str, secret: str):
     """Los comandos de la guía, tal cual: con la carpeta cerrada antes, las claves que se creen después nacen privadas."""

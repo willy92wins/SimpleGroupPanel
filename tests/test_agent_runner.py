@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from starlette.routing import Route
+from starlette.testclient import TestClient
 
 from sgpanel import audit
 from sgpanel.agent import commands as agent_commands
@@ -329,6 +330,18 @@ def test_agent_app_only_serves_healthz(tmp_path: Path) -> None:
     paths = [route.path for route in app.routes if isinstance(route, Route)]
     assert paths == ["/healthz"]
     assert app.state.runner is runner
+
+
+def test_healthz_says_its_encoding(tmp_path: Path) -> None:
+    """PowerShell 5.1 lee como Latin-1 un JSON que no la dice: `last_error` salía con las tildes rotas."""
+    from sgpanel.agent.app import create_agent_app
+
+    cfg = make_config(tmp_path, profile_dir=FIXTURES)
+    audit.init_db(cfg.db_path)
+    app = create_agent_app(cfg, AGENT, panel=FakePanel(cfg), runner=_FakeRunner(), local_loops=False)
+
+    with TestClient(app) as client:
+        assert client.get("/healthz").headers["content-type"] == "application/json; charset=utf-8"
 
 
 def test_create_app_delegates_agent_role(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

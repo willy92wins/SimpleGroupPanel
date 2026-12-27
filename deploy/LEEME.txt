@@ -1,6 +1,17 @@
 SimpleGroup Panel — servidor (Windows)
 ======================================
 
+Este zip sirve para dos cosas:
+
+- El panel 2.0: una web para todos tus servidores, con tu dominio y entrando con Steam.
+  Sigue INSTALAR-2.0.md, no lo de abajo.
+- El panel local, el de antes: uno por servidor, con contraseña y sin dominio. Es lo que
+  explican los puntos de abajo.
+
+
+Panel local
+-----------
+
 1. Descomprime el zip completo en el servidor DayZ.
 2. Doble clic en install.cmd. Pide la carpeta del servidor DayZ y la de -profiles=. Si el
    panel ya está en C:\SGPanel, no pregunta nada: lo actualiza.

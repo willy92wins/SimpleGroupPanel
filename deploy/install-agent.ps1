@@ -781,7 +781,7 @@ if (-not $Keep) {
     $adm = Get-ChildItem -LiteralPath $ProfileDir -Filter *.ADM -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($adm) { Write-Host "  Último .ADM: $($adm.Name)" } else { Write-Warn "No hay .ADM en $ProfileDir. ¿Arranca el servidor con -adminlog?" }
     $heartbeat = Join-Path $ProfileDir "StorageLogger\status.json"
-    if (-not (Test-Path -LiteralPath $heartbeat)) { Write-Warn "No existe ${heartbeat}: sin StorageLogger (-servermod) el central verá el servidor como «caído»." }
+    if (-not (Test-Path -LiteralPath $heartbeat)) { Write-Warn "No existe ${heartbeat}: sin StorageLogger (-servermod) el central no sabrá si el servidor está encendido ni quién está conectado." }
 
     # --- 4. RCon desde la config de BattlEye ---
     Write-Step "Buscando la config de BattlEye"
