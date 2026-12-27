@@ -39,8 +39,10 @@ cuenta como probado en real.
       desde el 26-12.)
 - [x] **`world_size` en cada agente.** Las posiciones del mapa cuadran en todos los servidores. (Alpha.33, 27-12:
       Chernarus y La Luna miden lo que dice su terreno, y en Namalsk los jugadores caen en tierra.)
-- [ ] **Instaladores.** `install-windows.ps1` e `install-agent.ps1` en una máquina limpia, siguiendo solo la
-      guía.
+- [x] **Instaladores.** `install-windows.ps1` e `install-agent.ps1` en una máquina limpia, siguiendo solo la
+      guía. (27-12, con el zip de la alpha.33: dos lectores que no conocían el panel siguieron la guía cada uno en
+      un Windows Server 2025 recién creado, y los dos acabaron con el central y su agente en marcha. Lo que el CI
+      repite en cada cambio: los dos instaladores desde cero, con el ejecutable del zip, y las órdenes de la guía.)
 
 ## 3. Calidad del código
 

@@ -35,6 +35,8 @@ falta para entrar (sigue sirviendo para generar la imagen del mapa).
 
 ## 0. Antes de empezar
 
+Esto es para pasar a Caddy un panel V2 que ya funciona. Para un central nuevo no hace falta: ve al apartado 1.
+
 - PowerShell **como administrador** en el servidor.
 - El panel V2 está instalado en `C:\SGPanel` (binario `sgpanel-server.exe`,
   `panel.toml`, `data\`) y el servidor DayZ en `C:\DayZServer` con los perfiles en
@@ -82,6 +84,7 @@ no quita nada.
 ```powershell
 schtasks.exe /Create /F /TN DuckDNS /SC MINUTE /MO 5 /RU SYSTEM /TR 'curl.exe -fsS "https://www.duckdns.org/update?domains=panel.example&token=TU_TOKEN&ip=" -o C:\Caddy\duckdns-last.txt'
 Start-ScheduledTask -TaskName DuckDNS
+Start-Sleep 5
 Get-Content C:\Caddy\duckdns-last.txt    # debe decir OK
 ```
 

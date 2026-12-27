@@ -68,7 +68,7 @@ New-Item -ItemType Directory C:\SGPanel\data | Out-Null
 ```
 
 Si la primera dice que la carpeta ya existe, o si `Get-ChildItem` enseña algo, no la aproveches: quien la creó podría seguir
-cambiando lo que haya dentro. Cámbiale el nombre y empieza otra vez.
+cambiando lo que haya dentro. Cámbiale el nombre con `Rename-Item C:\SGPanel SGPanel-antes` y empieza otra vez.
 
 Copia dentro el programa y lo que lo acompaña:
 
@@ -114,9 +114,9 @@ events_retention_days = 30
 group_online_max = 4     # alerta si más de estos miembros del mismo grupo están conectados (0 apaga la regla)
 group_online_minutes = 5 # durante estos minutos seguidos
 
-# Por cada servidor DayZ, los dos bloques que imprime install-agent.ps1 (paso 1.4).
+# Por cada servidor DayZ, los dos bloques que imprime install-agent.ps1 (paso 1.4), enteros y tal como salen.
 [[servers]]
-id = "nexo-1"
+id = "nexo-1"                # el -ServerId del agente; "_panel" está reservado
 name = "Nexo Chernarus"
 map = "chernarusplus"
 
@@ -149,9 +149,10 @@ powershell -ExecutionPolicy Bypass -File C:\SGPanel\v3-deploy\New-PanelServiceAc
 
 Crea `svc-sgpanel`, una cuenta sin privilegios que solo puede leer el programa y escribir en `data`, y la tarea programada
 `SimpleGroupPanel`, que arranca el panel con Windows y otra vez si se cae. Acaba con «Hecho». Los dos avisos de que faltan
-`-ProfileDir` y `-PlayersDb` son normales: el central no lee ficheros de DayZ. El detalle está en `DEPLOY.md`, apartados 5 y 6.
+`-ProfileDir` y `-PlayersDb` son normales: el central no lee ficheros de DayZ. Si el central no está en `C:\SGPanel`, añade
+`-InstallDir` con su carpeta. El detalle está en `DEPLOY.md`, apartados 5 y 6.
 
-Comprueba que responde. Las dos tienen que dar `200`:
+Comprueba que responde. Las dos tienen que dar `200`; recién arrancado tarda unos segundos, así que si sale `000` repítelo:
 
 ```powershell
 curl.exe -sS -o NUL -w "%{http_code}`n" http://127.0.0.1:8443/login
@@ -165,7 +166,8 @@ los puertos: mira `C:\Caddy\logs\error.log`.
 
 Abre `https://panel.example.duckdns.org` y pulsa «Entrar con Steam». Entras con todos los permisos porque tu Steam64 está en
 `owner_steam64`; los demás solo ven su propia ficha hasta que les des permisos en «Accesos». Cada servidor sale en el lateral
-con su estado: qué significa cada uno está en el apartado 3.
+con su estado: qué significa cada uno está en el apartado 3. El primero puede tardar un minuto en salir: su agente llevaba un
+rato sin encontrar el central y lo intenta cada vez más despacio.
 
 ### Actualizar el central
 
@@ -211,7 +213,7 @@ El central no tiene DayZ, así que la imagen del terreno sale de uno de estos do
 
 ```toml
 [central.maps]
-chernarusplus = "C:/SGPanel-Central/maps/chernarus.png"   # png, jpg o webp
+chernarusplus = "C:/SGPanel/maps/chernarus.png"   # png, jpg o webp
 ```
 
 Si no tienes esa imagen, la genera `map-from-game` en un equipo con el juego DayZ instalado (el servidor
@@ -334,9 +336,13 @@ Responde `{"class": "akm", "bytes": n}`; `DELETE /api/icons/AKM` con la misma ca
 
 ## 2. Un agente por servidor DayZ
 
-Repite esto en la máquina de **cada** servidor. Requisitos: el panel local ya instalado o no (da igual, el
-agente va aparte), StorageLogger cargado con `-servermod` (sin su latido el central verá el servidor como
-«caído») y la URL del central.
+Repite esto en la máquina de **cada** servidor. Da igual que tenga ya el panel local o no: el agente va aparte. Hacen
+falta la URL del central y el mod StorageLogger cargado con `-servermod`. Con el servidor en marcha, en
+`<ProfileDir>\StorageLogger` tiene que haber dos ficheros que cambian cada 10 segundos:
+
+- `status.json`, el latido. Sin él, el central no sabe si el servidor está encendido y lo da siempre por «En línea».
+- `players.json`, quién está conectado y dónde. Las versiones viejas del mod no lo escriben: entonces el panel solo reconoce
+  a los conectados que están en un grupo de SimpleGroup, y el mapa enseña su última posición conocida.
 
 ### 2.1 Instalación en un comando
 
@@ -400,7 +406,7 @@ fichero y reinicia la tarea. Eso incluye la clave de RCon, que solo se lee de Ba
 | `-Port` | Puerto de `/healthz` en loopback | el primero libre desde `8444` |
 | `-TaskName` | Nombre de la tarea programada | `SimpleGroupPanel-Agent-<ServerId>` |
 | `-InstallDir` | Carpeta del agente. Mejor si cuelga directamente del disco | `C:\SGPanel-Agent-<ServerId>` |
-| `-BattlEyeCfg` | Ruta del `BEServer_x64*.cfg` si no la encuentra | búsqueda automática |
+| `-BattlEyeCfg` | Ruta del `BEServer_x64*.cfg` si no la encuentra | lo busca en `<ProfileDir>\BattlEye`, `<DayZDir>\battleye` y `<ProfileDir>` |
 | `-RewriteConfig` | Escribir `panel.toml` de nuevo en un agente ya instalado | se deja como está |
 | `-RotateToken` | Cambiar el token de un agente ya instalado (§4) | se conserva |
 
@@ -636,13 +642,14 @@ El central no arranca si:
    Invoke-RestMethod http://127.0.0.1:8444/healthz
    ```
 
-   Debe dar `ok: True`, `last_publish` reciente y `last_error` vacío.
+   Debe dar `ok: True`, `last_publish` reciente y `last_error` vacío. Si el central acaba de arrancar, dale un minuto: hasta
+   que el agente lo vuelve a intentar, sigue enseñando el último fallo.
 2. **En la web del central:** el lateral de servidores muestra cada uno con su estado.
 
 | Estado en el lateral | Qué significa | Qué mirar |
 |---|---|---|
-| En línea | El agente publica y el servidor DayZ late | — |
-| Servidor caído | El agente publica, pero el servidor DayZ está parado o sin latido | El servidor DayZ y `StorageLogger` |
+| En línea | El agente publica y el servidor DayZ late, o nunca ha tenido latido | Si está parado y sale así, falta `StorageLogger` |
+| Servidor caído | El agente publica, pero el servidor DayZ se ha parado o ha dejado de latir | El servidor DayZ y `StorageLogger` |
 | Agente sin conexión | El central no recibe fotos desde hace más de `agent_stale_seconds` | La tarea programada del agente, `data\agent.log` y la salida a Internet |
 | Sin datos | Ese servidor no ha mandado nunca una foto | El `server_id`, el token y el `[[agents]]` del central |
 
