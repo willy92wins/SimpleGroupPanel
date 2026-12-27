@@ -75,20 +75,23 @@ def by_parts(
     """Lo que da `look(conexión, trozo)` con cada trozo, en su orden. Cuando ya hay bastante, los demás no se miran."""
     mine = Stop()
 
-    def one(part: Part) -> T:
+    def one(part: Part, size: int = 0) -> T:
         conn = audit.connect(db_path)
         try:
             with mine.watch(conn):
-                conn.execute(f"PRAGMA mmap_size = {MAPPED}")
+                conn.execute(f"PRAGMA mmap_size = {size}")
                 return look(conn, part)
         finally:
-            conn.execute("PRAGMA mmap_size = 0")
-            conn.close()
+            # La conexión vuelve a las que usan todos: que no se quede con la base entera a la vista.
+            try:
+                conn.execute("PRAGMA mmap_size = 0")
+            finally:
+                conn.close()
 
     with stop.watch(mine):
         if len(parts) == 1:
             return [one(parts[0])]
-        jobs = [_POOL.submit(one, part) for part in parts]
+        jobs = [_POOL.submit(one, part, MAPPED) for part in parts]
         found: list[T] = []
         try:
             for job in jobs:
