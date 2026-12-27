@@ -346,6 +346,9 @@ cambian cada 10 segundos:
 - `players.json`, quién está conectado y dónde. Las versiones viejas del mod no lo escriben: entonces el panel solo reconoce
   a los conectados que están en un grupo de SimpleGroup, y el mapa enseña su última posición conocida.
 
+El servidor tiene que arrancar además con `-adminlog`: los eventos y la historia de cada jugador salen de su registro `.ADM`,
+que sin eso no existe. Con `adminLogPlayerList = 1` en `serverDZ.cfg`, apunta también dónde está cada uno cada 5 minutos.
+
 ### 2.1 Instalación en un comando
 
 1. Descarga el zip `SGPanel-Server-<versión>.zip` de la release y descomprímelo (por ejemplo en
