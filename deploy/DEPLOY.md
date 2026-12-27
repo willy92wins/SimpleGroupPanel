@@ -114,6 +114,9 @@ Stop-Service W3SVC
 Set-Service W3SVC -StartupType Disabled
 ```
 
+Si dice que `W3SVC` no existe, no es IIS, sino otro programa que usa el servidor web de
+Windows: `netsh http show servicestate`, en esta misma consola, enseña su número de proceso.
+
 Si es otro programa, o si IIS sirve otra web, Caddy no puede arrancar mientras tenga esos
 puertos: cámbiaselos o usa otra máquina.
 
@@ -130,7 +133,7 @@ Get-NetFirewallRule -DisplayName "SimpleGroup Panel (SimpleGroupPanel)" -ErrorAc
 El 80 solo se usa para redirigir a 443 y para la validación de Let's Encrypt; no lo
 cierres. El 8443 no debe llegar desde fuera: si el router lo tenía redirigido,
 quita esa regla. Cuando Caddy esté instalado (paso 3), comprueba desde un equipo
-de fuera:
+de fuera que da `308`, la redirección a HTTPS:
 
 ```powershell
 curl.exe -sS -o NUL -w "%{http_code}`n" http://panel.example.duckdns.org/

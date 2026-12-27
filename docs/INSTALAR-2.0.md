@@ -172,8 +172,9 @@ rato sin encontrar el central y lo intenta cada vez más despacio.
 ### Actualizar el central
 
 1. Detenlo y guarda una copia de su carpeta de datos entera (`[server] data_dir`).
-2. Descomprime el zip nuevo. Si el central está en `C:\SGPanel`, ejecuta `install.cmd`. Si está en otra carpeta, en una
-   PowerShell **de administrador**, desde la carpeta descomprimida:
+2. Descomprime el zip nuevo. Si el central está en `C:\SGPanel`, haz doble clic en el `install.cmd` de esa carpeta
+   descomprimida: lo actualiza sin preguntar nada. Si te pregunta por la carpeta del servidor DayZ, ciérralo: el central no
+   está en `C:\SGPanel`. Si está en otra carpeta, en una PowerShell **de administrador**, desde la carpeta descomprimida:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 -InstallDir "C:\SGPanel-Central"
@@ -337,8 +338,9 @@ Responde `{"class": "akm", "bytes": n}`; `DELETE /api/icons/AKM` con la misma ca
 ## 2. Un agente por servidor DayZ
 
 Repite esto en la máquina de **cada** servidor. Da igual que tenga ya el panel local o no: el agente va aparte. Hacen
-falta la URL del central y el mod StorageLogger cargado con `-servermod`. Con el servidor en marcha, en
-`<ProfileDir>\StorageLogger` tiene que haber dos ficheros que cambian cada 10 segundos:
+falta la URL del central y el mod de servidor StorageLogger, que no viene en este zip, cargado con
+`-servermod=@StorageLogger`. Con el servidor en marcha, en `<ProfileDir>\StorageLogger` tiene que haber dos ficheros que
+cambian cada 10 segundos:
 
 - `status.json`, el latido. Sin él, el central no sabe si el servidor está encendido y lo da siempre por «En línea».
 - `players.json`, quién está conectado y dónde. Las versiones viejas del mod no lo escriben: entonces el panel solo reconoce
