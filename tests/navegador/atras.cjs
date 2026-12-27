@@ -818,6 +818,355 @@ bench("ATRÁS", async ({ open, check, part, recorded }) => {
       await limpio("cambiar de servidor");
     } finally { await p.close(); }
   });
+
+  // B10. Una dirección escrita a mano no cambia lo que se ve: no es un paso y no puede costar un atrás.
+  await part("B10 · una dirección escrita a mano", async (check) => {
+    const p = await abrir(open, { width: 1440, answers: comunes(recorded) });
+    const { page } = p;
+    try {
+      await listo(page, "players");
+      await p.tab("map"); await listo(page, "map");
+      await page.evaluate(() => { location.hash = "foo"; });
+      await page.evaluate(() => { location.hash = "bar"; });
+      await p.tab("incidents"); await listo(page, "incidents");
+      const a = await volver(p, check, "B10: de Incidencias, atrás vuelve a Mapa aunque antes se escribieran a mano #foo y #bar",
+        { vista: "map", ventanas: "", servidor: S1 });
+      if (!viva(a) || a.vista !== "map") return;
+      await volver(p, check, "B10: y el siguiente atrás, a Jugadores", { vista: "players", ventanas: "", servidor: S1 });
+    } finally { await p.close(); }
+  });
+
+  // B9. Safari limita las escrituras en el historial durante 30 s: el panel tiene que seguir cambiando de sección y no perder los pasos al volver a poder escribir.
+  await part("B9 · Safari pone un tope", async (check) => {
+    const p = await abrir(open, { width: 1440, answers: comunes(recorded), init: () => {
+      window.__topeSafari = false;
+      for (const fn of ["pushState", "replaceState"]) {
+        const orig = history[fn].bind(history);
+        history[fn] = function (...args) {
+          if (window.__topeSafari) throw new DOMException("Attempt to use history." + fn + "() more than 100 times per 30 seconds", "SecurityError");
+          return orig(...args);
+        };
+      }
+    } });
+    const { page } = p, errores = [];
+    page.on("pageerror", (error) => errores.push(error.message));
+    try {
+      await listo(page, "players");
+      await p.tab("map"); await listo(page, "map");
+      await page.evaluate(() => { window.__topeSafari = true; });
+      for (const id of ["events", "players", "groups"]) { await p.tab(id); await listo(page, id); }
+      const conTope = await mirar(page);
+      check(errores.length === 0, "B9: con pushState y replaceState lanzando SecurityError, cambiar de sección deja " + errores.length +
+        " error(es) en la página («" + errores[0] + "»); debería seguir cambiando sin errores");
+      check(conTope && conTope.vista === "groups", "B9: con pushState y replaceState lanzando SecurityError no se puede seguir cambiando de sección: se ve " +
+        visto(conTope) + " y debería verse Grupos");
+      await page.evaluate(() => { window.__topeSafari = false; });
+      await p.tab("incidents"); await listo(page, "incidents");
+      await volver(p, check, "B9: cuando dejan de lanzar SecurityError, el paso nuevo a Incidencias cuenta y atrás vuelve a Grupos",
+        { vista: "groups", ventanas: "" });
+    } finally { await p.close(); }
+  });
+
+  // B2. Atrás tiene que mirar los grupos del servidor al que vuelve, no los del servidor que está a la vista.
+  await part("B2 · el otro servidor no tiene grupos", async (check) => {
+    const n1 = recorded["GET /api/servers/nexo-1/state"].body;
+    const sinGrupos = copy(n1);
+    sinGrupos.health.groups = { status: "absent" };
+    sinGrupos.groups = [];
+    const respuestas = comunes(recorded);
+    respuestas["GET /api/servers/nexo-2/state"] = sinGrupos;
+    const p = await abrir(open, { width: 1440, answers: respuestas });
+    const { page } = p;
+    try {
+      await listo(page, "players");
+      await p.tab("groups"); await listo(page, "groups");
+      await page.selectOption("#server-select", S2);
+      await page.waitForFunction((id) => document.querySelector("#server-select").value === id, S2);
+      await page.waitForFunction(() => document.getElementById("nav-groups").hidden && !document.getElementById("tab-players").hidden);
+      await volver(p, check, "B2: en Grupos de Nexo Chernarus, cambiar a NEXO 2 (sin grupos) y dar atrás vuelve a Grupos de Nexo Chernarus",
+        { vista: "groups", servidor: S1, ventanas: "" });
+    } finally { await p.close(); }
+  });
+
+  // B4. Volver desde el mapa a una incidencia abierta desde Chatty: no estaba en la bandeja y aun así tiene que volver.
+  await part("B4 · una incidencia abierta desde Chatty", async (check) => {
+    const n1 = recorded["GET /api/servers/nexo-1/state"].body;
+    const abiertas = recorded["GET /api/servers/nexo-1/incidents?state=open&limit=200"].body;
+    const grupo = n1.groups[0];
+    const incidencia = { id: 777, source: "central", server_id: S1, rule: "group_online_limit", severity: "warn", state: "open",
+      title: "Límite de grupo", first_iso: "2026-12-21T20:00:00Z", last_iso: "2026-12-21T21:00:00Z",
+      entity: { kind: "group", id: grupo.id, name: grupo.name },
+      evidence: { group_id: grupo.id, group_name: grupo.name, limit: 2, minutes: 5, online: 3, peak: 3, since: 1766347200,
+        checked_at: 1766350800, members: [] } };
+    const respuestas = { ...comunes(recorded),
+      "GET /api/chatty/channels": { enabled: true, channels: [{ id: 1, login: "streamer", enabled: true }] },
+      "GET /api/chatty/accounts": { accounts: [] },
+      "GET /api/chatty/present": { present: [] },
+      "GET /api/chatty/events": { events: [] },
+      "GET /api/chatty/matches": { matches: [{ id: 1, server_id: S1, incident_id: 777, kind: "stream", twitch_login: "streamer",
+        player_name: "Ana", steam64: ANA, matched_at: "2026-12-21T21:00:00Z", detail: "test" }] },
+      ["GET /api/servers/" + S1 + "/incidents"]: () => { const datos = copy(abiertas); datos.incidents.unshift(incidencia); return datos; },
+    };
+    const p = await abrir(open, { width: 1440, answers: respuestas });
+    const { page } = p;
+    try {
+      await listo(page, "players");
+      await p.tab("chatty");
+      await page.waitForSelector("#chatty-matches-body [data-match-incident='777']");
+      await page.click("#chatty-matches-body [data-match-incident='777']");
+      await page.waitForSelector("#incident-detail[open]");
+      await page.click("#incident-detail [data-map-group]");
+      await page.waitForFunction(() => !document.getElementById("tab-map").hidden && !document.getElementById("incident-detail").open);
+      await listo(page, "map");
+      const a = await mirar(page);
+      check(a && a.vista === "map" && !a.ventanas, "B4: «Ver en el mapa» desde la incidencia abierta en Chatty debería dejar Mapa sin ventanas; se ve " + visto(a));
+      const b = await volver(p, check, "B4: desde «Ver en el mapa», atrás vuelve a Chatty con la incidencia abierta",
+        { vista: "chatty", ventanas: "incident-detail", servidor: S1 });
+      if (!viva(b) || b.ventanas !== "incident-detail") return;
+      const titulo = await page.locator("#incident-title").innerText();
+      check(titulo === "Máximo de jugadores por grupo", "B4: al volver a Chatty, la incidencia abierta no es la de la alerta («" + titulo +
+        "» en vez de «Máximo de jugadores por grupo»)");
+    } finally { await p.close(); }
+  });
+
+  // B8. Un aviso de Nexo abierto desde Jugadores deja la lista de avisos como paso previo: #social-back vuelve a ella, no a la sección.
+  await part("B8 · un aviso abierto desde otra sección", async (check) => {
+    const respuestas = { ...comunes(recorded),
+      "GET /api/social/alerts/count": { unread: 1 },
+      "POST /api/social/alerts/read": { unread: 0 },
+      "GET /api/social/alerts": { unread: 1, items: [{ id: 55, kind: "mention", read: false, created_at: 1766350000, post_id: 99,
+        comment_id: 0, actor: { steam64: BERTO, handle: "berto", display_name: "Berto" }, excerpt: "hey" }] },
+      "GET /api/social/posts/99": { id: 99, body: "hola", created_at: 1766350000,
+        author: { steam64: BERTO, handle: "berto", display_name: "Berto" }, media: [], like_count: 0, repost_count: 0, comment_count: 0, comments: [] },
+      "GET /api/social/posts/99/comments": { comments: [], next_cursor: null },
+    };
+    const p = await abrir(open, { width: 1440, answers: respuestas });
+    const { page } = p;
+    const enAvisos = () => page.evaluate(() => ({
+      social: !document.getElementById("tab-social").hidden,
+      titulo: document.querySelector("#social-heading h2")?.textContent || "",
+      pulsado: document.getElementById("social-alerts").getAttribute("aria-pressed"),
+      aviso: Boolean(document.querySelector("#social-list [data-alert='55']")),
+    }));
+    try {
+      await listo(page, "players");
+      await page.waitForSelector("#open-mentions:not([hidden])");
+      await page.click("#open-mentions");
+      await page.waitForSelector("#social-mentions-list [data-alert='55']");
+      await page.click("#social-mentions-list [data-alert='55']");
+      await page.waitForSelector("#social-thread:not([hidden])");
+      check(await page.locator("#social-back").isVisible(), "B8: en la publicación abierta desde el aviso no se ve #social-back");
+      await page.click("#social-back");
+      let avisos = null, enLaLista = false;
+      await p.until(async () => {
+        avisos = await enAvisos();
+        enLaLista = avisos.social && avisos.titulo === "Avisos" && avisos.pulsado === "true" && avisos.aviso;
+        return enLaLista;
+      }, 4000);
+      check(enLaLista, "B8: tras #social-back en la publicación no se ve la lista de avisos de Nexo: " + visto(await mirar(page)) +
+        ", Nexo dice «" + avisos.titulo + "» (pulsado: " + avisos.pulsado + ", aviso a la vista: " + (avisos.aviso ? "sí" : "no") +
+        "); debería verse la sección social, el título «Avisos» y el aviso en la lista");
+      if (!enLaLista) return;
+      await volver(p, check, "B8: desde la lista de avisos de Nexo, atrás vuelve a Jugadores", { vista: "players", ventanas: "", servidor: S1 });
+    } finally { await p.close(); }
+  });
+
+  // B3. Al volver a Jugadores con la lista corta, el observador de tamaño no puede quedarse vivo y saltar cuando la lista crezca minutos después.
+  await part("B3 · la página ya no es tan alta", async (check) => {
+    const n1 = copy(recorded["GET /api/servers/nexo-1/state"].body);
+    const larga = copy(n1);
+    larga.players = Array.from({ length: 60 }, (_, i) => ({ ...n1.players[0], uid: "u" + i,
+      steam64: String(76561190000000001n + BigInt(i)), name: "Jugador " + i }));
+    let corta = false;
+    const respuestas = comunes(recorded);
+    respuestas["GET /api/servers/" + S1 + "/state"] = () => { const s = copy(larga); if (corta) s.players = s.players.slice(0, 2); return s; };
+    const p = await abrir(open, { width: 390, height: 640, touch: true, clock: true, answers: respuestas });
+    const { page } = p;
+    const marcha = (prueba, ms = 5000) => p.until(async () => { await page.clock.runFor(50); return Boolean(await prueba()); }, ms);
+    const refrescar = async () => {
+      const antes = p.count("GET /api/servers/" + S1 + "/state");
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await p.until(() => p.count("GET /api/servers/" + S1 + "/state") > antes && p.calls.every((c) => c.done), 5000);
+      await page.clock.runFor(100);
+      await p.painted();
+    };
+    try {
+      await listo(page, "players");
+      // Un paso antes en otra sección deja la vuelta a Jugadores con algo que deshacer y un foco anterior que recuperar.
+      for (const id of ["map", "incidents", "players"]) {
+        await page.evaluate((v) => document.querySelector("#mobile-nav [data-view=" + v + "]").click(), id);
+        await marcha(() => page.evaluate((v) => !document.getElementById("tab-" + v).hidden, id));
+      }
+      await p.painted();
+      const tope = await page.evaluate(() => Math.min(3500, document.documentElement.scrollHeight - innerHeight - 20));
+      await page.evaluate((y) => scrollTo(0, y), tope);
+      await page.clock.runFor(100);
+      await p.painted();
+      const bajada = await page.evaluate(() => Math.round(scrollY));
+      check(Math.abs(bajada - tope) <= 20, "B3: la lista de Jugadores no se deja bajar a " + tope + " px (se queda en " + bajada + ")");
+      if (Math.abs(bajada - tope) > 20) return;
+      await page.evaluate(() => document.querySelector("#mobile-nav [data-view=map]").click());
+      const enMapa = await hasta(p, { vista: "map", ventanas: "" });
+      if (!viva(enMapa) || enMapa.vista !== "map") return check(false, "B3: no se ha podido cambiar al mapa: " + visto(enMapa));
+      corta = true;
+      await refrescar();
+      await page.evaluate(() => document.getElementById("go-back").click());
+      const vuelta = await hasta(p, { vista: "players", ventanas: "" });
+      if (!viva(vuelta) || vuelta.vista !== "players") return check(false, "B3: no se ha podido volver a Jugadores: " + visto(vuelta));
+      await page.clock.runFor(100);
+      await p.painted();
+      const filas = await page.evaluate(() => document.querySelectorAll("#players-body tr").length);
+      check(filas <= 2, "B3: al volver a Jugadores la lista no es la corta (" + filas + " filas en vez de 2): no se puede comprobar el salto");
+      if (filas > 2) return;
+      await page.evaluate(() => document.getElementById("search").focus());
+      await page.clock.runFor(50);
+      check((await page.evaluate(() => document.activeElement?.id)) === "search", "B3: no se puede dejar el foco en el buscador de Jugadores para probar la espera");
+      await p.advance(120000, 1000);
+      await p.painted();
+      corta = false;
+      await refrescar();
+      const crecio = await marcha(() => page.evaluate(() => document.querySelectorAll("#players-body tr").length > 20), 5000);
+      await p.painted(); await p.painted();
+      const a = await mirar(page);
+      check(crecio && a && a.vista === "players", "B3: la lista de Jugadores no vuelve a crecer al refrescar: " + visto(a));
+      if (!crecio) return;
+      check(Math.abs(a.alto) <= 5, "B3: cuando la lista de Jugadores vuelve a crecer, la página salta sola a " + a.alto +
+        " px; debería quedarse arriba (altura 0) donde estaba el usuario");
+      check(a.foco === "search", "B3: cuando la lista de Jugadores vuelve a crecer, el foco se pierde de #search y se va a " +
+        (a.foco || "nada") + "; debería seguir en el buscador donde escribía el usuario");
+    } finally { await p.close(); }
+  });
+
+  // B5. Si mientras se espera la incidencia se abre otra ventana, la respuesta que llega tarde no puede abrir la incidencia encima.
+  await part("B5 · una ventana que llega tarde", async (check) => {
+    let soltar;
+    const lento = { promise: new Promise((done) => { soltar = done; }) };
+    const respuestas = { ...comunes(recorded),
+      "GET /api/chatty/channels": { enabled: true, channels: [{ id: 1, login: "streamer", enabled: true }] },
+      "GET /api/chatty/accounts": { accounts: [] },
+      "GET /api/chatty/present": { present: [] },
+      "GET /api/chatty/events": { events: [] },
+      "GET /api/chatty/matches": { matches: [{ id: 1, server_id: S1, incident_id: 777, kind: "stream", twitch_login: "streamer",
+        player_name: "Ana", steam64: ANA, matched_at: "2026-12-21T21:00:00Z", detail: "test" }] },
+      ["GET /api/servers/" + S1 + "/incidents"]: () => lento.promise,
+    };
+    const p = await abrir(open, { width: 390, height: 844, touch: true, answers: respuestas });
+    const { page } = p;
+    try {
+      await listo(page, "players");
+      await p.tab("chatty");
+      await page.waitForSelector("#chatty-matches-body [data-match-incident='777']");
+      await page.click("#chatty-matches-body [data-match-incident='777']");
+      const pidio = await p.until(() => p.calls.some((c) => c.path === "/api/servers/" + S1 + "/incidents" && !c.done), 3000);
+      check(pidio, "B5: al pulsar la incidencia de Chatty no se llega a pedir su detalle (no hay respuesta que retener)");
+      if (!pidio) return;
+      await page.tap("#mobile-more");
+      await page.waitForSelector("#mobile-sections[open]");
+      soltar({ incidents: [{ id: 777, source: "central", server_id: S1, rule: "read_only", severity: "critical", state: "open",
+        title: "Test", first_iso: "2026-12-21T20:00:00Z", last_iso: "2026-12-21T21:00:00Z", entity: { kind: "mod", id: "m", name: "Mod" } }] });
+      await page.waitForFunction(() => {
+        const b = document.querySelector("#chatty-matches-body [data-match-incident='777']");
+        return b && !b.disabled && b.getAttribute("aria-busy") === "false";
+      });
+      const a = await mirar(page);
+      check(a && a.vivo && a.ventanas === "mobile-sections", "B5: al llegar la respuesta de la incidencia con «Más» abierto, se abre algo encima: se ve " +
+        visto(a) + "; debería seguir solo «Más» abierto (ventanas abiertas: mobile-sections)");
+    } finally { await p.close(); }
+  });
+
+  // B3. «Ver en el mapa» desde una bandera abierta en el propio mapa no puede dejar su buscador con el nombre de la bandera al volver dos atrás.
+  await part("B3 · el filtro del mapa", async (check) => {
+    const p = await abrir(open, { width: 1440, height: 900, answers: comunes(recorded) });
+    const { page } = p;
+    try {
+      await listo(page, "players");
+      await p.tab("map"); await listo(page, "map");
+      await page.waitForSelector("#markers .marker.flag", { state: "visible" });
+      await page.click("#map-side-tab-players");
+      await page.fill("#map-player-query", "mi-busqueda");
+      await page.click("#markers .marker.flag");
+      await page.waitForSelector("#detail[open]");
+      const titulo = await page.locator("#detail-title").innerText();
+      check(titulo === "Nexo", "B3: al pulsar la bandera del mapa se abre la ficha del grupo «Nexo», no «" + titulo + "»");
+      await page.click("#detail [data-map-group]");
+      await page.waitForFunction(() => !document.getElementById("detail").open);
+      const enMapa = await mirar(page);
+      check(enMapa && enMapa.vista === "map" && !enMapa.ventanas, "B3: «Ver en el mapa» debería dejar Mapa sin ventanas; se ve " + visto(enMapa));
+      if (!viva(await volver(p, check, "B3: de «Ver en el mapa», un atrás vuelve a la ficha de la bandera en el mapa", { vista: "map", ventanas: "detail" }))) return;
+      const a = await volver(p, check, "B3: y el siguiente atrás vuelve a Mapa con el filtro que había al principio", { vista: "map", ventanas: "" });
+      if (!viva(a)) return;
+      const filtro = await page.inputValue("#map-player-query");
+      check(filtro === "mi-busqueda", "B3: tras dos atrás, #map-player-query tiene «" + filtro + "» y debería tener «mi-busqueda», el filtro del principio");
+    } finally { await p.close(); }
+  });
+
+  // B11. El nombre de #go-back tiene que decir la ficha a la que lleva, también cuando es una incidencia o una tarea.
+  await part("B11 · el nombre con una incidencia o una tarea", async (check) => {
+    const p = await abrir(open, { width: 390, height: 844, touch: true, answers: comunes(recorded) });
+    const { page } = p;
+    const nombreDice = async (texto) => { let dicho = ""; await p.until(async () => { dicho = await nombreDe(page, "#go-back"); return dicho === texto; }, 3000); return dicho; };
+    try {
+      await listo(page, "players");
+      await p.tab("incidents"); await listo(page, "incidents");
+      await page.locator("#incidents-body [data-focus^='incident:']").first().click();
+      await page.waitForSelector("#incident-detail[open]");
+      await page.click("#incident-profile");
+      await page.waitForSelector("#detail[open]");
+      const conIncidencia = await nombreDice("Volver a la incidencia");
+      check(conIncidencia === "Volver a la incidencia", "B11: con la ficha de un jugador abierta desde una incidencia, #go-back se llama «" + conIncidencia +
+        "» y debería llamarse «Volver a la incidencia»");
+      await page.click("#detail-close");
+      await page.waitForSelector("#detail", { state: "hidden" });
+      await page.click("#incident-dismiss");
+      await page.waitForFunction(() => !document.getElementById("incident-detail").open);
+      await p.tab("tasks"); await listo(page, "tasks");
+      await page.click("#task-open-7");
+      await page.waitForSelector("#task-detail[open]");
+      await page.click("#task-edit");
+      await page.waitForSelector("#task-editor[open]");
+      const conTarea = await nombreDice("Volver a la tarea");
+      check(conTarea === "Volver a la tarea", "B11: con el editor abierto encima de una tarea, #go-back se llama «" + conTarea +
+        "» y debería llamarse «Volver a la tarea»");
+    } finally { await p.close(); }
+  });
+
+  // B10. Tras recargar con dos fichas detrás que ya no se pueden abrir, dos pulsaciones muy seguidas de #go-back no pueden sacar de la web.
+  await part("B10 · dos atrás seguidos sobre pasos que ya no están", async (check) => {
+    const p = await abrir(open, { width: 390, height: 844, touch: true, answers: comunes(recorded) });
+    const { page } = p;
+    try {
+      await listo(page, "players");
+      await page.locator("#players-body [data-card='" + ANA + "']").click();
+      await page.waitForSelector("#detail[open]");
+      await page.waitForFunction(() => document.getElementById("detail-kind").textContent.includes("jugador"));
+      await page.locator("#detail [data-group-card]").first().click();
+      await page.waitForFunction(() => document.getElementById("detail-kind").textContent.includes("grupo"));
+      await page.locator("#detail [data-map-group]").first().click();
+      await page.waitForFunction(() => !document.getElementById("tab-map").hidden && !document.getElementById("detail").open);
+      await listo(page, "map");
+      await page.reload();
+      await enMarcha(page); await marcar(page);
+      await listo(page, "map");
+      let nombre = "";
+      await p.until(async () => { nombre = await nombreDe(page, "#go-back"); return nombre === "Volver a Jugadores"; }, 2500);
+      check(nombre === "Volver a Jugadores", "B10: tras recargar en Mapa con dos fichas detrás que ya no se pueden abrir, #go-back se llama «" + nombre +
+        "» y debería llamarse «Volver a Jugadores»");
+      if (nombre !== "Volver a Jugadores") return;
+      // La segunda pulsación llega mientras el navegador aún salta las dos fichas perdidas: se dispara con el primer popstate, como un dedo rápido.
+      await page.evaluate(() => {
+        const boton = document.getElementById("go-back");
+        let veces = 0;
+        window.addEventListener("popstate", () => { if (veces++ === 0) boton.click(); });
+        boton.click();
+      });
+      const salio = await p.until(async () => { const a = await mirar(page); return Boolean(a) && !a.vivo; }, 2000);
+      const a = await mirar(page);
+      check(!salio && viva(a), "B10: tras recargar con dos fichas detrás, dos pulsaciones seguidas de #go-back han sacado de la web; debería seguir en el panel, en Jugadores: se ve " +
+        visto(a));
+      if (salio || !viva(a)) return;
+      check(a.vista === "players" && !a.ventanas, "B10: tras las dos pulsaciones seguidas de #go-back debería verse Jugadores sin ventanas; se ve " + visto(a));
+    } finally { await p.close(); }
+  });
 });
 
 // Espera a que una foto de `mirar` cumpla lo esperado (sin dar a atrás); para lo que llega por el botón #go-back o en dos tiempos.
