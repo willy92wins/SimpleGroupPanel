@@ -22,15 +22,19 @@ import datetime as dt
 import hashlib
 import json
 import math
+import re
 import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from .. import audit
+from .. import audit, scan
 from ..identity import IdentityError, steam64_to_uid
 from ..sources.serverlog import CATEGORIES
 from .config import CentralSpec
+from .letters import plain
+
+Span = tuple[float | None, float | None]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS server_snapshots (
@@ -122,6 +126,9 @@ SEARCH_FIELDS: tuple[str, ...] = ("name", "steam64", "text")
 
 #: El UID de un evento, escrito como en `idx_server_events_uid`: solo así SQLite usa ese índice.
 EVENT_UID = "json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END, '$.uid')"
+
+#: Con menos eventos guardados, buscar con un solo hilo no se nota.
+ALONE_UP_TO = 50_000
 
 #: Filas que borra de una vez la purga, y lo que descansa después: es cuando escriben los demás. SQLite mira
 #: si puede cada 100 ms como mucho; con menos hueco, quien espera podría no entrar nunca.
@@ -217,6 +224,27 @@ def _loads(raw: Any, default: Any) -> Any:
 def _like(text: str, loose: Iterable[str] = ()) -> str:
     """Patrón de `LIKE … ESCAPE '!'` que encuentra `text` en cualquier sitio, con cualquier letra en el de las de `loose`."""
     return "%" + "".join("_" if char in loose else f"!{char}" if char in "!%_" else char for char in text) + "%"
+
+
+def _like_any(q: str, names: Iterable[str]) -> str | None:
+    """Patrón de `LIKE` que cumplen `q` y todos los `names`: el de `q`, con cualquier letra donde alguno lleva tilde.
+
+    None si alguno no cabe en él, por ejemplo porque lleva la tilde suelta detrás de su letra.
+    """
+    names = list(names)
+    marked = {plain(char) for name in names for char in name if not char.isascii()}
+    loose = {char for char in q if not char.isascii() or char in marked}
+    if not q.isprintable() or set(q) & {'"', "\\"}:
+        return None
+    shape = re.compile("".join("." if char in loose else re.escape(char) for char in q), re.IGNORECASE | re.ASCII | re.DOTALL)
+    # Se busca en la línea guardada, donde una comilla del nombre lleva su barra delante.
+    return _like(q, loose) if all(shape.search(json.dumps(name, ensure_ascii=False)) for name in names) else None
+
+
+def _within(span: Span) -> tuple[str, list[float]]:
+    """Condición de un trozo de tiempo: desde el primero, sin llegar al segundo."""
+    limits = [(f" AND at {sign} ?", edge) for sign, edge in zip((">=", "<"), span) if edge is not None]
+    return "".join(text for text, _ in limits), [edge for _, edge in limits]
 
 
 def _event_cursor(item: dict[str, Any]) -> str:
@@ -493,6 +521,8 @@ class Store:
         names: Iterable[str] = (),
         steam64: str | None = None,
         before: str | None = None,
+        count: bool = True,
+        stop: scan.Stop | None = None,
     ) -> dict[str, Any]:
         """JSON de `GET /api/servers/{id}/server-events` (misma forma que en 1.x).
 
@@ -507,6 +537,10 @@ class Store:
         `next_before` es el cursor de `before` del último evento de la página
         cuando quedan más, o `None`. La paginación va por `(at, id)`: estable
         con varios eventos en el mismo segundo.
+
+        Contar es mirar el historial entero, y la página puede salir mucho antes: con
+        `count` a False, `matched` es None si no se sabe sin contar. Con `limit` a 0
+        solo se cuenta. `stop` corta la búsqueda desde fuera (`scan.Stopped`).
 
         Con un millón de filas, mirarlas todas son segundos: nunca desde el bucle de eventos.
         """
@@ -552,9 +586,14 @@ class Store:
                 # Tal cual está en la línea: descartar así las que no lo llevan ahorra abrir su JSON.
                 found = f"payload LIKE ? ESCAPE '!' AND ({found})"
                 patterns.insert(0, _like(q, others))
+            names = list(names)
             if names:
-                found += " OR json_extract(payload, '$.name') IN (SELECT value FROM json_each(?))"
-                patterns.append(json.dumps(list(names)))
+                found = f"({found}) OR json_extract(payload, '$.name') IN (SELECT value FROM json_each(?))"
+                patterns.append(json.dumps(names))
+                loose = _like_any(q, names)
+                if loose:
+                    found = f"payload LIKE ? ESCAPE '!' AND ({found})"
+                    patterns.insert(0, loose)
             clauses.append(f"({found})")
             params += patterns
         unfiltered = clauses == ["server_id = ?"]
@@ -563,48 +602,56 @@ class Store:
         if before:
             paged.append("(at, id) < (?, ?)")
             paged_params.extend(decode_before(before))
+
+        def read(conn: Any, span: Span) -> list[Any]:
+            within, edges = _within(span)
+
+            def page(condition: str = "1", *values: str) -> list[Any]:
+                return conn.execute(
+                    f"SELECT payload, at, id FROM server_events INDEXED BY {index} "
+                    f"WHERE {' AND '.join(paged)} AND {condition}{within} ORDER BY at DESC, id DESC LIMIT ?",
+                    (*paged_params, *values, *edges, size + 1),
+                ).fetchall()
+
+            if steam64 and selected:
+                return page(of_type, *selected)
+            if not selected:
+                return page()
+            # Cada tipo está en orden en el índice; todos juntos, no: se pide una página de cada uno.
+            rows = [row for name in selected for row in page("category = ?", name)]
+            return sorted(rows, key=lambda row: (row["at"], row["id"]), reverse=True)[: size + 1]
+
+        def tally(conn: Any, span: Span) -> int:
+            within, edges = _within(span)
+            row = conn.execute(
+                f"SELECT COUNT(*) AS total FROM server_events INDEXED BY {index} "
+                f"WHERE {' AND '.join(clauses)} AND {of_type if selected else '1'}{within}",
+                (*params, *selected, *edges),
+            ).fetchone()
+            return int(row["total"] or 0)
+
+        stop = stop or scan.Stop()
         conn = audit.connect(self.db_path)
-
-        def page(condition: str = "1", *values: str) -> list[Any]:
-            return conn.execute(
-                f"SELECT payload, at, id FROM server_events INDEXED BY {index} "
-                f"WHERE {' AND '.join(paged)} AND {condition} ORDER BY at DESC, id DESC LIMIT ?",
-                (*paged_params, *values, size + 1),
-            ).fetchall()
-
         try:
-            counts = self._category_counts(conn, server_id)
-            matched = None
-            if unfiltered:
-                matched = sum(total for name, total in counts.items() if not selected or name in selected)
-            if matched == 0:
-                rows = []
-            elif steam64 and selected:
-                rows = page(of_type, *selected)
-            elif selected:
-                # Cada tipo está en orden en el índice; todos juntos, no: se pide una página de cada uno.
-                rows = [row for name in selected for row in page("category = ?", name)]
-                rows = sorted(rows, key=lambda row: (row["at"], row["id"]), reverse=True)[: size + 1]
-            else:
-                rows = page()
-            if matched is None and not before and len(rows) <= size:
-                matched = len(rows)  # Han cabido todos: contarlos aparte sería mirar otra vez cada línea.
-            elif matched is None:
-                matched = int(
-                    conn.execute(
-                        f"SELECT COUNT(*) AS total FROM server_events INDEXED BY {index} "
-                        f"WHERE {' AND '.join(clauses)} AND {of_type if selected else '1'}",
-                        (*params, *selected),
-                    ).fetchone()["total"]
-                    or 0
-                )
+            with stop.watch(conn):
+                counts = self._category_counts(conn, server_id)
+                alone = not q or bool(steam64) or sum(counts.values()) <= ALONE_UP_TO
+                spans = [(None, None)] if alone else self._spans(conn, server_id)
         finally:
             conn.close()
+        matched = sum(total for name, total in counts.items() if not selected or name in selected) if unfiltered else None
+        rows: list[Any] = []
+        if matched != 0 and size:
+            found = scan.by_parts(self.db_path, spans, read, stop, lambda found: sum(map(len, found)) > size)
+            rows = [row for part in found for row in part][: size + 1]
+        if matched is None and size and not before and len(rows) <= size:
+            matched = len(rows)  # Han cabido todos: contarlos aparte sería mirar otra vez cada línea.
+        elif matched is None and count:
+            matched = sum(scan.by_parts(self.db_path, spans, tally, stop))
         next_before = None
         if len(rows) > size:
-            if size > 0:
-                last = rows[size - 1]
-                next_before = encode_before(float(last["at"]), int(last["id"]))
+            last = rows[size - 1]
+            next_before = encode_before(float(last["at"]), int(last["id"]))
             rows = rows[:size]
         events = [_loads(row["payload"], {}) for row in rows]
         categories_counts = {name: counts.get(name, 0) for name in CATEGORIES}
@@ -616,6 +663,26 @@ class Store:
             "matched": matched,
             "next_before": next_before,
         }
+
+    def _spans(self, conn: Any, server_id: str) -> list[Span]:
+        """Trozos de tiempo con más o menos los mismos eventos, del más nuevo al más viejo, para mirar varios a la vez.
+
+        Las filas entran casi por orden de hora: la hora de unas cuantas, repartidas, dice por dónde cortar.
+        """
+        # Uno a uno: juntos en una consulta, SQLite los busca recorriendo la tabla.
+        low, high = (conn.execute(f"SELECT IFNULL({end}(id), 0) FROM server_events").fetchone()[0] for end in ("MIN", "MAX"))
+        parts, cuts = scan.THREADS * 4, set()
+        for number in range(1, parts):
+            row = conn.execute(
+                # Sin tope, con un servidor que dejó de mandar, esto leería lo de todos los demás.
+                "SELECT at FROM (SELECT at, server_id FROM server_events NOT INDEXED WHERE id >= ? ORDER BY id LIMIT 500) "
+                "WHERE server_id = ? LIMIT 1",
+                (low + (high - low) * number // parts, server_id),
+            ).fetchone()
+            if row is not None:
+                cuts.add(row["at"])
+        edges = [None, *sorted(cuts, reverse=True), None]
+        return list(zip(edges[1:], edges[:-1]))
 
     def _category_counts(self, conn: Any, server_id: str) -> dict[str, int]:
         """Cuántos eventos guardados hay de cada tipo, contando solo los que han llegado desde la última vez.

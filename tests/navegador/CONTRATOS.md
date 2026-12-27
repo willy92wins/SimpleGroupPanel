@@ -34,7 +34,7 @@ Hoy un cambio tarda en verse hasta 15 s más de lo necesario, y una petición qu
 - **R6. Mapa.** `/map` trae `live: true|false` en cada jugador. En vivo: la etiqueta del marcador y la lista lateral dicen «En vivo», sin «Último registro hace…». Si no: «hace X»
   con `age_seconds`. La nota de las capas ya no puede decir que todos van con la última posición ADM.
 - **R7. Ligero.** Un refresco no repinta lo que no está a la vista: con otra sección abierta, las tablas de Jugadores y de Grupos no se tocan, y al abrirlas salen ya con lo último. Si lo que llega es igual
-  que lo que hay, no se repinta nada. La lista de Jugadores sale de 200 en 200, y un refresco o una tecla del buscador solo hacen las filas que se ven. En el mapa y en su lista lateral
+  que lo que hay, no se repinta nada. La lista de Jugadores sale por tandas (parte 21, R2), y un refresco o una tecla del buscador solo hacen las filas que se ven. En el mapa y en su lista lateral
   solo se tocan los jugadores que han cambiado. Un texto que cambia (la hora, la antigüedad de la foto, dónde está alguien) cambia de letras, pero no de nodo: quitarlo y poner otro obliga a repasar los
   estilos de toda la página. Por lo mismo, el tema va en `data-theme` de `<html>` y no en una regla que mire dentro de la página. Con el chat abierto, lo que hay sin leer en el otro
   canal se pide como mucho cada diez segundos, y no con cada petición de mensajes.
@@ -684,3 +684,28 @@ calor, la lista de servidores del móvil, el menú de un jugador en el mapa y lo
   servidor. En el escritorio no sale: ahí está la del navegador.
 - **B12. Enlaces.** Los enlaces a un jugador, a Eventos y a Nexo se abren como siempre y no cambian de forma. Con el de un jugador, atrás cierra la ficha y
   deja Jugadores. Lo que se guarda en el historial del navegador son identificadores: ni nombres ni nada escrito por el usuario.
+
+## 21. Buscar y filtrar sin esperar (R1 a R8, `rapido.cjs`; R9 a R11, `mapa-eventos.cjs`)
+
+- **R1.** Con todas las secciones ya vistas y las listas llenas (1.857 jugadores, 1.214 baneos), un cambio pequeño no vuelve a dar estilo a la página: mover el foco a un
+  buscador, esconder un aviso o escribir una letra en `#global-search` recalculan 300 elementos como mucho, en móvil y en escritorio. Se cuenta en la traza de Chromium
+  (`UpdateLayoutTree`, `elementCount`): no depende de lo rápido que vaya el equipo.
+- **R2.** Jugadores, los baneos de CFTools, los bans de BattlEye (por GUID y por IP) y la lista de jugadores del mapa se pintan por tandas: 60 filas de entrada y, al
+  acercarse al final, 200 más cada vez, hasta la última. Los recuentos dicen el total, no lo pintado. Las filas de las tandas siguientes hacen lo mismo que las primeras.
+- **R3.** Un refresco con la misma búsqueda conserva las filas ya pintadas, la altura y el foco. Cambiar la búsqueda o un filtro vuelve a la primera tanda.
+- **R4.** El jugador señalado en el mapa está en la lista, y marcado, aunque le toque más abajo de la primera tanda.
+- **R5.** En Eventos, los resultados se ven sin esperar al total. La página se pide con `count=0`; si la respuesta trae `matched: null`, `#events-total` dice «Contando
+  eventos…», `#events-loaded`, «Mostrando 100», y el total se pide aparte: los mismos filtros, `limit=0` y `until` con la hora del primer resultado. Al llegar, «N eventos» y
+  «Mostrando 100 de N». Si `matched` ya viene, no hay segunda petición.
+- **R6.** «Cargar más» no vuelve a pedir el total. Si el total falla, `#events-total` dice «Más de 100 eventos», los resultados siguen ahí y no sale ningún error. Al llegar
+  al final sin saberlo, el total es lo cargado. Los eventos nuevos que trae el sondeo suman al total cuando se sabe.
+- **R7.** Al buscar otra cosa se cortan la página y el recuento de la búsqueda anterior, y lo que lleguen a contestar no se ve.
+- **R8.** Los baneos de CFTools se buscan sin mirar mayúsculas ni tildes, por nombre, Steam64, identificador de CFTools y motivo.
+- **R9.** El mapa recibe hasta 5.000 eventos y pinta en `#event-list` los que tocan: los 60 más nuevos de los tipos marcados en `#event-filters` y, al acercarse al final de la
+  lista, 200 más cada vez, hasta el último. Quitar un tipo saca los suyos y completa la lista con los siguientes; volver a ponerlo los devuelve a su sitio, del más nuevo al más
+  viejo. Las dos cosas llevan la lista arriba. Los números de los botones son los del servidor, no los pintados. Quitar o poner un tipo recalcula el estilo de 1.000 elementos
+  como mucho, y un refresco con un evento nuevo, de 300 (se cuentan como en R1).
+- **R10.** Un refresco pone arriba los eventos nuevos y no repite ninguno. A quien está leyendo más abajo no se le mueve la fila, aunque entren más de 60. El foco de un botón de
+  la lista sigue donde estaba.
+- **R11.** El evento señalado en el mapa sigue en la lista, marcado (`located` y `aria-current`), después de un refresco con más de 60 nuevos y después de quitar su tipo y volver a
+  ponerlo. Solo hay uno marcado. Cambiar de servidor vacía la lista y no deja ninguno del anterior.

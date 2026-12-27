@@ -12,6 +12,8 @@ más todos ellos y también el bucle, que es lo que atiende a los demás.
 
 Quien espera a un agente también tiene los suyos. Con los de `asyncio.to_thread`, que en una máquina
 de dos núcleos son seis, las esperas ocupaban el sitio de lo que esperaban: la respuesta del agente.
+
+Y las búsquedas largas. Con los de las demás rutas, cuarenta a la vez dejaban el panel sin contestar a nadie.
 """
 
 from __future__ import annotations
@@ -26,11 +28,14 @@ from typing import Any, TypeVar
 from fastapi import Request
 from fastapi.routing import APIRoute
 
+from .scan import Stop, Stopped
+
 T = TypeVar("T")
 
 _THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sgpanel-acciones")
 _LONG = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sgpanel-calculos")
 _WAITING = ThreadPoolExecutor(max_workers=256, thread_name_prefix="sgpanel-esperas")
+_SEARCHING = ThreadPoolExecutor(max_workers=8, thread_name_prefix="sgpanel-buscan")
 
 
 async def run_in_turn(func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
@@ -55,6 +60,27 @@ async def compute_in_turn(request: Request, func: Callable[..., T], /, *args: An
             return None
         return await result
     finally:
+        leaving.cancel()
+
+
+async def until_gone(request: Request, func: Callable[[Stop], T], /) -> T | None:
+    """Corre una búsqueda larga. Si quien la pidió se va, se corta, o no llega a empezar: None."""
+    stop = Stop()
+    job = _SEARCHING.submit(func, stop)
+    search = asyncio.wrap_future(job)
+    leaving = asyncio.ensure_future(_leaves(request))
+    try:
+        await asyncio.wait({search, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if not search.done() and leaving.exception() is None:
+            stop.interrupt()
+            if job.cancel():
+                return None
+        return await search
+    except Stopped:
+        return None
+    finally:
+        stop.interrupt()
+        search.cancel()
         leaving.cancel()
 
 

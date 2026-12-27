@@ -509,19 +509,19 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
       playerLink = (...args) => { built++; return link(...args); };
     });
     const built = () => p.page.evaluate(() => { const n = built; built = 0; return n; });
-    check(await rows() === 200, "no empieza con 200 filas: " + await rows());
+    check(await rows() === 60, "no empieza con 60 filas: " + await rows());
     version = "dos";
     await refresh(p);
     const once = await built();
-    check(once >= 200 && once <= 400, "un refresco construye filas que no se ven: " + once);
-    check((await text(p, "#players-body")).includes("Persona 199 dos"), "con muchos jugadores no sale lo último");
+    check(once >= 60 && once <= 120, "un refresco construye filas que no se ven: " + once);
+    check((await text(p, "#players-body")).includes("Persona 59 dos"), "con muchos jugadores no sale lo último");
     // Al bajar, las filas nuevas salen con los datos de ahora, y un refresco no las quita.
     await p.page.locator("#players-body tr[data-player]").last().evaluate(row => row.scrollIntoView());
-    check(await p.until(async () => await rows() === 400), "al bajar no salen más filas: " + await rows());
-    check((await text(p, "#players-body")).includes("Persona 399 dos"), "las filas nuevas salen con datos viejos");
+    check(await p.until(async () => await rows() === 260), "al bajar no salen más filas: " + await rows());
+    check((await text(p, "#players-body")).includes("Persona 259 dos"), "las filas nuevas salen con datos viejos");
     version = "tres";
     await refresh(p);
-    check(await rows() >= 400 && (await text(p, "#players-body")).includes("Persona 399 tres"), "el refresco quita filas ya desplegadas: " + await rows());
+    check(await rows() >= 260 && (await text(p, "#players-body")).includes("Persona 259 tres"), "el refresco quita filas ya desplegadas: " + await rows());
     await p.page.fill("#search", "persona 7 tres");
     check(await p.until(async () => await rows() === 1), "el buscador no filtra entre muchos: " + await rows());
     await p.close();
@@ -537,7 +537,14 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
     };
     const p = await panel({ [map]: many });
     await showMap(p);
-    check(await p.page.locator("#map-player-list li").count() === 601 && await p.page.locator("#markers .player").count() === 601, "no salen todos en el mapa y en su lista");
+    const listed = p.page.locator("#map-player-list li"), last = listed.last();
+    // La lista se dibuja según se baja; en el mapa están todos desde el principio.
+    while (await listed.count() < 601) {
+      const before = await listed.count();
+      await last.scrollIntoViewIfNeeded();
+      if (!await p.until(async () => await listed.count() > before)) break;
+    }
+    check(await listed.count() === 601 && await p.page.locator("#markers .player").count() === 601, "no salen todos en el mapa y en su lista: " + await listed.count());
     await p.page.evaluate(() => {
       window.touched = new Set();
       const seen = (target) => touched.add((target.nodeType === 1 ? target : target.parentElement).closest("[data-marker]")?.dataset.marker);
@@ -550,7 +557,7 @@ bench("REFRESCO", async ({ open, part, recorded }) => {
     check(touched.length === 1 && touched[0] === "player:ana", "si solo se mueve una persona, reescribe a " + touched.length);
     check((await text(p, '#map-player-list [data-marker="player:ana"]')).includes("6163, 8234"), "la que se mueve sale con la posición de antes");
     // La última de la lista está muy abajo: al llegar a ella se ve entera y se puede pulsar.
-    const last = p.page.locator("#map-player-list li").last(), name = await last.locator(".map-player-name").textContent();
+    const name = await last.locator(".map-player-name").textContent();
     await last.scrollIntoViewIfNeeded();
     await last.locator(".map-player").click();
     check(await p.until(async () => (await text(p, "#event-context")).includes(name)), "no se puede localizar a la última de la lista: " + name);
