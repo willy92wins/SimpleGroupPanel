@@ -39,7 +39,7 @@ NEVER = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT 
 
 
 def _invent(seed: int) -> list[dict]:
-    rnd, per_server = random.Random(seed), {}
+    rnd, places, per_server = random.Random(seed), random.Random(seed + 9000), {}
     for server_id, total in zip(SERVERS, SIZES):
         lines = []
         for number in range(total):
@@ -50,6 +50,9 @@ def _invent(seed: int) -> list[dict]:
             cursor = f"{server_id}-{number}"
             payload = item(cursor, at, category=rnd.choice(CATEGORIES), steam64=steam64, uid=uid,
                            name=rnd.choice(NOMBRES), text=rnd.choice(TEXTOS), raw=f"línea {cursor} {rnd.random()}")
+            if places.random() < 0.7:  # A pasos de 10 m en un kilómetro, o en cualquier sitio: así hay en el borde justo.
+                payload["pos"] = [places.randrange(0, 1000, 10), 10.0 * places.randrange(100)] if places.random() < 0.6 else [
+                    round(places.uniform(0, 1000), 1), round(places.uniform(0, 1000), 1)]
             lines.append({"server_id": server_id, "at": at, "payload": payload})
         if server_id == "nexo-1":
             lines[total // 2]["at"] = lines[total // 2]["payload"]["t"] = 2_524_608_000.0
@@ -76,7 +79,7 @@ def _build(store, seed: int) -> list[dict]:
 
 def _queries(seed: int, lines: list[dict]) -> list[dict]:
     rnd, all_names = random.Random(seed + 5000), sorted({line["payload"]["name"] for line in lines})
-    out = []
+    places, out = random.Random(seed + 7000), []
     for index in range(25):
         server_id = SERVERS[index % 3] if index < 3 else rnd.choice(SERVERS)
         own = [line for line in lines if line["server_id"] == server_id]
@@ -97,12 +100,14 @@ def _queries(seed: int, lines: list[dict]) -> list[dict]:
             since, until = until, since
         steam64 = rnd.choice((PLAYER, OTHER, "76561190000000009")) if rnd.random() < 0.25 else None
         limit = rnd.choice((1, 2, 3)) if server_id == "corto" else rnd.choice((7, 19, 43, 97, 211, 400))
+        near = (places.randrange(-50, 1050, 10), places.randrange(-50, 1050, 10), places.choice((0.5, 10, 50, 130, 400.5, 1e6)))
         out.append({"server_id": server_id, "q": q, "names": names, "categories": categories, "since": since,
-                    "until": until, "steam64": steam64, "limit": limit})
+                    "until": until, "steam64": steam64, "limit": limit, "near": near if places.random() < 0.4 else None})
     return out
 
 
-def _matching(lines: list[dict], server_id: str, *, q=None, names=(), categories=(), since=None, until=None, steam64=None):
+def _matching(lines: list[dict], server_id: str, *, q=None, names=(), categories=(), since=None, until=None, steam64=None,
+              near=None):
     selected, needle = set(categories), q.lower() if q else None
 
     def wanted(line: dict) -> bool:
@@ -112,6 +117,9 @@ def _matching(lines: list[dict], server_id: str, *, q=None, names=(), categories
         if since is not None and line["at"] < since or until is not None and line["at"] > until:
             return False
         if selected and event["category"] not in selected or steam64 and event["steam64"] != steam64:
+            return False
+        if near and (event["pos"] is None or
+                     (event["pos"][0] - near[0]) ** 2 + (event["pos"][1] - near[1]) ** 2 > near[2] ** 2):
             return False
         return not (needle is not None and event["name"] not in names
                     and not any(needle in event[field].lower() for field in CAMPOS))
@@ -148,15 +156,15 @@ def test_sin_contar_da_lo_mismo_y_solo_calla_matched_cuando_no_se_sabe(tmp_path:
     monkeypatch.setattr(store_module, "ALONE_UP_TO", 0)
     store = _store(tmp_path)
     _publish(store, [item(f"e{n}", T0 + n, category=CATEGORIES[n % len(CATEGORIES)], name="Ana" if n % 2 else "Pepe",
-                          text="alfa" if n % 3 else "beta", raw=f"línea {n}") for n in range(40)])
+                          text="alfa" if n % 3 else "beta", raw=f"línea {n}") | {"pos": [n % 4, 0]} for n in range(40)])
     before = encode_before(T0 + 20, 21)
     cases = [{"limit": 5, "q": "alfa"}, {"limit": 100, "q": "alfa"}, {"limit": 100, "q": "alfa", "before": before},
-             {"limit": 100, "before": before}, {"limit": 5}]
+             {"limit": 100, "before": before}, {"limit": 5}, {"limit": 5, "near": (0, 0, 9)}, {"limit": 100, "near": (0, 0, 9)}]
     none = False
     for params in cases:
         full, cheap = store.events(SERVER, count=True, **params), store.events(SERVER, count=False, **params)
         assert cheap["events"] == full["events"] and cheap["next_before"] == full["next_before"], params
-        filtered = any(params.get(key) for key in ("q", "steam64", "categories"))
+        filtered = any(params.get(key) for key in ("q", "steam64", "categories", "near"))
         if cheap["matched"] is None:
             none = True
             assert filtered and (params.get("before") is not None or full["next_before"] is not None), params
@@ -194,15 +202,46 @@ def test_la_ruta_con_count_cero_devuelve_matched_null_y_un_count_invalido_es_422
         assert [fetch(client, q="alfa", count=bad).status_code for bad in ("quizá", "2")] == [422, 422]
 
 
+def test_la_ruta_filtra_por_coordenadas_y_radio(tmp_path: Path):
+    """Dentro del círculo, borde incluido, y con lo demás. Con un dato de menos o que no vale, 400: ignorarlo enseñaría otra cosa."""
+    places = {"centro": [7500.0, 8200.5], "borde": [7530, 8240.5], "esquina": [7540.0, 8240.5], "lejos": [7560.0, 8200.5],
+              "sin": None}
+    cfg = make_central_config(tmp_path)
+    with central_client(cfg, principal("map.view")) as client:
+        _publish(client.app.state.central.store, [
+            item(name, T0 + n, name="Ana", steam64=PLAYER, uid=steam64_to_uid(PLAYER), category="item" if n % 2 else "hit",
+                 text=f"evento {name}", raw=f"línea {name}") | {"pos": pos} for n, (name, pos) in enumerate(places.items())])
+
+        def seen(**params) -> list[str]:
+            answer = fetch(client, **params)
+            assert answer.status_code == 200, answer.text
+            assert answer.json()["matched"] == len(answer.json()["events"])
+            return cursors(answer.json()["events"])
+
+        here = {"x": 7500, "z": 8200.5}
+        assert seen(**here, radius=50) == ["borde", "centro"]
+        assert seen(**here, radius=49.9) == ["centro"]
+        assert seen(**here, radius=1e9) == ["lejos", "esquina", "borde", "centro"]
+        assert seen(x=0, z=0, radius=100) == []
+        assert seen(**here, radius=50, q="EVENTO b") == seen(**here, radius=50, categories="item") == ["borde"]
+        assert seen(**here, radius=50, steam64=PLAYER, until=T0) == ["centro"]
+        assert len(seen()) == 5
+        for bad in ({"x": 7500}, here, {"radius": 50}, here | {"radius": 0}, here | {"radius": -5}, here | {"radius": "nan"},
+                    {"x": "inf", "z": 1, "radius": 50}):
+            answer = fetch(client, **bad)
+            assert answer.status_code == 400 and answer.json()["ok"] is False and answer.json()["error"], bad
+        assert fetch(client, **here, radius="cerca").status_code == 422
+
+
 def test_cada_trozo_usa_el_indice_que_le_toca(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(store_module, "ALONE_UP_TO", 0)
     store = _store(tmp_path)
     _publish(store, [item(f"c{n}", T0 + n, steam64=PLAYER, uid=steam64_to_uid(PLAYER), text=f"nail {n}",
-                          raw=f"línea {n}") for n in range(20)])
+                          raw=f"línea {n}") | {"pos": [n, n]} for n in range(20)])
     combinations = [
-        {name: value for name, value in zip(("steam64", "q", "categories", "since", "before"), values) if value is not None}
-        for values in itertools.product(
-            (None, PLAYER), (None, "nail"), (None, ["item", "connection"]), (None, T0 - 9), (None, encode_before(T0 + 9, 9)))
+        {name: value for name, value in zip(("steam64", "q", "categories", "since", "before", "near"), values) if value is not None}
+        for values in itertools.product((None, PLAYER), (None, "nail"), (None, ["item", "connection"]), (None, T0 - 9),
+                                        (None, encode_before(T0 + 9, 9)), (None, (5, 5, 9)))
     ]
     for filters in combinations:
         plans = _plans(store, monkeypatch, "INDEXED BY", **filters)
@@ -213,8 +252,9 @@ def test_cada_trozo_usa_el_indice_que_le_toca(tmp_path: Path, monkeypatch):
             found = _plans(store, monkeypatch, "'$.steam64') = ?", **filters)
             assert found and all("idx_server_events_uid (server_id=? AND <expr>=?" in plan for plan in found), filters
             assert not any("idx_server_events_at" in plan for plan in found), (filters, found)
-    parts = _plans(store, monkeypatch, "SELECT payload", q="nail")
-    assert len(parts) > 1 and all("idx_server_events_at" in plan for plan in parts), parts
+    for wide in ({"q": "nail"}, {"near": (5, 5, 9)}):
+        parts = _plans(store, monkeypatch, "SELECT payload", **wide)
+        assert len(parts) > 1 and all("idx_server_events_at" in plan for plan in parts), (wide, parts)
 
 
 def _db(tmp_path: Path) -> Path:
