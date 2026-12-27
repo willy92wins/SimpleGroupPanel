@@ -206,6 +206,31 @@ bench("ATRÁS", async ({ open, check, part, recorded }) => {
     } finally { await p.close(); }
   });
 
+  // El panel local, sin central: no hay lista de servidores, y atrás deshace igual las secciones y las fichas, también con la flecha.
+  await part("B1, B4 y B11 · panel local", async (check) => {
+    // Contesta lo mismo que el primer servidor, en sus rutas: /api/state en vez de /api/servers/nexo-1/state.
+    const local = { "GET /api/servers": { status: 404, body: {} }, ["GET /api/players/" + ANA + "/card"]: { steam64: ANA, name: "Ana", actions: [], online: true } };
+    for (const [clave, valor] of Object.entries(recorded)) {
+      if (clave.startsWith("GET /api/servers/" + S1 + "/")) local[clave.replace("/servers/" + S1, "")] = () => copy(valor.body);
+    }
+    const p = await abrir(open, { width: 390, height: 844, touch: true, answers: local });
+    const { page } = p;
+    try {
+      await listo(page, "players");
+      check(await page.isDisabled("#go-back"), "B11, panel local: recién abierto, #go-back está encendida");
+      await page.tap("#mobile-nav [data-view=map]"); await listo(page, "map");
+      await page.tap("#mobile-nav [data-view=players]"); await listo(page, "players");
+      await page.locator("#players-body [data-card='" + ANA + "']").first().tap();
+      await page.waitForSelector("#detail[open]");
+      if (!viva(await volver(p, check, "B4, panel local: atrás cierra la ficha y deja Jugadores", { vista: "players", ventanas: "" }))) return;
+      if (!viva(await volver(p, check, "B1, panel local: otro atrás va a Mapa", { vista: "map", ventanas: "" }))) return;
+      await page.tap("#go-back");
+      const a = await hasta(p, { vista: "players", ventanas: "" });
+      check(a.vivo && a.vista === "players", "B11, panel local: la flecha no vuelve a Jugadores; se ve " + visto(a));
+      check(await page.isDisabled("#go-back"), "B11, panel local: deshecho todo, #go-back sigue encendida");
+    } finally { await p.close(); }
+  });
+
   // B1 y B2. Pasar otra vez por donde ya se ha estado es otro paso: no se junta con el de antes. Si se juntara, atrás se saldría de la web.
   await part("B1 y B2 · volver a pasar por el mismo sitio", async (check) => {
     const p = await abrir(open, { width: 390, height: 844, touch: true, answers: comunes(recorded) });
