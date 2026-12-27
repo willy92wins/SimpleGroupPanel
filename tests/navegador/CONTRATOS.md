@@ -685,7 +685,7 @@ calor, la lista de servidores del móvil, el menú de un jugador en el mapa y lo
 - **B12. Enlaces.** Los enlaces a un jugador, a Eventos y a Nexo se abren como siempre y no cambian de forma. Con el de un jugador, atrás cierra la ficha y
   deja Jugadores. Lo que se guarda en el historial del navegador son identificadores: ni nombres ni nada escrito por el usuario.
 
-## 21. Buscar y filtrar sin esperar (R1 a R8, `rapido.cjs`)
+## 21. Buscar y filtrar sin esperar (R1 a R8, `rapido.cjs`; R9 a R11, `mapa-eventos.cjs`)
 
 - **R1.** Con todas las secciones ya vistas y las listas llenas (1.857 jugadores, 1.214 baneos), un cambio pequeño no vuelve a dar estilo a la página: mover el foco a un
   buscador, esconder un aviso o escribir una letra en `#global-search` recalculan 300 elementos como mucho, en móvil y en escritorio. Se cuenta en la traza de Chromium
@@ -701,3 +701,11 @@ calor, la lista de servidores del móvil, el menú de un jugador en el mapa y lo
   al final sin saberlo, el total es lo cargado. Los eventos nuevos que trae el sondeo suman al total cuando se sabe.
 - **R7.** Al buscar otra cosa se cortan la página y el recuento de la búsqueda anterior, y lo que lleguen a contestar no se ve.
 - **R8.** Los baneos de CFTools se buscan sin mirar mayúsculas ni tildes, por nombre, Steam64, identificador de CFTools y motivo.
+- **R9.** El mapa recibe hasta 5.000 eventos y pinta en `#event-list` los que tocan: los 60 más nuevos de los tipos marcados en `#event-filters` y, al acercarse al final de la
+  lista, 200 más cada vez, hasta el último. Quitar un tipo saca los suyos y completa la lista con los siguientes; volver a ponerlo los devuelve a su sitio, del más nuevo al más
+  viejo. Las dos cosas llevan la lista arriba. Los números de los botones son los del servidor, no los pintados. Quitar o poner un tipo recalcula el estilo de 1.000 elementos
+  como mucho, y un refresco con un evento nuevo, de 300 (se cuentan como en R1).
+- **R10.** Un refresco pone arriba los eventos nuevos y no repite ninguno. A quien está leyendo más abajo no se le mueve la fila, aunque entren más de 60. El foco de un botón de
+  la lista sigue donde estaba.
+- **R11.** El evento señalado en el mapa sigue en la lista, marcado (`located` y `aria-current`), después de un refresco con más de 60 nuevos y después de quitar su tipo y volver a
+  ponerlo. Solo hay uno marcado. Cambiar de servidor vacía la lista y no deja ninguno del anterior.

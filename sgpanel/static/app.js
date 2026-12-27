@@ -986,9 +986,8 @@ function indexPlayers() {
     if (player.uid) steamByUid.set(player.uid, player.steam64);
   }
   // El sondeo incremental no vuelve a enviar todos los eventos cuando se identifica un UID.
-  for (const row of eventRows.values()) {
-    const entry = row.eventEntry;
-    if (!entry.steam64 && entry.uid && row.eventSteam !== steamByUid.get(entry.uid)) renderEventRow(row, entry);
+  for (const { row, entry } of mapEvents) {
+    if (row && !entry.steam64 && entry.uid && row.eventSteam !== steamByUid.get(entry.uid)) renderEventRow(row, entry);
   }
 }
 function searchText(value) {
@@ -4648,15 +4647,18 @@ const eventSets = {
 };
 const serverEventLimit = 5000; // Capacidad del anillo de ServerLog.
 const eventClock = new Intl.DateTimeFormat("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const eventRows = new Map(), hiddenEventCategories = new Set();
+// Los del mapa, del más nuevo al más viejo: { key, id, category, entry, row }. Solo tienen fila los que tocan: con los 5.000 pintados,
+// cada refresco y cada filtro dejaban un móvil parado más de dos segundos.
+let mapEvents = [];
+const mapEventBatch = { shown: FIRST_ROWS, observer: null }, hiddenEventCategories = new Set();
 let eventSince = null, eventRowId = 0, eventsError = "";
 function renderEventStatus() {
   const list = $("#event-list");
-  list.hidden = !list.querySelector("li:not([hidden])");
+  list.hidden = !list.firstElementChild;
   let message = eventsError;
   if (!message) {
     if (eventSince === null) message = "Cargando eventos…";
-    else if (!eventRows.size) message = "Todavía no hay eventos del servidor.";
+    else if (!mapEvents.length) message = "Todavía no hay eventos del servidor.";
     else if (hiddenEventCategories.size === Object.keys(eventCategories).length) message = "Selecciona una categoría para ver eventos.";
     else if (list.hidden) message = "Sin eventos en las categorías seleccionadas.";
   }
@@ -4673,49 +4675,81 @@ function renderEventRow(row, entry) {
   const [, label, tone] = eventCategories[category];
   const date = new Date(entry.t * 1000);
   const time = `<time datetime="${date.toISOString()}" title="${esc(date.toLocaleDateString("es-ES"))}">${eventClock.format(date)}</time>`;
-  const pos = eventPosition(entry);
-  row.eventEntry = { ...entry, pos };
+  const { pos } = entry;
+  row.eventEntry = entry;
   row.eventSteam = entry.steam64 || steamByUid.get(entry.uid);
   const name = entry.name || row.eventSteam;
   const who = name ? playerLink(row.eventSteam, name, row.id + "-player", entry) + " " : "";
   const locate = pos ? `<button type="button" class="event-locate" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}" aria-describedby="${row.id}-summary" data-focus="${row.id}-locate"${state.map ? "" : " disabled"}>${icon("map")}</button>` : "";
   row.dataset.category = category;
-  row.hidden = hiddenEventCategories.has(category);
   put(row, `<div class="event-meta">${time}${badge(label, tone)}${locate}</div><div class="event-summary" id="${row.id}-summary">${who}${esc(entry.text)}</div>`);
+}
+function drawServerEvents() {
+  const list = $("#event-list"), batch = mapEventBatch, located = eventPin?.item?.eventKey;
+  const chosen = mapEvents.filter((event) => !hiddenEventCategories.has(event.category));
+  // El señalado en el mapa se pinta siempre, aunque quede abajo.
+  batch.shown = Math.max(batch.shown, chosen.findIndex((event) => event.key === located) + 1);
+  const drawn = new Set(chosen.slice(0, batch.shown));
+  for (const event of mapEvents) if (event.row && !drawn.has(event)) {
+    event.row.remove();
+    event.row = null;
+  }
+  // Los que ya estaban no se mueven: perderían el foco.
+  let next = list.firstElementChild;
+  for (const event of drawn) {
+    if (event.row && event.row === next) {
+      next = next.nextElementSibling;
+      continue;
+    }
+    const row = event.row = document.createElement("li");
+    row.id = event.id;
+    row.eventKey = event.key;
+    renderEventRow(row, event.entry);
+    list.insertBefore(row, next);
+    if (event.key === located) markLocatedItem(eventPin.item = row);
+  }
+  batch.observer ??= new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    batch.shown += MORE_ROWS;
+    drawServerEvents();
+  });
+  batch.observer.disconnect();
+  const rows = list.children;
+  if (rows.length < chosen.length) for (const row of [rows[Math.max(0, rows.length - ROWS_AHEAD)], list.lastElementChild]) batch.observer.observe(row);
 }
 function mergeServerEvents({ events, categories }) {
   const list = $("#event-list");
   // Conserva también la fracción visible de la primera fila que se está leyendo.
-  const anchor = list.scrollTop > 0 && Array.from(list.children).find((row) =>
-    !row.hidden && row.offsetTop + row.offsetHeight > list.scrollTop);
+  const anchor = list.scrollTop > 0 && Array.from(list.children).find((row) => row.offsetTop + row.offsetHeight > list.scrollTop);
   const offset = anchor ? anchor.offsetTop - list.scrollTop : 0;
-  const fresh = document.createDocumentFragment();
+  const known = new Map(mapEvents.map((event) => [event.key, event])), fresh = [];
   for (const entry of events.sort((a, b) => b.t - a.t)) {
     // since incluye su segundo límite. El anillo identifica cada línea por (t, raw).
     const key = entry.t + "|" + entry.raw;
-    let row = eventRows.get(key);
-    if (!row) {
-      row = document.createElement("li");
-      row.id = "server-event-" + ++eventRowId;
-      row.eventKey = key;
-      eventRows.set(key, row);
-      fresh.append(row);
+    let event = known.get(key);
+    if (!event) {
+      event = { key, id: "server-event-" + ++eventRowId, row: null };
+      known.set(key, event);
+      fresh.push(event);
     }
-    renderEventRow(row, entry);
+    event.category = eventCategory(entry.category);
+    event.entry = { ...entry, pos: eventPosition(entry) };
+    if (event.row) renderEventRow(event.row, event.entry);
     eventSince = Math.max(eventSince ?? entry.t, entry.t);
   }
-  list.prepend(fresh);
-  while (eventRows.size > serverEventLimit) {
-    const oldest = list.lastElementChild;
-    eventRows.delete(oldest.eventKey);
-    oldest.remove();
-  }
-  if (!eventRows.size) eventSince = 0;
+  mapEvents = fresh.concat(mapEvents);
+  for (const { row } of mapEvents.splice(serverEventLimit)) row?.remove();
+  // Lo que entra por arriba no saca de la lista lo que se está leyendo más abajo.
+  if (anchor || list.contains(document.activeElement)) mapEventBatch.shown += fresh.length;
+  drawServerEvents();
+  if (!mapEvents.length) eventSince = 0;
   if (anchor?.isConnected) list.scrollTop = anchor.offsetTop - offset;
   for (const key of Object.keys(eventCategories)) setCount("#event-count-" + key, categories?.[key]);
 }
 function clearServerEvents() {
-  eventRows.clear();
+  mapEvents = [];
+  mapEventBatch.shown = FIRST_ROWS;
+  mapEventBatch.observer?.disconnect();
   $("#event-list").replaceChildren();
   eventSince = null;
   scheduleMap();
@@ -4730,7 +4764,7 @@ async function loadServerEvents(sequence) {
     const total = data.categories && typeof data.categories === "object" ?
       Object.values(data.categories).reduce((sum, count) => sum + count, 0) : null;
     // Un anillo continuo no encoge y devuelve la línea del cursor o alguna posterior.
-    if (total != null && (total < eventRows.size || (eventRows.size && total && !data.events.length))) {
+    if (total != null && (total < mapEvents.length || (mapEvents.length && total && !data.events.length))) {
       clearServerEvents();
       if (data.events.length < total) {
         params.set("since", "0");
@@ -4757,7 +4791,8 @@ function setupServerEvents() {
   addEventCategories(filters, "event-list", "event-count-");
   filters.addEventListener("change", ({ target }) => {
     if (target.checked) hiddenEventCategories.delete(target.value); else hiddenEventCategories.add(target.value);
-    for (const row of eventRows.values()) row.hidden = hiddenEventCategories.has(row.dataset.category);
+    mapEventBatch.shown = FIRST_ROWS;
+    drawServerEvents();
     list.scrollTop = 0;
     renderEventStatus();
   });
