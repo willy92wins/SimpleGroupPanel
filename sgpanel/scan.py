@@ -19,7 +19,8 @@ from . import audit
 T = TypeVar("T")
 Part = TypeVar("Part")
 
-#: En esa máquina también corre el juego: la mitad de los núcleos como mucho. Con más de cuatro hilos no va más rápido.
+#: Hilos que ayudan, los mismos para todas las búsquedas. En esa máquina también corre el juego: la mitad de los
+#: núcleos como mucho. Con más de cuatro no va más rápido.
 THREADS = max(1, min(4, (os.cpu_count() or 1) // 2))
 
 #: Leer la base como memoria ahorra una llamada a Windows por página, que era la mitad del tiempo.
@@ -94,8 +95,9 @@ def by_parts(
         jobs = [_POOL.submit(one, part, MAPPED) for part in parts]
         found: list[T] = []
         try:
-            for job in jobs:
-                found.append(job.result())
+            for part, job in zip(parts, jobs):
+                # Si los hilos están con la búsqueda de otro, no les espera: la sigue el de quien la ha pedido.
+                found.append(one(part, MAPPED) if job.cancel() else job.result())
                 if enough(found):
                     break
         finally:
