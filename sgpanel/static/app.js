@@ -584,11 +584,11 @@ function put(node, html) {
   recoverFocus(focused);
 }
 // Al apilar las filas en móvil, se reutilizan las cabeceras visibles de cada modo.
-function prepareTable(table) {
+function prepareTable(table, from = 0) {
   table.classList.add("reflow");
   if (table.closest(".directory")) return; // El directorio ya etiqueta su distribución específica.
   const headers = $$("th:not([hidden])", table);
-  for (const row of table.tBodies[0].rows) {
+  for (const row of Array.from(table.tBodies[0].rows).slice(from)) {
     for (const cell of row.cells) {
       if (cell.colSpan === 1) cell.dataset.label = headers[cell.cellIndex]?.textContent || "";
     }
@@ -1151,42 +1151,50 @@ function renderPlayers() {
       <td class="mono" data-label="Posición">${esc(position(p.live_position ?? event?.position))}${p.live_position ? " " + badge("En vivo", "good") : ""}</td></tr>`;
   };
   const body = $("#players-body");
-  if (players?.length) { putPlayerRows(body, players, row, filter + ":" + ungrouped + ":" + needle); return; }
-  playerRows.observer?.disconnect();
+  if (players?.length) { playerRows.show(players, row, filter + ":" + ungrouped + ":" + needle); return; }
+  playerRows.stop();
   const direct = !filtered && !server && canOpenCard(needle) ?
     `<tr><td class="empty" colspan="${columns}">` + playerLink(needle, "Abrir ficha", "search:" + needle) + " · " + steamProfileLink(needle, "search-steam:" + needle) + "</td></tr>" : "";
   put(body, direct || empty(columns, !data ? state.error ? "No se pudo cargar el directorio." : "Cargando jugadores…" : filtered ? "Ningún jugador coincide con los filtros." : needle ? "Ningún jugador coincide con la búsqueda." : "Sin jugadores registrados.", !data && !!state.error));
 }
-// El directorio se pinta por tandas. Con miles de jugadores, maquetar todas las filas en cada
-// tecla del buscador bloqueaba la página (3000 filas: ~0,7-1 s por pulsación, casi todo estilo y
-// maquetación). Cada tanda se maqueta sin que se note y la siguiente llega cuando el scroll se
-// acerca al final; no hay tope: todas las filas siguen accesibles.
-const PLAYER_BATCH = 200, PLAYER_PREFETCH = 40;
-const playerRows = { players: [], row: null, shown: 0, needle: null, observer: null };
-function putPlayerRows(body, players, row, needle) {
-  // Un refresco del sondeo con la misma búsqueda conserva lo ya desplegado (y el scroll).
-  const keep = needle === playerRows.needle ? playerRows.shown : 0;
-  const shown = Math.min(players.length, Math.max(PLAYER_BATCH, keep));
-  Object.assign(playerRows, { players, row, needle, shown });
-  // Solo las que se ven: con 3.000 jugadores, hacer todas en cada refresco y en cada tecla paraba la página.
-  put(body, players.slice(0, shown).map(row).join(""));
-  watchPlayerRows(body);
+// Las listas largas se pintan por tandas. Con miles de filas, maquetarlas todas en cada tecla del
+// buscador bloqueaba la página (3000 filas: ~0,7-1 s por pulsación, casi todo estilo y maquetación).
+// La primera es corta, porque es la que se repite en cada tecla; las demás llegan cuando el scroll se
+// acerca al final. No hay tope: todas las filas siguen accesibles.
+const FIRST_ROWS = 60, MORE_ROWS = 200, ROWS_AHEAD = 30;
+function rowBatches(view, selector) {
+  let items = [], draw, key = null, shown = 0, observer;
+  const html = (from) => items.slice(from, shown).map(draw).join("");
+  function watch(body) {
+    observer ??= new IntersectionObserver((entries) => {
+      if (state.tab !== view || !entries.some((entry) => entry.isIntersecting)) return;
+      const from = shown;
+      shown = Math.min(items.length, shown + MORE_ROWS);
+      const more = html(from);
+      body.insertAdjacentHTML("beforeend", more);
+      body.renderedHTML += more;
+      prepareTable(body.closest("table"), from);
+      watch(body);
+    });
+    observer.disconnect();
+    if (shown >= items.length) return;
+    // La fila previa adelanta la tanda; la última cubre el salto directo al final con la barra.
+    observer.observe(body.rows[Math.max(0, shown - ROWS_AHEAD)]);
+    observer.observe(body.rows[shown - 1]);
+  }
+  return {
+    show(list, row, search) {
+      // Un refresco con la misma búsqueda conserva lo ya desplegado (y el scroll).
+      shown = Math.min(list.length, Math.max(FIRST_ROWS, search === key ? shown : 0));
+      [items, draw, key] = [list, row, search];
+      const body = $(selector);
+      put(body, html(0));
+      watch(body);
+    },
+    stop() { observer?.disconnect(); },
+  };
 }
-function watchPlayerRows(body) {
-  playerRows.observer ??= new IntersectionObserver((entries) => {
-    if (state.tab !== "players" || !entries.some((entry) => entry.isIntersecting)) return;
-    const { players, row, shown } = playerRows, more = players.slice(shown, shown + PLAYER_BATCH).map(row).join("");
-    playerRows.shown = Math.min(players.length, shown + PLAYER_BATCH);
-    body.insertAdjacentHTML("beforeend", more);
-    body.renderedHTML += more;
-    watchPlayerRows(body);
-  });
-  playerRows.observer.disconnect();
-  if (playerRows.shown >= playerRows.players.length) return;
-  // La fila previa adelanta la tanda; la última cubre el salto directo al final con la barra.
-  playerRows.observer.observe(body.rows[Math.max(0, playerRows.shown - PLAYER_PREFETCH)]);
-  playerRows.observer.observe(body.rows[playerRows.shown - 1]);
-}
+const playerRows = rowBatches("players", "#players-body");
 const configLabels = {
   m_MaxGroupSize: "Miembros por grupo", m_BuildRadiusMeters: "Radio de construcción (m)",
   m_TerritoryRadiusMeters: "Radio de territorio (m)", m_ValidationTickSeconds: "Intervalo de validación (s)",
@@ -1817,27 +1825,38 @@ function masterBanRow(ban) {
     <td>${esc(ban.reason || "Sin motivo indicado")}</td><td>${remaining}</td><td>${cfTime(ban.created_at)}</td>
     <td><div class="actions">${copy}${revokeButton(ban, "master:")}</div></td></tr>`;
 }
+const masterRows = rowBatches("bans", "#cf-ban-body"), guidRows = rowBatches("bans", "#guid-body"), ipRows = rowBatches("bans", "#ip-body");
+// Lo que se busca de cada baneo, sin mayúsculas ni tildes: una vez por baneo y no en cada tecla.
+const banTexts = new WeakMap();
+function banText(ban, name) {
+  if (!banTexts.has(ban)) banTexts.set(ban, searchText([name, ban.steam64, ban.cftools_id, ban.guid, ban.ip, ban.reason].join("\n")));
+  return banTexts.get(ban);
+}
 function renderMasterRows() {
   const { data, filter } = masterBans;
   const body = $("#cf-ban-body"), toggle = $("#cf-inactive");
   const bans = data?.bans || [], active = bans.filter((ban) => ban.active);
   const inactive = bans.length - active.length;
   const visible = toggle.checked ? bans : active;
-  const term = $("#cf-ban-search").value.toLocaleLowerCase().trim();
+  const term = searchText($("#cf-ban-search").value.trim());
   const matches = visible.filter((ban) =>
     (filter === "all" || (ban.expires_at == null ? "permanent" : "temporary") === filter) &&
-    [ban.name || "Sin nombre", ban.steam64, ban.cftools_id, ban.reason].some((value) => String(value ?? "").toLocaleLowerCase().includes(term)));
+    (!term || banText(ban, ban.name || "Sin nombre").includes(term)));
   $("#cf-ban-count").textContent = data ? number.format(active.length) + (active.length === 1 ? " activo" : " activos") : "—";
   $("#cf-ban-tools").hidden = !bans.length;
   setCount("#cf-inactive-count", inactive);
   toggle.parentElement.hidden = !inactive;
   for (const button of $$("#cf-ban-tools [data-filter]")) button.setAttribute("aria-pressed", String(filter === button.dataset.filter));
   $("#cf-ban-results").textContent = number.format(matches.length) + " de " + number.format(visible.length);
-  let rows = matches.map(masterBanRow).join("");
-  if (!rows && visible.length) rows = empty(5, "Sin coincidencias.");
-  if (!rows && data && $("#cf-ban-status").hidden) rows = empty(5, inactive ? "Sin baneos activos en CFTools." : "Sin baneos en CFTools.");
-  body.closest(".table-wrap").hidden = !rows;
-  put(body, rows);
+  const note = visible.length ? "Sin coincidencias." : !data || !$("#cf-ban-status").hidden ? "" :
+    inactive ? "Sin baneos activos en CFTools." : "Sin baneos en CFTools.";
+  body.closest(".table-wrap").hidden = !matches.length && !note;
+  putRows(masterRows, body, matches, masterBanRow, [filter, toggle.checked, term].join(":"), note && empty(5, note));
+}
+function putRows(rows, body, items, row, search, none) {
+  if (items?.length) return rows.show(items, row, search);
+  rows.stop();
+  put(body, none);
 }
 function renderMasterBans(data, error) {
   const card = $("#cf-banlist"), status = $("#cf-ban-status");
@@ -1917,20 +1936,21 @@ function renderBans(data, error) {
 function renderBattleyeRows(data, error) {
   const needle = searchText($("#be-search").value.trim());
   function matching(bans, counter) {
-    const rows = needle ? bans?.filter(ban =>
-      [ban.name, ban.steam64, ban.guid, ban.ip, ban.reason].some(value => searchText(value).includes(needle))) : bans;
+    const rows = needle ? bans?.filter((ban) => banText(ban, ban.name).includes(needle)) : bans;
     setCount(counter, rows?.length, needle ? bans?.length : null);
     return rows;
   }
   const guids = matching(data?.guid_bans, "#guid-count");
   const ips = matching(data?.ip_bans, "#ip-count");
   const remaining = (ban) => `<td class="nowrap">${ban.minutes_left === null ? badge("permanente", "warn") : esc(duration(ban.minutes_left))}</td>`;
-  const guidRows = guids?.map((b) => `<tr><td>${playerLink(b.steam64, b.name || (b.steam64 ? "Sin nombre" : "Sin identificar"), "ban:" + b.guid)}<span class="secondary mono">${steamProfileLink(b.steam64 || "—", "ban-steam:" + b.guid)}</span></td>
+  const guidRow = (b) => `<tr><td>${playerLink(b.steam64, b.name || (b.steam64 ? "Sin nombre" : "Sin identificar"), "ban:" + b.guid)}<span class="secondary mono">${steamProfileLink(b.steam64 || "—", "ban-steam:" + b.guid)}</span></td>
     <td class="mono">${esc(b.guid)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.guid)}</td>
-    <td><button class="button small danger nowrap" data-unban="${esc(b.guid)}" data-focus="unban:${esc(b.guid)}">Quitar ban</button></td></tr>`).join("");
-  const ipRows = ips?.map((b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.ip)}</td></tr>`).join("");
-  put($("#guid-body"), guidRows || empty(5, error ? "Lista por GUID no disponible." : needle ? "Sin coincidencias por GUID." : "Sin bans por GUID.", !!error));
-  put($("#ip-body"), ipRows || empty(3, error ? "Lista por IP no disponible." : needle ? "Sin coincidencias por IP." : "Sin bans por IP.", !!error));
+    <td><button class="button small danger nowrap" data-unban="${esc(b.guid)}" data-focus="unban:${esc(b.guid)}">Quitar ban</button></td></tr>`;
+  const ipRow = (b) => `<tr><td class="mono">${esc(b.ip)}</td>${remaining(b)}<td>${linkedIds(b.reason || "—", "ban-reason:" + b.ip)}</td></tr>`;
+  putRows(guidRows, $("#guid-body"), guids, guidRow, needle,
+    empty(5, error ? "Lista por GUID no disponible." : needle ? "Sin coincidencias por GUID." : "Sin bans por GUID.", !!error));
+  putRows(ipRows, $("#ip-body"), ips, ipRow, needle,
+    empty(3, error ? "Lista por IP no disponible." : needle ? "Sin coincidencias por IP." : "Sin bans por IP.", !!error));
 }
 function actionButton(action, label, key, blocked = "") {
   const perm = { ban: "players.ban", kick: "players.kick", reset: "players.reset", remove: "groups.manage", dissolve: "groups.manage" }[action];
@@ -2332,13 +2352,13 @@ function weaponStats(items, { steam, order, expanded }) {
   const options = weaponColumns.map(([key, label]) => `<option value="${key}"${key === order ? " selected" : ""}>${label}</option>`);
   const headers = weaponColumns.map(([key, label]) => `<th scope="col"${key === order ? ' aria-sort="descending"' : ""}>
     <button type="button" data-weapon-order="${key}" data-focus="weapon:${esc(steam)}:${key}">${label}</button></th>`);
-  const rows = top.map((w) => {
+  const rows = top.map((w, i) => {
     const cells = weaponColumns.map(([key, , unit]) => {
       const metric = key === "longest_kill_m" ? `<span>máx. </span>${metres(w[key])}` :
         `${reading(w[key])}<span> ${w[key] === 1 && key === "kills" ? "baja" : unit}</span>`;
       return `<td${key === order ? ' class="weapon-score"' : ""}>${metric}</td>`;
     });
-    return `<tr><td>${esc(w.name)}</td>${cells.join("")}</tr>`;
+    return `<tr${i > 4 ? ' class="weapon-more"' : ""}><td>${esc(w.name)}</td>${cells.join("")}</tr>`;
   });
   return `<div class="weapon-title">${title}<select aria-label="Ordenar armas de mayor a menor" data-focus="weapon-order:${esc(steam)}">${options.join("")}</select></div>
     <table aria-label="Armas más usadas"><thead><tr><th scope="col">Arma</th>${headers.join("")}</tr></thead>
@@ -2770,7 +2790,7 @@ function snapshotProfile(player, account) {
     </div>
     <div class="cf-status" role="status"></div>
     ${teamNotes(player, focus)}
-    <div class="profile-footer"><div>${player.steam_name ? `${icon("user")}<span>Nombre en Steam · <b>${esc(player.steam_name)}</b></span>` : ""}${shortcut}</div>${profileData(player, steam, focus)}</div>
+    <div class="profile-footer"><div class="profile-steam">${player.steam_name ? `${icon("user")}<span>Nombre en Steam · <b>${esc(player.steam_name)}</b></span>` : ""}${shortcut}</div>${profileData(player, steam, focus)}</div>
   </div>${shortcut ? '<p class="notice error cftools-error" role="alert" hidden></p>' : ""}
   ${actions ? `<div class="actions character-actions">${actions}</div>` : ""}`;
 }
@@ -4816,7 +4836,7 @@ function syncTrackedPin() {
 function playerStatus(p) {
   return p.online == null ? "Sin confirmar" : p.online ? "En línea" : "Desconectado";
 }
-const mapPlayerRows = new Map();
+const mapPlayerRows = new Map(), mapPlayerBatch = { search: null, shown: 0, observer: null };
 function mapGroupId(player) {
   return player.group_id || snapshotPlayers.get(player.steam64)?.group_id;
 }
@@ -4837,8 +4857,13 @@ function renderMapPlayers() {
   const shown = players.filter((p) => (!onlineOnly || p.online) &&
       (mapGroup ? mapGroupId(p) === mapGroup.id : !query || groupMatches(query, p.name, p.uid, mapGroupName(p))))
     .sort((a, b) => rank(a) - rank(b) || (a.name || "").localeCompare(b.name || "", "es") || String(a.uid ?? "").localeCompare(String(b.uid ?? "")));
+  // Por tandas, como las tablas. El señalado en el mapa se pinta siempre, aunque quede abajo.
+  const search = [query, onlineOnly, mapGroup?.id].join(":"), batch = mapPlayerBatch;
+  if (search !== batch.search) Object.assign(batch, { search, shown: FIRST_ROWS });
+  const marked = eventPin?.player ? shown.findIndex((p) => "player:" + p.uid === eventPin.player) : -1;
+  batch.shown = Math.max(batch.shown, marked + 1);
   const seen = new Set();
-  const rows = shown.map((p) => {
+  const rows = shown.slice(0, batch.shown).map((p) => {
     const key = "player:" + p.uid;
     seen.add(key);
     let row = mapPlayerRows.get(key);
@@ -4879,15 +4904,22 @@ function renderMapPlayers() {
   for (const key of mapPlayerRows.keys()) if (!seen.has(key)) mapPlayerRows.delete(key);
   // Reordenar solo si cambia el orden: mover un nodo le quita el foco.
   const current = Array.from(list.children);
-  if (current.length !== rows.length || rows.some((row, i) => current[i] !== row)) {
+  if (current.some((row, i) => rows[i] !== row)) {
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
     list.replaceChildren(...rows);
     recoverFocus(focused);
-  }
+  } else list.append(...rows.slice(current.length));
   list.hidden = !rows.length;
+  batch.observer ??= new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.isIntersecting)) return;
+    batch.shown += MORE_ROWS;
+    renderMapPlayers();
+  });
+  batch.observer.disconnect();
+  if (rows.length < shown.length) for (const row of [rows[Math.max(0, rows.length - ROWS_AHEAD)], rows.at(-1)]) batch.observer.observe(row);
   notice($("#map-players-status"), !state.map ? (mapMessage() || "Cargando posiciones…") : !players.length ? "Sin posiciones registradas." :
     !rows.length ? "Ningún jugador coincide con la búsqueda." :
-    query || onlineOnly ? `${number.format(rows.length)} de ${number.format(players.length)} jugadores` : "");
+    query || onlineOnly ? `${number.format(shown.length)} de ${number.format(players.length)} jugadores` : "");
 }
 function showMapLayer(layer) {
   if (layers[layer]) return;
@@ -5082,8 +5114,10 @@ function clearEventPages() {
   clearTimeout(eventSearchTimer);
   eventSearchTimer = null;
   eventHistory?.polling?.abort();
+  eventHistory?.leaving.abort();
   const filters = new URLSearchParams();
-  eventHistory = { filters, next: null, pending: [], loaded: 0, matched: 0, busy: false };
+  // `matched` es null hasta que se sabe el total; `fresh`, los que han entrado después por el sondeo.
+  eventHistory = { filters, next: null, pending: [], loaded: 0, matched: 0, fresh: 0, busy: false, leaving: new AbortController() };
   const q = $("#events-search").value.trim(), player = $("#events-player");
   if (q) filters.set("q", q);
   if (!player.hidden) filters.set("steam64", player.dataset.steam);
@@ -5184,10 +5218,11 @@ function renderEventPager() {
     page.failed === "poll" ? page.nextPoll - performance.now() : 0) / 1000);
   button.hidden = !count && !page.overflow;
   button.textContent = page.overflow || ((count === 1 ? "1 evento nuevo" : number.format(count) + " eventos nuevos") + " · Mostrar");
-  const total = number.format(page.matched);
+  const total = page.matched == null ? null : page.matched + page.fresh;
   $("#events-total").textContent = page.error && !page.loaded ? "Error al cargar eventos" :
-    page.matched === 1 ? "1 evento" : total + " eventos";
-  $("#events-loaded").textContent = page.loaded ? `Mostrando ${number.format(page.loaded)} de ${total}` +
+    total == null ? page.uncounted ? `Más de ${number.format(page.loaded)} eventos` : "Contando eventos…" :
+    total === 1 ? "1 evento" : number.format(total) + " eventos";
+  $("#events-loaded").textContent = page.loaded ? `Mostrando ${number.format(page.loaded)}` + (total == null ? "" : ` de ${number.format(total)}`) +
     (page.next == null && !count && !page.overflow ? " · Fin del historial" : "") : "";
   $("#events-pager").hidden = !page.loaded && !page.error;
   $("#events-error").textContent = page.error || "";
@@ -5223,7 +5258,7 @@ function eventFailure(page, error, operation) {
 async function requestEvents(params, signal) {
   const data = await request(serverPath("server-events?") + params, undefined, "GET", signal);
   const { events, matched, next_before: next } = data;
-  if (!Number.isInteger(matched) || !Array.isArray(events) || !(next === null || typeof next === "string")) {
+  if (!(matched === null || Number.isInteger(matched)) || !Array.isArray(events) || !(next === null || typeof next === "string")) {
     throw new Error("Respuesta de eventos incompleta.");
   }
   return data;
@@ -5247,7 +5282,7 @@ async function pollEventHistory(page) {
     } else {
       page.pending = events.slice(0, overlap).concat(page.pending);
       // matched aquí solo cuenta desde el segundo del sondeo.
-      page.matched += overlap;
+      page.fresh += overlap;
     }
     if (page.failed !== "more") {
       page.error = page.failed = null;
@@ -5260,6 +5295,17 @@ async function pollEventHistory(page) {
     page.polling = null;
     if (page === eventHistory && page.error) renderEventPager();
   }
+}
+// El total va aparte: contarlos es mirar el historial entero, y los resultados ya están a la vista.
+async function countEvents(page) {
+  const params = new URLSearchParams(page.filters);
+  params.set("until", String(page.head.t));
+  params.set("limit", "0");
+  try {
+    const { matched } = await requestEvents(params, anySignal(page.leaving.signal, AbortSignal.timeout(45000)));
+    if (page.matched === null) page.matched = matched;
+  } catch { page.uncounted = true; }
+  if (page === eventHistory) renderEventPager();
 }
 async function loadEventHistory(more = false, retry = false) {
   const page = eventHistory, panel = $("#tab-events");
@@ -5279,8 +5325,10 @@ async function loadEventHistory(more = false, retry = false) {
   try {
     const params = new URLSearchParams(page.filters);
     params.set("limit", "100");
+    params.set("count", "0");
     if (more) params.set("before", page.next);
-    const { events, categories, matched, next_before: next } = await requestEvents(params);
+    // Al buscar otra cosa se corta la petición: el panel deja de mirar lo que ya nadie espera.
+    const { events, categories, matched, next_before: next } = await requestEvents(params, anySignal(page.leaving.signal, AbortSignal.timeout(45000)));
     if (page !== eventHistory) return;
     if (more && page.next === next) throw new Error("El cursor de eventos no avanzó.");
     const first = insertEventPage(events);
@@ -5293,6 +5341,10 @@ async function loadEventHistory(more = false, retry = false) {
       }
     }
     page.next = next;
+    if (page.matched === null) {
+      if (next === null) page.matched = page.loaded + page.pending.length - page.fresh;
+      else if (!more) countEvents(page);
+    }
     if (eventRetryAt <= Date.now()) {
       page.error = page.failed = null;
       setEventCounts(categories);
@@ -5344,7 +5396,7 @@ function setupEventHistory() {
   search.oninput = () => {
     clearTimeout(eventSearchTimer);
     eventSearchTimer = null;
-    if (search.value.trim() !== (eventHistory.filters.get("q") || "")) eventSearchTimer = setTimeout(apply, 300);
+    if (search.value.trim() !== (eventHistory.filters.get("q") || "")) eventSearchTimer = setTimeout(apply, 200);
   };
   $("#events-period").onclick = ({ target }) => {
     if (!target.matches("button")) return;
@@ -6632,7 +6684,7 @@ function renderHistoryNear(h, page = 0) {
   const list = $("#history-near-list"), summary = $("#history-near summary");
   $("#history-near").hidden = false;
   const count = seconds ? `${total} ${total === 1 ? "rato" : "ratos"}` : "Sin datos";
-  put(summary, `Cerca · ${historyNearRadius} m o menos <span class="count">${count}</span>`);
+  put(summary, `Cerca · ${historyNearRadius} m o menos <span id="history-near-count" class="count">${count}</span>`);
   h.nearPage = Math.min(page, Math.max(0, Math.ceil(total / historyPageSize) - 1));
   const first = h.nearPage * historyPageSize, limit = Math.min(first + historyPageSize, total);
   const note = $("#history-near-note");

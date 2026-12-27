@@ -318,7 +318,7 @@
         </div>
         <p id="groups-online-note" class="notice warn" role="status" hidden></p>
         <div class="table-wrap" role="region" aria-label="Tabla de grupos" tabindex="0"><table aria-label="Grupos registrados">
-          <thead><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th>
+          <thead class="group-sorts"><tr><th>Grupo / Líder</th><th id="storage-column" class="num">Almacenes</th>
             <th scope="col" class="num"><button type="button" data-group-sort="member_count">Miembros</button></th>
             <th scope="col" class="num"><button type="button" data-group-sort="members_online">En línea</button></th>
             <th scope="col" class="num"><button type="button" data-group-sort="tier">Nivel</button></th>
@@ -724,7 +724,7 @@
             <span data-icon="chat"></span>NexoBot<span class="count" hidden><span id="chat-unread-nexobot"></span><span class="sr-only"> sin leer</span></span>
           </button>
         </div>
-        <div role="status" aria-atomic="true">
+        <div id="chat-notice" role="status" aria-atomic="true">
           <p id="chat-status" class="notice warn" hidden></p>
         </div>
         <div id="chat-results" role="region" aria-label="Resultados del chat" hidden>

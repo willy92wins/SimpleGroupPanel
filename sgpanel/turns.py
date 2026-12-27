@@ -24,7 +24,10 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
 from fastapi import Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.routing import APIRoute
+
+from .scan import Stop, Stopped
 
 T = TypeVar("T")
 
@@ -55,6 +58,23 @@ async def compute_in_turn(request: Request, func: Callable[..., T], /, *args: An
             return None
         return await result
     finally:
+        leaving.cancel()
+
+
+async def until_gone(request: Request, func: Callable[[Stop], T], /) -> T | None:
+    """Corre una búsqueda larga en un hilo de los de las peticiones. Si quien la pidió se va, se corta: None."""
+    stop = Stop()
+    search = asyncio.ensure_future(run_in_threadpool(func, stop))
+    leaving = asyncio.ensure_future(_leaves(request))
+    try:
+        await asyncio.wait({search, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if not search.done() and leaving.exception() is None:
+            stop.interrupt()
+        return await search
+    except Stopped:
+        return None
+    finally:
+        stop.interrupt()
         leaving.cancel()
 
 

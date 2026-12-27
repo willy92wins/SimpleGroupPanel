@@ -48,7 +48,8 @@ from ..routes.orders import actor_text
 from ..routes.state import me_payload, strip_positions
 from ..sources import mapdata
 from ..sources.serverlog import CATEGORIES
-from ..turns import ActionRoute, run_in_turn, wait_apart
+from ..scan import Stop
+from ..turns import ActionRoute, run_in_turn, until_gone, wait_apart
 from .api_agent import _bearer, token_digest
 from .cftools import BAN_ID_RE, CFTOOLS_ID_RE, BanList, CftoolsError, profile_url
 from .commands import (
@@ -2079,7 +2080,7 @@ def api_server_map_loot_tier(
 
 
 @router.get("/api/servers/{server_id}/server-events")
-def api_server_events(
+async def api_server_events(
     server_id: str,
     request: Request,
     since: float | None = None,
@@ -2090,8 +2091,9 @@ def api_server_events(
     q: str | None = None,
     steam64: str | None = None,
     before: str | None = None,
+    count: bool = True,
     principal: Principal = Depends(require_perm("map.view")),
-) -> JSONResponse:
+) -> Response:
     """Eventos del servidor, con búsqueda, filtros y paginación (BRIEF v2.2).
 
     Los parámetros nuevos son opcionales: sin ellos la página es la de 1.x y el
@@ -2100,8 +2102,11 @@ def api_server_events(
     también si su nombre lo lleva con tildes; `before` es el cursor opaco que
     devuelve `next_before` en la respuesta anterior.
 
-    `def` y no `async def`: buscar entre un millón de eventos son segundos, y en el bucle
-    pararía el panel para todos.
+    Con `count=0`, `matched` es null si para saberlo hay que contar: la página no espera al
+    recuento, que se pide aparte con `limit=0`.
+
+    Buscar entre un millón de eventos va en otro hilo, para no parar el panel, y se corta si quien
+    lo pidió se va: al escribir la letra siguiente, lo de la anterior ya no lo espera nadie.
     """
 
     def invalid(message: str) -> JSONResponse:
@@ -2141,19 +2146,24 @@ def api_server_events(
     if limit < 0:
         return invalid("limit no puede ser negativo")
     central = _central(request)
-    body = central.store.events(
-        server.id,
-        since=since,
-        until=until,
-        limit=limit,
-        category=None,
-        categories=names,
-        q=needle,
-        names=central.chatty_store.names_like(needle) if needle else (),
-        steam64=exact_steam or None,
-        before=cursor or None,
-    )
-    return JSONResponse(body)
+
+    def look(stop: Stop) -> JSONResponse:
+        return JSONResponse(central.store.events(
+            server.id,
+            since=since,
+            until=until,
+            limit=limit,
+            category=None,
+            categories=names,
+            q=needle,
+            names=central.chatty_store.names_like(needle) if needle else (),
+            steam64=exact_steam or None,
+            before=cursor or None,
+            count=count,
+            stop=stop,
+        ))
+
+    return await until_gone(request, look) or Response(status_code=499)
 
 
 # -- incidencias del servidor ------------------------------------------------
