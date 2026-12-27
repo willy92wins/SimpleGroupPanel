@@ -9,7 +9,6 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
-import threading
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
@@ -26,6 +25,9 @@ THREADS = max(1, min(4, (os.cpu_count() or 1) // 2))
 #: Leer la base como memoria ahorra una llamada a Windows por página, que era la mitad del tiempo.
 MAPPED = 1 << 40
 
+#: Cada cuántos pasos de SQLite se mira si hay que parar: unas cuantas veces por segundo.
+LOOK_EVERY = 100_000
+
 _POOL = ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="sgpanel-busquedas")
 
 
@@ -34,36 +36,36 @@ class Stopped(Exception):
 
 
 class Stop:
-    """Lo que se está mirando para alguien, para poder cortarlo desde otro hilo."""
+    """Aviso de que ya no lo espera nadie. Con `outer`, vale también el de fuera.
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._busy: list[Any] = []
+    Cada consulta lo mira de vez en cuando y se corta ella. `sqlite3.Connection.interrupt` no sirve: si llega justo antes de
+    que la consulta empiece, no hace nada, y la consulta sigue hasta el final.
+    """
+
+    def __init__(self, outer: Stop | None = None) -> None:
         self._asked = False
+        self._outer = outer
 
     def interrupt(self) -> None:
-        """Corta lo que haya en marcha, y lo que venga después no llega a empezar."""
-        with self._lock:
-            self._asked = True
-            for one in self._busy:
-                one.interrupt()
+        self._asked = True
+
+    def asked(self) -> bool:
+        return self._asked or (self._outer is not None and self._outer.asked())
 
     @contextlib.contextmanager
-    def watch(self, one: Any) -> Iterator[None]:
-        """Mientras dure, `interrupt` corta también a `one`: una conexión u otro `Stop`."""
-        with self._lock:
-            if self._asked:
-                raise Stopped
-            self._busy.append(one)
+    def watch(self, conn: Any) -> Iterator[None]:
+        """Mientras dure, lo que lea `conn` se corta si se pide, haya empezado ya o no."""
+        if self.asked():
+            raise Stopped
+        conn.set_progress_handler(self.asked, LOOK_EVERY)
         try:
             yield
         except sqlite3.OperationalError:
-            if self._asked:
+            if self.asked():
                 raise Stopped from None
             raise
         finally:
-            with self._lock:
-                self._busy.remove(one)
+            conn.set_progress_handler(None, 0)
 
 
 def by_parts(
@@ -74,34 +76,27 @@ def by_parts(
     enough: Callable[[list[T]], bool] = lambda found: False,
 ) -> list[T]:
     """Lo que da `look(conexión, trozo)` con cada trozo, en su orden. Cuando ya hay bastante, los demás no se miran."""
-    mine = Stop()
+    mine = Stop(stop)
 
-    def one(part: Part, size: int = 0) -> T:
-        conn = audit.connect(db_path)
-        try:
-            with mine.watch(conn):
-                conn.execute(f"PRAGMA mmap_size = {size}")
-                return look(conn, part)
-        finally:
-            # La conexión vuelve a las que usan todos: que no se quede con la base entera a la vista.
-            try:
-                conn.execute("PRAGMA mmap_size = 0")
-            finally:
-                conn.close()
+    def one(part: Part, mapped: bool = True) -> T:
+        # Mientras alguien tiene la base como memoria, Windows no deja recortar el fichero: conexión propia, y se cierra.
+        with contextlib.closing(audit.connect(db_path, pooled=not mapped)) as conn, mine.watch(conn):
+            if mapped:
+                conn.execute(f"PRAGMA mmap_size = {MAPPED}")
+            return look(conn, part)
 
-    with stop.watch(mine):
-        if len(parts) == 1:
-            return [one(parts[0])]
-        jobs = [_POOL.submit(one, part, MAPPED) for part in parts]
-        found: list[T] = []
-        try:
-            for part, job in zip(parts, jobs):
-                # Si los hilos están con la búsqueda de otro, no les espera: la sigue el de quien la ha pedido.
-                found.append(one(part, MAPPED) if job.cancel() else job.result())
-                if enough(found):
-                    break
-        finally:
-            for job in jobs:
-                job.cancel()
-            mine.interrupt()
-        return found
+    if len(parts) == 1:
+        return [one(parts[0], mapped=False)]
+    jobs = [_POOL.submit(one, part) for part in parts]
+    found: list[T] = []
+    try:
+        for part, job in zip(parts, jobs):
+            # Si los hilos están con la búsqueda de otro, no les espera: la sigue el de quien la ha pedido.
+            found.append(one(part) if job.cancel() else job.result())
+            if enough(found):
+                break
+    finally:
+        for job in jobs:
+            job.cancel()
+        mine.interrupt()
+    return found

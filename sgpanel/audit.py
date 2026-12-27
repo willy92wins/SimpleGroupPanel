@@ -402,14 +402,17 @@ class _PooledConnection:
         return False
 
 
-def connect(db_path: str | Path) -> sqlite3.Connection:
+def connect(db_path: str | Path, *, pooled: bool = True) -> sqlite3.Connection:
     """Conexión de `db_path` tomada del pool; `close()` la devuelve al pool.
+
+    Con `pooled=False` es una propia, y `close()` la cierra de verdad: para quien le
+    cambia algo que no debe quedarse en las de todos.
 
     Cada préstamo sale limpio (el estado de apertura y sin transacción abierta)
     y es exclusivo de quien lo tiene. `:memory:` no pasa por el pool: cada
     llamada abre una BD en memoria nueva, como `sqlite3.connect`.
     """
-    if str(db_path) == ":memory:":
+    if not pooled or str(db_path) == ":memory:":
         return cast(sqlite3.Connection, _PooledConnection(_open_raw(db_path), "", None))
     key = _db_key(db_path)
     raw: sqlite3.Connection | None = None

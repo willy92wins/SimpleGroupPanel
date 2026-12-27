@@ -237,7 +237,8 @@ def _like_any(q: str, names: Iterable[str]) -> str | None:
     if not q.isprintable() or set(q) & {'"', "\\"}:
         return None
     shape = re.compile("".join("." if char in loose else re.escape(char) for char in q), re.IGNORECASE | re.ASCII | re.DOTALL)
-    return _like(q, loose) if all(shape.search(name) for name in names) else None
+    # Se busca en la línea guardada, donde una comilla del nombre lleva su barra delante.
+    return _like(q, loose) if all(shape.search(json.dumps(name, ensure_ascii=False)) for name in names) else None
 
 
 def _within(span: Span) -> tuple[str, list[float]]:
@@ -668,14 +669,15 @@ class Store:
 
         Las filas entran casi por orden de hora: la hora de unas cuantas, repartidas, dice por dónde cortar.
         """
-        ends = conn.execute("SELECT (SELECT MIN(id) FROM server_events) AS low, (SELECT MAX(id) FROM server_events) AS high").fetchone()
+        # Uno a uno: juntos en una consulta, SQLite los busca recorriendo la tabla.
+        low, high = (conn.execute(f"SELECT IFNULL({end}(id), 0) FROM server_events").fetchone()[0] for end in ("MIN", "MAX"))
         parts, cuts = scan.THREADS * 4, set()
         for number in range(1, parts):
             row = conn.execute(
                 # Sin tope, con un servidor que dejó de mandar, esto leería lo de todos los demás.
                 "SELECT at FROM (SELECT at, server_id FROM server_events NOT INDEXED WHERE id >= ? ORDER BY id LIMIT 500) "
                 "WHERE server_id = ? LIMIT 1",
-                (ends["low"] + (ends["high"] - ends["low"]) * number // parts, server_id),
+                (low + (high - low) * number // parts, server_id),
             ).fetchone()
             if row is not None:
                 cuts.add(row["at"])
