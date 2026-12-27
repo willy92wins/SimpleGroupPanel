@@ -54,6 +54,8 @@ def unzipped_release(folder: Path) -> Path:
     guide.mkdir()
     for name in ("Caddyfile", "DEPLOY.md", "New-PanelServiceAccount.ps1"):
         shutil.copy(DEPLOY / name, guide / name)
+    shutil.copy(ROOT / "panel.example.toml", guide / "panel.example.toml")
+    shutil.copytree(ROOT / "maps" / "chernarus-loot", folder / "maps" / "chernarus-loot")
     return folder
 
 

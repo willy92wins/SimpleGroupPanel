@@ -87,6 +87,19 @@ def test_valid_section_with_token_file(tmp_path: Path) -> None:
     assert agent.results_url == "https://central.example.org/agent/v1/results"
 
 
+def test_a_token_saved_by_an_old_notepad_or_by_powershell(tmp_path: Path) -> None:
+    """La marca del Bloc de notas no es parte del token: con ella, el central contestaba 401. Lo de `>` no es UTF-8, y se dice."""
+    path = _token_file(tmp_path)
+    cfg = load_config(_toml(tmp_path, agent=_valid_agent()), env={})
+
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    assert load_agent_config(cfg, env={}).token == TOKEN
+
+    path.write_bytes(TOKEN.encode("utf-16"))
+    with pytest.raises(AgentConfigError, match="no está en UTF-8: guárdalo otra vez"):
+        load_agent_config(cfg, env={})
+
+
 def test_agent_defaults_to_loopback_and_needs_no_password(tmp_path: Path) -> None:
     """El agente no tiene usuarios: sin `auth.password_hash` y con bind loopback."""
     _token_file(tmp_path)

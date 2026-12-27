@@ -1,5 +1,6 @@
 # Copia este fichero a panel.toml y rellena los valores.
-# La contraseña se genera con: python -m sgpanel set-password
+# La contraseña se genera con: sgpanel-server.exe set-password
+# Es para el panel de un servidor. El de un central 2.0 está entero en INSTALAR-2.0.md.
 #
 # V3: dos modos de acceso ([auth] mode).
 #   mode = "password"  -> como V2: formulario de contraseña, bind 0.0.0.0 y TLS propio.
@@ -22,7 +23,7 @@ session_hours = 12             # mode = "password"
 owner_steam64 = []             # mode = "steam": uno o más; dueños irrevocables (7656119XXXXXXXXXX)
 idle_minutes = 43200           # mode = "steam": cierre por inactividad (43200 = 30 días)
 absolute_hours = 720           # mode = "steam": tope absoluto de sesión (720 = 30 días)
-emergency_link = false         # true: permite `python -m sgpanel emergency-link` (acceso de emergencia)
+emergency_link = false         # true: permite `sgpanel-server.exe emergency-link` (acceso de emergencia)
 
 [dayz]
 profile_dir = ""               # carpeta -profiles= del servidor (contiene SimpleGroup/ y los .ADM)
