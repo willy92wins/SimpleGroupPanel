@@ -647,3 +647,40 @@ El central busca lo escrito en el nombre, el Steam64 y la descripción, sin mira
 
 - **E1. Lo encontrado.** `#events-search` pide `server-events?q=…` con lo escrito tal cual. En cada fila, el jugador y la descripción llevan en un `<mark>` lo que coincide, aunque allí tenga otras mayúsculas o tildes.
 - **E2. Signos y textos ajenos.** `(2)`, `.*` o `[\` se marcan tal cual, y un nombre con `<img onerror>` sale como texto.
+
+## 20. Volver atrás (B1 a B12, `atras.cjs`)
+
+Un **paso** es cada cosa que cambia lo que se está mirando: otra sección, otro servidor, una ficha, la historia de un jugador en el mapa o una ventana.
+«Atrás» deshace el último, venga del botón o el gesto del móvil, del navegador (`history.back()`) o de `#go-back`. Un paso es una entrada del historial
+del navegador, ni más ni menos, aunque una sola pulsación cambie el servidor y la sección.
+
+No son pasos: los filtros, el orden, las páginas, las pestañas de dentro de una sección o de una ficha, la búsqueda del chat, cambiar entre terreno y mapa de
+calor, la lista de servidores del móvil, el menú de un jugador en el mapa y los avisos. Pulsar la sección en la que ya se está, tampoco.
+
+- **B1. Secciones.** De Jugadores a Mapa y a Eventos, atrás dos veces pasa por Mapa y acaba en Jugadores. Da igual cómo se llegara: pestañas, barra del
+  móvil, «Más», teclado, búsqueda de arriba o un enlace de dentro del panel. Pasar otra vez por la misma también cuenta: de Jugadores a Mapa y de nuevo a
+  Jugadores, atrás va a Mapa. Solo deshacen, en vez de añadir, los botones que ya dicen «Volver» (`#detail-back`, `#event-return`, `#social-back`).
+- **B2. Servidores.** Cambiar de servidor es un paso: atrás vuelve al de antes, en la sección en la que se estaba. Ir a otro y volver con la lista son dos.
+- **B3. Donde estaba.** Al volver a una sección, la página queda a la altura a la que se dejó, con sus filtros y su orden, y el foco vuelve a lo que se
+  pulsó si sigue ahí.
+- **B4. Fichas.** Las de jugador y grupo (`#detail`), incidencia (`#incident-detail`) y tarea (`#task-detail`). Abrir una es un paso y atrás la cierra. De una
+  a otra dentro de `#detail`, atrás vuelve a la anterior, igual que `#detail-back`. Si desde una ficha se va a otro sitio (el mapa, sus eventos, su
+  historia), atrás vuelve a la sección en la que se estaba, con esa ficha abierta.
+- **B5. Ventanas.** Las demás: «Más», la búsqueda del móvil, Salud, las de confirmar o editar, las sesiones, los avisos, los atajos, el visor de fotos y las de
+  Nexo. Atrás cierra la de encima y hace lo mismo que Esc. Si desde una se va a otro sitio, atrás no la vuelve a abrir: elegir Mapa en «Más» estando en
+  Jugadores y volver deja en Jugadores, sin «Más». La que espera una respuesta no se abre si entretanto se ha abierto otra o se ha cambiado de servidor.
+- **B6. Nunca un atrás que no haga nada.** Cerrar con la X, con Esc, pulsando fuera, al guardar o porque la ficha ya no existe deshace también su paso. Cerrar
+  con la X una ficha a la que se llegó pasando por otras dos deshace las tres.
+- **B7. La historia en el mapa.** Entrar es un paso, y comparar con otro jugador, otro. Atrás desde la historia vuelve a donde se abrió: a la ficha, si fue desde
+  ella. `#history-exit` sigue dejando el mapa a la vista, y el siguiente atrás va a lo que había antes de la historia.
+- **B8. Nexo.** Por dentro sigue como estaba, con `#social-back`. Desde su primera página, atrás va a la sección anterior.
+- **B9. El principio.** Recién abierto, el panel no añade entradas: atrás sale de la web, como en cualquier otra. Con la página recargada a medias, atrás sigue
+  yendo a la sección y al servidor anteriores; las fichas no hace falta que se abran. El navegador guarda un número limitado de entradas (50 en Chrome): al
+  llegar a la más antigua que queda, `#go-back` se apaga y lo que se haga después sigue contando.
+- **B10. Lo que ya no está.** Si lo anterior ya no se puede abrir (una ficha o un servidor que no existe, un permiso que se ha quitado), se salta y se va al
+  paso de antes. El refresco no añade ni quita pasos, y «Saltar al contenido» tampoco.
+- **B11. La flecha.** `#go-back` está en el móvil (850 px o menos), siempre en el mismo sitio y a la vista aunque la página esté bajada, sin tapar nada; mide 44 px
+  o más. Sin pasos que deshacer está desactivada (`disabled`). Su nombre dice a dónde lleva: «Volver a Jugadores», «Volver a NEXO 2» si cambia el
+  servidor. En el escritorio no sale: ahí está la del navegador.
+- **B12. Enlaces.** Los enlaces a un jugador, a Eventos y a Nexo se abren como siempre y no cambian de forma. Con el de un jugador, atrás cierra la ficha y
+  deja Jugadores. Lo que se guarda en el historial del navegador son identificadores: ni nombres ni nada escrito por el usuario.

@@ -2026,6 +2026,10 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
   }
   #mobile-nav button { flex: 1; font-size: 12px; border-radius: 0; letter-spacing: -.015em; }
   #mobile-nav .icon, #mobile-views .icon { width: 21px; height: 21px; }
+  #mobile-nav #go-back { min-width: 44px; color: var(--blue); }
+  #go-back .icon { transform: rotate(180deg); }
+  #mobile-nav #go-back:disabled { color: var(--dim); font-weight: 400; }
+  #go-back:disabled .icon { opacity: .5; }
   #mobile-nav button:focus-visible { outline-offset: -3px; }
   #mobile-nav button[aria-current], #mobile-views button[aria-current] {
     color: var(--text); background: var(--accent-bg); font-weight: 650; box-shadow: inset 0 3px var(--blue);

@@ -67,12 +67,13 @@ function query(selector) {
     el.isConnected && selector === '[data-focus="' + el.dataset.focus + '"]');
   return element(selector);
 }
-class Observer { observe() {} disconnect() {} }
+class Observer { observe() {} disconnect() {} takeRecords() { return []; } }
 const ctx = vm.createContext({
   assert, pending, URLSearchParams, AbortController, performance, setTimeout() {}, clearTimeout() {},
   CSS: {escape:s => s}, setInterval() {},
   window: { addEventListener() {} }, matchMedia: () => ({matches:false, addEventListener() {}}),
-  ResizeObserver: Observer, IntersectionObserver: Observer,
+  ResizeObserver: Observer, IntersectionObserver: Observer, MutationObserver: Observer,
+  history: { state: null, length: 1, pushState() {}, replaceState() {}, back() {}, go() {} },
   document: {
     cookie: "sgp_csrf=prueba", querySelector: query, addEventListener() {},
     body: element("body"), documentElement: element("html"), activeElement: element("body"),

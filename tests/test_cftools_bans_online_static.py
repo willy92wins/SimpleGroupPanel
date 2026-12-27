@@ -41,13 +41,13 @@ function element(id) {
   });
   return nodes.get(id);
 }
-class Observer { observe() {} disconnect() {} }
+class Observer { observe() {} disconnect() {} takeRecords() { return []; } }
 const ctx = vm.createContext({
   assert, pending, AbortController, FormData: class {}, window: { scrollTo() {}, addEventListener() {} },
   tick: () => new Promise(resolve => setImmediate(resolve)),
   document: { querySelector: element, querySelectorAll: () => [], addEventListener() {}, cookie:"" },
   matchMedia: () => ({matches:false, addEventListener() {}}),
-  ResizeObserver: Observer, IntersectionObserver: Observer,
+  ResizeObserver: Observer, IntersectionObserver: Observer, MutationObserver: Observer,
   performance: { time: 0, now() { return this.time; } },
   // Puede contestar incluso después del abort. La respuesta vieja nunca debe publicarse.
   fetch: (url, options) => new Promise(resolve => pending.push({url, ...options, reply(data, status=200) {
