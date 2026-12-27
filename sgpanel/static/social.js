@@ -186,8 +186,7 @@
     if (tag) params.set("tag", tag);
     if (alertsView) params.set("alerts", "1");
     link.hash = params;
-    if (push) history.pushState({ nexoBack: true, reportPost: fromReport ? postId : null }, "", link);
-    else history.replaceState(history.state, "", link);
+    panelHistory.setLink(link, push && { nexoBack: true, reportPost: fromReport ? postId : null });
   }
   function readLink() {
     const params = new URLSearchParams(socialLink() ? location.hash.slice(1) : "");
@@ -350,7 +349,7 @@
     if (push) {
       const card = document.activeElement?.closest("[data-post], [data-report]");
       const cardId = Number(card?.dataset.post || card?.dataset.report) || 0;
-      history.replaceState({ ...history.state, cardId, alertId: next.fromAlert || 0 }, "");
+      panelHistory.socialOrigin(cardId, next.fromAlert || 0);
     }
     const fromReport = !!queue && !!next.post;
     postId = next.post || 0;
@@ -374,21 +373,17 @@
   $("#social-mine").onclick = () => navigate({ profile: me.handle }, true);
   $("#social-reports").onclick = () => navigate({ reports: "open" }, !queue);
   $("#social-back").onclick = () => {
-    if (history.state?.nexoBack) history.back();
+    if (history.state?.nexoBack) panelHistory.back();
     else { navigate({}); root.querySelector("h1").focus(); }
   };
-  window.addEventListener("popstate", () => {
-    if (!socialLink() || !allowedView("social")) return;
-    if (!active) return switchTab("social");
-    dialog.close();
-    quoteDialog.close();
-    viewer.close();
+  function restore() {
+    if (!active) return load(true);
     readLink();
     resetPage();
     if (me) readPage();
     else load(true);
     root.querySelector("h1").focus({ preventScroll: true });
-  });
+  }
 
   function showCount(count) {
     const badge = $("#social-count");
@@ -462,7 +457,6 @@
     viewer.close();
     // Un vídeo en marcha seguiría sonando en la sección escondida. Al volver, la página se hace de nuevo.
     for (const frame of root.querySelectorAll(".web-video iframe")) frame.remove();
-    if (socialLink()) history.replaceState(null, "", location.pathname + location.search);
   }
 
   function pageUrl(path, after) {
@@ -1904,7 +1898,7 @@
     if (action) postAction(button, action, card);
   });
 
-  window.Social = { load, stop, validReceipt, startAlerts, checkAlerts, renderAlertCount, showUnread };
+  window.Social = { load, stop, restore, validReceipt, startAlerts, checkAlerts, renderAlertCount, showUnread };
   if (allowedView("social")) startAlerts();
   // El arranque de app.js puede haber elegido Nexo antes de descargar este módulo.
   if (state.tab === "social") load(true);

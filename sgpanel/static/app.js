@@ -81,6 +81,7 @@ async function loadServers(me = state.me, signal) {
     const linked = eventLink()?.get("server");
     if (servers.some((s) => s.id === linked)) id = linked;
   }
+  if (!id && !state.me) id = findServer(history.state?.panel?.server, me)?.id;
   if (!id) {
     try { id = localStorage.getItem("sgp-server"); } catch { /* Almacenamiento deshabilitado. */ }
   }
@@ -98,6 +99,7 @@ async function loadServers(me = state.me, signal) {
   }
   renderServers(me);
   globalSearch.refresh();
+  panelHistory.arrow();
   if (changed) refresh();
 }
 let pollingServers;
@@ -162,6 +164,8 @@ function selectServer(id, loadTasks = true) {
   if (mapGroup) $("#map-player-query").value = "";
   mapGroup = null;
   server = selected;
+  inbox.matchSeq++;
+  panelHistory.changed();
   try { localStorage.setItem("sgp-server", id); } catch { /* La selección sigue activa en esta página. */ }
   // Invalidar también las respuestas e imágenes que estén en vuelo, incluso entre mapas iguales.
   for (const name of ["self", "incidents", "bans", "ranking", "tasks", "lists"]) {
@@ -241,20 +245,20 @@ const viewKeys = { self: "p", social: "n", players: "j", groups: "g", map: "m", 
 const centralViews = ["sessions", "audit", "access", "social"];
 const has = (perm, me = state.me) => me?.perms.includes(perm) === true;
 const isPassword = () => !state.me.steam64 && state.me.session.idle_minutes === 0;
-function allowedView(name) {
-  if (server === panelBoard && name !== "tasks" && !centralViews.includes(name)) return false;
-  return permittedView(name);
+function allowedView(name, serverId = server?.id || null) {
+  if (serverId === panelBoard.id && name !== "tasks" && !centralViews.includes(name)) return false;
+  return permittedView(name, serverId);
 }
-function permittedView(name) {
+function permittedView(name, serverId = server?.id || null) {
   const view = views.find(([id]) => id === name);
   if (!state.me || !view) return false;
-  if (name === "social") return !!server;
-  if (name === "ranking") return !!server;
-  if (name === "tasks") return !!server && has("tasks.view");
-  if (name === "lists") return !!server && entryLists.some((list) => has(list.perm));
-  if ((name === "chat" || name === "events" || name === "chatty") && !server) return false;
+  if (name === "social") return !!serverId;
+  if (name === "ranking") return !!serverId;
+  if (name === "tasks") return !!serverId && has("tasks.view");
+  if (name === "lists") return !!serverId && entryLists.some((list) => has(list.perm));
+  if ((name === "chat" || name === "events" || name === "chatty") && !serverId) return false;
   if (name === "self") return !!state.me.steam64;
-  if (name === "groups" && state.health?.groups?.status === "absent") return false;
+  if (name === "groups" && serverId === (server?.id || null) && state.health?.groups?.status === "absent") return false;
   if (["access", "sessions"].includes(name) && isPassword()) return false;
   return has(view[3]);
 }
@@ -319,12 +323,17 @@ function configureAccount(me) {
   $("#account-role").hidden = !me.owner;
   $("#account-role").textContent = "Dueño";
   $("#my-sessions").hidden = false;
+  const saved = history.state?.panel;
   const initial = allowedView("social") && socialLink() ? "social" :
-    server === panelBoard ? "tasks" :
     allowedView("events") && restoreEventLink() ? "events" :
+    saved && saved.server === (server?.id || null) && allowedView(saved.tab) ? saved.tab :
+    server === panelBoard ? "tasks" :
     allowedView("players") ? "players" : $(".tab")?.dataset.tab;
   $("#startup-status").hidden = !!initial;
-  if (initial) switchTab(initial, initial === "tasks");
+  if (initial) {
+    switchTab(initial, initial === "tasks");
+    panelHistory.start();
+  }
   else $("#startup-status").textContent = "Tu cuenta no tiene acceso a las vistas de este panel.";
   for (const key of ["sgp-permission-message", "sgp-applied-edit"]) {
     const message = sessionStorage.getItem(key);
@@ -402,7 +411,7 @@ function renderMobileNavigation() {
     button.querySelector(".count")?.removeAttribute("id");
     return button;
   }
-  nav.replaceChildren(...quick.map(buttonFor), more);
+  nav.replaceChildren($("#go-back"), ...quick.map(buttonFor), more);
   sheet.replaceChildren(...tabs.map(buttonFor));
   syncMobileCounts();
   markMobileView();
@@ -1225,7 +1234,7 @@ function toggleGroupSort(key) {
   renderGroupRows();
 }
 function sortedGroups(groups, onlineKnown) {
-  if (!onlineKnown && groupSort?.key === "members_online") groupSort = null;
+  if (state.data && !onlineKnown && groupSort?.key === "members_online") groupSort = null;
   for (const button of $$("[data-group-sort]")) {
     const key = button.dataset.groupSort, active = groupSort?.key === key;
     button.disabled = key === "members_online" && !onlineKnown;
@@ -1313,7 +1322,7 @@ function syncGroupHistory(node, id = "") {
   if (!log || log.id !== id || log.server !== server.id) {
     clearGroupHistory(node);
     log = node.groupLog = { node, server: server.id, id, items: [], before: null };
-    node.querySelector(".group-kind").value = "";
+    if (id) node.querySelector(".group-kind").value = "";
   }
   node.hidden = false;
   if (!state.data && log.signature !== undefined) return;
@@ -2001,8 +2010,8 @@ function groupDetail(g) {
 }
 const unavailable = "No disponible";
 const validSteam = (steam) => typeof steam === "string" && /^7656119\d{10}$/.test(steam);
-function canOpenCard(steam) {
-  return validSteam(steam) && (allowedView("players") || (!server && steam === state.me?.steam64));
+function canOpenCard(steam, serverId = server?.id || null) {
+  return validSteam(steam) && (allowedView("players", serverId) || (!serverId && steam === state.me?.steam64));
 }
 function playerLink(steam, label, focus, entry, query) {
   const name = query ? eventHighlight(label, query) : esc(label || "Sin nombre");
@@ -2994,13 +3003,14 @@ function selectOwnCard() {
 }
 function previousDetail(opener) {
   const { kind, id, entry, name, back } = state.selected;
-  return { kind, id, entry, name: $("#detail-title")?.textContent || name || id, back,
+  return { kind, id, entry, name: $("#detail-title")?.textContent || name || id, back, depth: (back?.depth || 0) + 1,
     focus: opener?.dataset.focus, scroll: $("#detail").scrollTop };
 }
 function goBackDetail() {
   const previous = state.selected?.back;
   if (!previous) return;
   state.selected = previous;
+  panelHistory.changed();
   renderDetail();
   $("#detail").scrollTop = previous.scroll;
   const target = previous.focus && $("#detail [data-focus=" + CSS.escape(previous.focus) + "]");
@@ -3023,6 +3033,7 @@ function openDetail(kind, id, opener, returnFocus = opener) {
   if (opener?.matches("mark > [data-card]")) name = name.replace(/^@/, "");
   const back = switching && state.selected ? previousDetail(opener) : null;
   state.selected = { kind, id, entry, name, back };
+  panelHistory.changed();
   renderDetail();
   showDialog($("#detail"), returnFocus);
   if (switching) $("#detail-close").focus({ preventScroll: true });
@@ -3099,14 +3110,15 @@ function openIncident(item, opener) {
   inbox.actionError = "";
   $(".incident-raw").open = false;
   renderIncidentDetail(item);
+  panelHistory.changed();
   showDialog($("#incident-detail"), opener);
   $("#incident-detail").scrollTop = 0;
 }
 async function openMatchIncident(button) {
   if (!allowedView("incidents") || button.disabled) return;
-  const seq = ++inbox.matchSeq;
-  const tab = state.tab;
-  const current = () => seq === inbox.matchSeq && state.tab === tab && (tab === "chatty" || button.isConnected);
+  const seq = ++inbox.matchSeq, tab = state.tab, origin = server?.id;
+  const current = () => seq === inbox.matchSeq && state.tab === tab && server?.id === origin &&
+    !$("dialog[open]") && (tab === "chatty" || button.isConnected);
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
   try {
@@ -4991,8 +5003,8 @@ function playerProfileLink() {
 function restorePlayerLink() {
   const link = playerProfileLink();
   if (!link) return;
-  // Consumir el enlace una sola vez. Un sondeo no debe reabrir una ficha cerrada.
-  history.replaceState(history.state, "", location.pathname + location.search);
+  // El paso de Jugadores se queda con la dirección limpia, incluso si el enlace es inválido.
+  panelHistory.setLink(new URL(location.pathname + location.search, location.origin));
   const steam = link.get("steam64");
   if (!permittedView("players")) return toast(permissionMessage(), true);
   if (!validSteam(steam)) return toast("El enlace de jugador no es válido.", true);
@@ -5002,7 +5014,9 @@ function restorePlayerLink() {
   }
   if (server && server.id !== id) selectServer(id, false);
   if (state.tab !== "players") switchTab("players");
+  panelHistory.playerBase();
   openDetail("player", steam, $("#nav-players"));
+  return true;
 }
 function socialLink() {
   return new URLSearchParams(location.hash.slice(1)).get("tab") === "social";
@@ -5019,8 +5033,8 @@ function syncEventLink() {
     const params = new URLSearchParams({ tab: "events", server: server.id });
     for (const [key, value] of eventHistory.filters) params.set(key, value);
     url.hash = params;
-  } else if (eventLink()) url.hash = "";
-  if (url.href !== location.href) history.replaceState(history.state, "", url);
+  } else if (eventLink() || (state.tab !== "social" && socialLink())) url.hash = "";
+  panelHistory.setLink(url);
 }
 function restoreEventLink() {
   const link = eventLink();
@@ -5379,6 +5393,7 @@ function setupEventHistory() {
   };
   $("#event-return").onclick = () => {
     const row = eventPin.row;
+    panelHistory.undo();
     switchTab("events");
     if (!row?.isConnected) { search.focus(); return; }
     row.focus({ preventScroll: true });
@@ -5432,6 +5447,7 @@ let playerHistory = null, menuMarker = null, compareFirst = null;
 
 function markForComparison(player, announcement = "") {
   compareFirst = player;
+  panelHistory.changed();
   $("#compare-status").textContent = player ? (player.name || player.steam) + ". Elige otro jugador para comparar." : announcement;
   const bar = $("#compare-bar");
   bar.hidden = !player;
@@ -5583,6 +5599,7 @@ function exitHistory(focus = true) {
     put($("#history-key"), playerHistory.comparisonKey);
   }
   playerHistory = null;
+  panelHistory.changed();
   $("#fit-map").lastChild.data = "Encuadrar todo";
   if (!state.map) renderImageStatus();
   $("#tab-map").classList.remove("in-history");
@@ -5627,6 +5644,7 @@ function enterHistory(steam, name, opener, second) {
   }
   if (measurement) setMeasurement(null);
   playerHistory = { players, previous: { ...camera }, opener, sessions: [] };
+  panelHistory.changed();
   if (!state.map && server.world_size > 0) {
     camera.size = server.world_size;
     renderImageStatus();
@@ -7542,7 +7560,7 @@ function setupPlayerHistory() {
     const [{ steam, name }] = playerHistory.players;
     exitHistory(false);
     switchMapSide($("#map-side-tab-players"));
-    markForComparison({ steam, name });
+    markForComparison({ steam, name, history: true });
     $("#map-player-query").focus({ preventScroll: true });
     $("#compare-bar").scrollIntoView({ block: "center" });
   };
@@ -10198,6 +10216,7 @@ function publishState() {
   globalSearch.refresh();
   renderIncidentCounts();
   renderDetail();
+  panelHistory.arrow();
 }
 function updateStaleData() {
   if (state.error && state.health) {
@@ -10242,7 +10261,7 @@ async function refresh(retryImage = false) {
       refreshTimer = setTimeout(refresh, POLL_MS);
       const retryMissingImage = retryImage;
       retryImage = false;
-      const previous = state.data;
+      const previous = state.data, initial = !state.me;
       try {
         const me = await request("/api/me", undefined, "GET", signal);
         if (signal.aborted) return;
@@ -10293,7 +10312,9 @@ async function refresh(retryImage = false) {
       if (server && server !== panelBoard) loadGameClock(retryMissingImage);
       if (!state.data || state.data !== previous) publishState();
       else renderDetail();
-      restorePlayerLink();
+      // Al recuperar una sesión, Jugadores puede estar varios servidores atrás.
+      if (initial && state.data && state.tab !== "players" && history.state?.from && allowedView("players")) renderPlayers();
+      if (initial) restorePlayerLink();
       loadServerBans();
       if (!server) await refreshInventoryOrders();
       if (signal.aborted) return;
@@ -10313,8 +10334,505 @@ async function refresh(retryImage = false) {
     }
   }
 }
+// Cada entrada identifica la vista. El foco y la altura solo tienen sentido mientras vive este documento.
+const panelHistory = (() => {
+  // index sigue a la interfaz, at a la entrada que ha confirmado el navegador.
+  // Pueden diferir mientras se cierra una ventana o se salta una ficha perdida.
+  let steps = {}, index = -1, at = -1, floor = 0, flight = null, queuedBack = 0;
+  let scheduled = false, restoring = false, navigating = false, undoing = false;
+  let link, social, stopPosition;
+
+  let dialogs = [];
+  const cards = ["detail", "incident-detail", "task-detail"];
+  function track(records) {
+    for (const { target } of records) {
+      dialogs = dialogs.filter(node => node !== target);
+      if (target.open && !target.classList.contains("compact-player")) dialogs.push(target);
+    }
+  }
+  // También cubre el cierre nativo (Esc o el gesto de Android sin popstate).
+  const observer = new MutationObserver(records => { track(records); changed(); });
+  for (const dialog of $$("dialog")) observer.observe(dialog, { attributeFilter: ["open"] });
+
+  function visible() {
+    track(observer.takeRecords());
+    const view = { tab: state.tab, server: server?.id || null };
+    if (playerHistory) view.map = playerHistory.players.map(player => player.steam).join(",");
+    else if (compareFirst?.history && view.tab === "map") view.map = compareFirst.steam;
+    const dialog = dialogs.at(-1);
+    if (dialog) view.dialog = dialog.id;
+    if (dialog === $("#detail") && state.selected) {
+      view.kind = state.selected.kind;
+      view.id = state.selected.id;
+      view.depth = state.selected.back?.depth || 0;
+    }
+    if (dialog === $("#incident-detail")) view.id = inbox.detail?.id;
+    if (dialog === $("#task-detail")) view.id = taskBoard.selected;
+    return view;
+  }
+  function same(a, b) {
+    return a && JSON.stringify(a) === JSON.stringify(b);
+  }
+  function available(view, step) {
+    if (!view || (view.server ? !findServer(view.server) : server)) return false;
+    if (!allowedView(view.tab, view.server)) return false;
+    const here = view.server === (server?.id || null);
+    if (view.dialog === "detail") {
+      if (!step?.detail) return false;
+      if (view.kind === "group" ? !allowedView("groups", view.server) : !canOpenCard(view.id, view.server)) return false;
+      const snapshot = view.kind === "group" ? snapshotGroups : snapshotPlayers;
+      return !step.present || !here || !state.data || snapshot.has(view.id);
+    }
+    if (view.dialog === "incident-detail") {
+      return !!step?.incident && has("incidents.view") && (!step.incident.server_id || !!findServer(step.incident.server_id));
+    }
+    if (view.dialog === "task-detail") {
+      return !!step?.task && has("tasks.view") && (!here || !taskBoard.loaded || taskBoard.tasks.some(task => task.id === view.id));
+    }
+    return !view.dialog || document.getElementById(view.dialog)?.open;
+  }
+
+  const button = $("#go-back");
+  button.addEventListener("click", back);
+  function arrow() {
+    let i = index - 1;
+    while (i >= floor && !available(steps[i]?.view, steps[i])) i--;
+    const target = steps[i]?.view;
+    button.disabled = !target;
+    let label = "Volver";
+    if (target) {
+      const other = target.server !== (server?.id || null) && findServer(target.server);
+      const section = target.tab === "lists" ? listTitle() : views.find(([id]) => id === target.tab)[1];
+      const card = { group: "la ficha de grupo", player: "la ficha de jugador" }[target.kind] ||
+        { "incident-detail": "la incidencia", "task-detail": "la tarea" }[target.dialog];
+      label += " a " + (other ? other.name || other.id : card || (target.map ? "la historia" : section));
+    }
+    button.setAttribute("aria-label", label);
+  }
+
+  // Al cambiar de servidor se vacían estos controles. Los textos se quedan
+  // en la página, nunca se serializan en history.state.
+  const filters = {
+    players: ["#search", "#player-filter", "#players-ungrouped"],
+    groups: ["#group-query", "#groups-tier", "#groups-online", "#groups-history .group-kind"],
+    map: ["#map-player-query", "#map-players-online"],
+    bans: ["#be-search", "#cf-ban-search"],
+    ranking: ["#ranking-stat", "#ranking-search"],
+  };
+  function rememberFilters(step) {
+    const fields = filters[step.view.tab];
+    if (!fields) return;
+    step.fields = fields.map(selector => {
+      const field = $(selector);
+      return field.type === "checkbox" ? field.checked : field.value;
+    });
+    if (step.view.tab === "groups") step.sort = groupSort;
+    if (step.view.tab === "map") step.group = mapGroup?.id;
+  }
+  function restoreFilters(step) {
+    if (!step.fields) return;
+    const tab = step.view.tab;
+    filters[tab].forEach((selector, i) => {
+      const field = $(selector), value = step.fields[i];
+      if (field.type === "checkbox") field.checked = value;
+      else {
+        field.value = value;
+        if (selector === "#groups-tier" && value && !field.value) field.add(new Option(value, value, false, true));
+      }
+    });
+    if (tab === "players") state.filter = $("#search").value;
+    if (tab === "groups") groupSort = step.sort;
+    if (tab === "map") {
+      mapGroup = step.group ? { id: step.group, pending: false } : null;
+      renderMapPlayers();
+    }
+  }
+  // Las filas se reemplazan en cada refresco. Conservar su clave, nunca el subárbol.
+  function focusKey(node) {
+    if (!node || node === button) return;
+    return { ref: new WeakRef(node), id: node.id, key: node.dataset.focus };
+  }
+  function focusNode(saved) {
+    if (!saved) return;
+    const node = saved.ref.deref();
+    if (node?.isConnected) return node;
+    return (saved.id && document.getElementById(saved.id)) || (saved.key && $(`[data-focus="${CSS.escape(saved.key)}"]`));
+  }
+  function remember(event) {
+    if (index < 0 || !(event.target instanceof Element) || event.target.closest("#go-back")) return;
+    const step = steps[index];
+    step.y = scrollY;
+    if (event.type !== "keydown" || event.key.length > 1) rememberFilters(step);
+    if (step.detail && state.selected) step.detail = previousDetail(event.target.closest("[data-focus]"));
+    step.focus = focusKey(event.target.closest("button, a, input, select, [tabindex]") || document.activeElement);
+  }
+  for (const type of ["click", "keydown", "change"]) document.addEventListener(type, remember, true);
+  for (const type of ["pointerdown", "touchstart", "wheel", "keydown", "focusin", "click"]) {
+    window.addEventListener(type, () => stopPosition?.(), { capture: true, passive: true });
+  }
+  function position(step) {
+    stopPosition?.();
+    const y = step.y || 0;
+    recoverFocus(focusNode(step.focus));
+    function place() {
+      if (document.documentElement.scrollHeight - innerHeight < y - 1) return;
+      window.scrollTo(0, y);
+      stop();
+    }
+    function stop() {
+      resize.disconnect();
+      clearTimeout(timer);
+      stopPosition = null;
+    }
+    const resize = new ResizeObserver(place);
+    const timer = setTimeout(stop, 1500);
+    stopPosition = stop;
+    resize.observe(document.body);
+    place();
+  }
+
+  // El índice es absoluto. Al abrir una rama se pierde el futuro anterior y,
+  // al llenarse el historial, el navegador también expulsa entradas por abajo.
+  function trim(branch = false) {
+    const position = window.navigation?.currentEntry?.index;
+    floor = Math.max(floor, at + 1 - history.length, position >= 0 ? at - position : 0);
+    for (const i of Object.keys(steps)) {
+      if (i < floor || (branch && i > index)) delete steps[i];
+    }
+    // El historial propio de #detail también enlaza las fichas anteriores.
+    function cut(card, i) {
+      while (card?.back && i > floor) { card = card.back; i--; }
+      if (card?.back) card.back = null;
+    }
+    cut(state.selected, index);
+    for (const i of Object.keys(steps)) cut(steps[i].detail, Number(i));
+  }
+  function write(i, push) {
+    const { view, url, nexo } = steps[i];
+    const from = steps[i - 1]?.view;
+    let base = i - 2;
+    while (steps[base]?.view.dialog) base--;
+    const under = steps[base] && { index: base, panel: steps[base].view };
+    const data = { index: i, panel: view, from, under, ...nexo };
+    if (!push && location.href === url && same(history.state, data)) return true;
+    try {
+      if (push) history.pushState(data, "", url);
+      else history.replaceState(data, "", url);
+      at = i;
+      steps[i].unsaved = false;
+      return true;
+    } catch (error) {
+      if (error.name !== "SecurityError") throw error;
+      steps[i].unsaved = true;
+      // Safari limita las escrituras. La vista ocupa la entrada actual hasta
+      // que vuelva a ser posible escribir, sin inventar un paso de navegador.
+      return false;
+    }
+  }
+
+  function cancelFlight() {
+    clearTimeout(flight?.timer);
+    flight = null;
+  }
+  function restart() {
+    cancelFlight();
+    queuedBack = 0;
+    const step = steps[index];
+    index = floor = at;
+    steps = { [index]: step };
+    trim();
+    write(index, false);
+    arrow();
+  }
+  // Un único salto en vuelo, incluidos los que pasan de largo una ficha.
+  // sync indica que la interfaz ya ha hecho el cambio y solo falta la URL.
+  function jump(delta, sync = false) {
+    flight = { sync, timer: setTimeout(restart, 1000) };
+    if (delta === -1 && !sync) history.back();
+    else history.go(delta);
+  }
+  function back() {
+    if (flight) queuedBack++;
+    else if (!button.disabled) jump(-1);
+  }
+  function settled() {
+    arrow();
+    if (queuedBack && !button.disabled) { queuedBack--; back(); }
+    else queuedBack = 0;
+  }
+  function flush() {
+    if (flight) return arrow();
+    if (at > index) {
+      arrow();
+      return jump(index - at, true);
+    }
+    // pushState de otro componente no emite eventos. Usar su hueco en
+    // lugar de dejar una entrada sin dueño entre dos pasos del panel.
+    if (at < index && !history.state?.panel && !steps[at]?.unsaved) {
+      at++;
+      trim(true);
+    }
+    if (at === index || steps[at]?.unsaved) write(at, false);
+    while (at < index) {
+      if (!write(at + 1, true)) {
+        steps[at] = steps[index];
+        steps[at].unsaved = true;
+        index = at;
+        trim(true);
+        break;
+      }
+      trim(true);
+    }
+    settled();
+  }
+
+  function commit(external = false) {
+    scheduled = false;
+    const view = visible(), last = steps[index], was = last.view;
+    const destination = navigating && cards.includes(was.dialog);
+    const undo = undoing;
+    navigating = undoing = false;
+    const url = link || location.href, pushSocial = social;
+    link = social = null;
+    if (!external && !pushSocial && same(was, view)) {
+      if (last.url === url) return;
+      last.url = url;
+      return flush();
+    }
+    stopPosition?.();
+    const replacingBack = flight && !flight.sync;
+    if (replacingBack) flight.sync = true;
+    const closed = was.dialog && !document.getElementById(was.dialog).open;
+    const lost = was.tab === "groups" && !permittedView("groups") && was.server === view.server;
+    const leaving = destination || was.tab !== view.tab || was.server !== view.server || was.map !== view.map;
+    const dismiss = closed && !cards.includes(was.dialog);
+    const exit = !destination && was.map && !view.map && view.tab === "map" && was.server === view.server && !view.dialog;
+    // Solo deshacer un cierre o un Volver explícito. Elegir A tras A → B
+    // añade otro A, tanto en el selector de servidor como en las secciones.
+    if (lost) {
+      while (steps[index - 1]?.view.tab === "groups" && steps[index - 1].view.server === was.server) index--;
+    }
+    if (closed && !leaving && !pushSocial) {
+      while (steps[index - 1]?.view.dialog && !document.getElementById(steps[index - 1].view.dialog).open) index--;
+    }
+    if (exit) {
+      while (steps[index - 1]?.view.map && !steps[index - 1].view.dialog) index--;
+    }
+    const previousCard = view.dialog === "detail" && view.depth < was.depth;
+    const uncompare = was.map?.includes(",") && view.map && !view.map.includes(",");
+    const returning = undo || lost || exit || previousCard || uncompare || (closed && !leaving);
+    if (!external && !pushSocial && returning && same(steps[index - 1]?.view, view)) {
+      index--;
+    } else {
+      const replace = replacingBack || lost || dismiss || exit || (closed && !leaving && !view.dialog);
+      if (external || !replace) index++;
+      const nexo = pushSocial || (view.tab === "social" && was.tab === "social" && last.nexo);
+      const step = steps[index] = { view, url, nexo };
+      if (view.dialog === "detail") {
+        step.detail = previousDetail();
+        step.opener = focusKey($("#detail").opener);
+        step.present = view.kind === "group" ? snapshotGroups.has(view.id) : snapshotPlayers.has(view.id);
+      }
+      if (view.dialog === "incident-detail") step.incident = inbox.detail;
+      if (view.dialog === "task-detail") step.task = taskBoard.tasks.find(task => task.id === view.id);
+    }
+    flush();
+  }
+  function changed(destination = false) {
+    if (index < 0 || restoring) return;
+    navigating ||= destination;
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => { if (scheduled) commit(); });
+  }
+  function undo() {
+    undoing = true;
+    changed();
+  }
+  function socialData(data) {
+    if (!data || data.panel?.tab !== "social") return;
+    const { nexoBack, reportPost, cardId, alertId } = data;
+    return { nexoBack, reportPost, cardId, alertId };
+  }
+  function socialOrigin(cardId, alertId) {
+    // Un aviso abierto desde otra sección ya ha preparado la lista de avisos.
+    // Confirmarla antes de que la publicación cambie de nuevo la dirección.
+    if (scheduled) commit();
+    const step = steps[index];
+    if (step.view.tab !== "social" || step.view.dialog) return;
+    step.nexo = { ...step.nexo, cardId, alertId };
+    if (!flight) write(index, false);
+  }
+  function setLink(url, push) {
+    link = url.href;
+    if (push) social = push;
+    changed();
+  }
+  function playerBase() {
+    const url = new URL(location.pathname + location.search, location.origin);
+    setLink(url);
+    // Si ya estábamos en Jugadores, el hash nuevo es la propia ficha.
+    // En otro caso se reserva primero su base para que Atrás la cierre.
+    if (at === index || !same(steps[index].view, visible())) {
+      commit(at !== index);
+      setLink(url);
+    }
+  }
+  function openHash() {
+    // El navegador ya añadió una entrada. Se numera incluso si la sección
+    // sigue siendo la misma. Los enlaces sin destino se deshacen aquí.
+    at++;
+    trim(true);
+    if (socialLink() && allowedView("social")) {
+      if (state.tab === "social") {
+        window.Social.restore();
+        social = { nexoBack: true };
+      } else switchTab("social");
+      commit(true);
+    } else if (eventLink() && permittedView("events") && servers.some(s => s.id === eventLink().get("server"))) {
+      selectServer(eventLink().get("server"), false);
+      resetEventFilters();
+      restoreEventLink();
+      switchTab("events");
+      commit(true);
+    } else if (!restorePlayerLink()) {
+      scheduled = false;
+      link = null;
+      // Puede haber más entradas ajenas debajo. El primer estado del panel
+      // que llegue decide el destino, no un índice calculado desde el hash.
+      jump(-1);
+    }
+  }
+  function neighbors(data) {
+    if (data?.under && data.under.index >= floor) steps[data.under.index] ||= { view: data.under.panel };
+    if (data?.from && data.index > floor) steps[data.index - 1] ||= { view: data.from };
+  }
+  function start() {
+    const old = history.state;
+    index = at = old?.panel ? old.index : 0;
+    trim();
+    neighbors(old);
+    const view = visible();
+    steps[index] = { view, url: link || location.href, nexo: socialData(old) };
+    link = null;
+    if (index > floor && old?.panel && !same(old.panel, view) &&
+        (same(old.from, view) || (old.panel.dialog && old.from?.dialog))) return jump(-1);
+    flush();
+  }
+  function closeAbove(view) {
+    closePlayerMenu();
+    for (const dialog of dialogs.slice().reverse()) {
+      if (dialog.id === view.dialog) break;
+      if (!dialog.open) continue;
+      if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+      if (dialog.open) return false;
+    }
+    return true;
+  }
+  function restoreCard(view, step) {
+    const opener = focusNode(steps[index - 1]?.focus);
+    if (view.dialog === "detail") {
+      const current = state.selected;
+      if ($("#detail").open && current?.id === view.id && current.kind === view.kind) return;
+      if ($("#detail").open && current?.back?.id === view.id) return goBackDetail();
+      const previous = step.detail;
+      $("#detail").append($("#detail-body"));
+      state.selected = { ...previous };
+      renderDetail();
+      showDialog($("#detail"), focusNode(step.opener) || opener);
+      $("#detail").scrollTop = previous.scroll;
+      if (view.kind === "player") loadCard(state.selected);
+    } else if (view.dialog === "incident-detail" && !$("#incident-detail").open) {
+      const current = inbox.rows.find(item => item.server_id === step.incident.server_id && incidentKey(item) === incidentKey(step.incident));
+      openIncident(current || step.incident, opener);
+    } else if (view.dialog === "task-detail" && !$("#task-detail").open) {
+      // La tarea necesita las columnas y permisos del tablero de destino.
+      if (taskBoard.loaded) taskBoard.openResult(taskBoard.tasks.find(item => item.id === view.id));
+      else loadView("tasks").then(() => {
+        if (steps[index] !== step || state.tab !== "tasks" || server?.id !== view.server || $("dialog[open]")) return;
+        const task = taskBoard.tasks.find(item => item.id === step.task.id);
+        if (task && allowedView("tasks")) taskBoard.openResult(task);
+        else if (index > floor) back();
+        else changed();
+      });
+    }
+  }
+  function restore(view, step, was) {
+    const changedServer = view.server !== (server?.id || null);
+    if (changedServer) selectServer(view.server, false);
+    if (!view.dialog || changedServer || state.tab !== view.tab) restoreFilters(step);
+    if (view.tab === "events" && eventLink()) {
+      const params = eventLink();
+      params.delete("tab");
+      params.delete("server");
+      if (String(params) !== String(eventHistory.filters)) {
+        resetEventFilters();
+        restoreEventLink();
+        if (!changedServer && state.tab === "events") loadEventHistory();
+      }
+    }
+    if (changedServer || state.tab !== view.tab) switchTab(view.tab, view.dialog !== "task-detail" || taskBoard.loaded);
+    else if (view.tab === "social" && !was.dialog && !view.dialog) window.Social.restore();
+    if (compareFirst?.history) markForComparison(null);
+    if (view.map !== was.map || (view.map && !playerHistory)) {
+      if (!view.map) exitHistory(false);
+      else {
+        const [first, second] = view.map.split(",").map(steam => ({ steam, name: snapshotPlayers.get(steam)?.name }));
+        enterHistory(first.steam, first.name, focusNode(steps[index - 1]?.focus), second);
+      }
+    }
+    restoreCard(view, step);
+    position(step);
+  }
+  window.addEventListener("popstate", ({ state: data }) => {
+    if (index < 0) return;
+    const sync = flight?.sync, moving = !!flight;
+    cancelFlight();
+    if (!data?.panel) {
+      // Un salto puede atravesar una entrada anterior a este controlador.
+      if (moving) return jump(-1, sync);
+      return openHash();
+    }
+    at = data.index;
+    if (at < floor) floor = 0; // Un popstate tardío prueba que aún había historial.
+    trim();
+    neighbors(data);
+    if (sync) return flush();
+    const was = steps[index].view;
+    const view = steps[at]?.view || data.panel;
+    const valid = available(view, steps[at]);
+    if (!valid && at > floor) return jump(-1);
+    if (!closeAbove(view)) return jump(index - at, true);
+    index = at;
+    const step = steps[index] ||= { view };
+    if (step.unsaved) write(index, false);
+    else {
+      step.url = location.href;
+      step.nexo = socialData(data);
+    }
+    restoring = true;
+    try {
+      if (valid) restore(view, step, was);
+      else {
+        step.view = visible();
+        write(index, false);
+      }
+    } finally {
+      track(observer.takeRecords());
+      restoring = false;
+      link = social = null;
+      settled();
+    }
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted && flight) restart();
+  });
+  return { start, changed, undo, setLink, socialOrigin, back, arrow, playerBase };
+})();
+
 function switchTab(name, load = true) {
   if (!allowedView(name)) return;
+  panelHistory.changed(true);
   if (name !== "map") {
     if (state.tab === "map") {
       cancelMapRead();
@@ -10733,8 +11251,11 @@ function setupConsole() {
   });
 }
 function setup() {
-  window.addEventListener("hashchange", () => {
-    if (state.me) restorePlayerLink();
+  history.scrollRestoration = "manual";
+  $("a.skip").addEventListener("click", event => {
+    event.preventDefault();
+    $("#workspace").focus({ preventScroll: true });
+    $("#workspace").scrollIntoView();
   });
   $("#entry-lists").addEventListener("click", cftoolsAction);
   $("#cf-ban-body").addEventListener("click", cftoolsAction);
@@ -12269,7 +12790,7 @@ const taskBoard = (() => {
   };
 
   return { reset, load, schedule, canLoad, prepareSearch, openResult, showMatches, startMentions, checkTaskMentions, renderMentionCount,
-    get tasks() { return data?.tasks || []; } };
+    get loaded() { return !!data; }, get selected() { return selected; }, get tasks() { return data?.tasks || []; } };
 })();
 
 setup();
