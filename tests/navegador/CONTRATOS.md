@@ -650,15 +650,20 @@ El central busca lo escrito en el nombre, el Steam64 y la descripción, sin mira
 
 El central filtra también por zona: `x`, `z` y `radius`, los tres juntos y en metros, dejan los eventos de ese círculo del mapa. Los que no llevan posición no salen.
 
-- **E3. Cerca de un punto.** En «Filtros» hay dos campos: `#events-near` (coordenadas, texto) y `#events-radius` (metros; 200 de entrada). El primero entiende lo mismo que «Ir a
-  coordenadas» del mapa: `1234, 5678`, `1234 / 5678`, `X 1234 · Z 5678` o `<1234.5, 5678.1, 300.2>`. Al confirmar cualquiera de los dos, la petición lleva `x`, `z` y `radius` con los demás filtros,
-  también al contar, al cargar más y en el sondeo, y `#events-total` dice dónde: «12 eventos a menos de 200 m de 1234, 5678».
-- **E4. Desde una fila.** Junto a cada posición, un botón `.event-near`, «Solo cerca de aquí», pone ahí las coordenadas de ese evento, con el radio que haya, y filtra. Sale también con una
-  zona ya puesta: pasa a la nueva. No es un paso de «Volver».
-- **E5. Lo que no vale.** Con unas coordenadas que no se entienden, o con coordenadas y un radio vacío, cero o negativo, no se pide nada: `#events-total` dice «Revisa los filtros» y la tabla,
-  qué hay que escribir. El radio solo, sin coordenadas, no filtra, sea el que sea.
-- **E6. Es un filtro más.** Cuenta como uno en «Filtros · 1 activo». «Limpiar filtros» vacía las coordenadas y vuelve a 200 m; sin nada puesto, y con los 200 de entrada, sigue desactivado.
-  «Copiar enlace» lleva los tres datos y abrirlo pone los dos campos. Si en el enlace falta uno o no vale, no se pone la zona, y el resto sí.
+- **E3. Cerca de un punto.** En «Filtros» hay dos campos: `#events-near` (coordenadas, texto) y `#events-radius` (metros; 200 de entrada). El primero entiende
+  lo mismo que «Ir a coordenadas» del mapa: `1234, 5678`, `1234 / 5678`, `X 1234 · Z 5678` o `<1234.5, 5678.1, 300.2>`. Se filtra al escribir o pegar, como en
+  el buscador, sin tener que confirmar, y borrar las coordenadas quita la zona. La petición lleva `x`, `z` y `radius` con los demás filtros, también al contar,
+  al cargar más y en el sondeo, y `#events-total` dice dónde: «12 eventos a menos de 200 m de 1234, 5678»; mientras cuenta, «Contando eventos a menos de 200 m
+  de 1234, 5678…». Si no hay ninguno, la tabla recuerda que los que no llevan posición no salen.
+- **E4. Desde una fila.** Junto a cada posición, un botón `.event-near`, «Solo cerca de aquí», pone ahí las coordenadas de ese evento, con el radio que haya, y
+  filtra. Un radio que no vale vuelve a 200: en el móvil los filtros están plegados y el error no se vería. Sale también con una zona ya puesta: pasa a la
+  nueva. No es un paso de «Volver».
+- **E5. Lo que no vale.** Con unas coordenadas que no se entienden, o con coordenadas y un radio vacío, cero o negativo, no se pide nada: `#events-total` dice
+  «Revisa los filtros» y la tabla, qué hay que escribir. Eso, al confirmar (Intro o salir del campo): a medio escribir, la lista sigue como estaba. Buscar texto
+  con una fecha a medias también lo dice. El radio solo, sin coordenadas, no filtra, sea el que sea.
+- **E6. Es un filtro más.** Cuenta como uno en «Filtros · 1 activo». «Limpiar filtros» vacía las coordenadas y vuelve a 200 m; sin nada puesto, y con los 200 de
+  entrada, sigue desactivado. «Copiar enlace» lleva los tres datos y abrirlo pone los dos campos. Si en el enlace falta uno o no vale, no se pone la zona, y el
+  resto sí. Las coordenadas van a 10 cm.
 
 ## 20. Volver atrás (B1 a B12, `atras.cjs`)
 

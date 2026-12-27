@@ -2197,8 +2197,7 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
   #events-filters:not([open]) .event-options { display: none; }
   .event-options { order: 4; flex: 1 0 100%; gap: 7px; }
   .event-options > * { flex: 1 1 100%; }
-  #events-query .field { flex: 1 0 100%; display: grid; grid-template-columns: 44px minmax(0, 1fr); }
-  #events-query .event-area .field { grid-template-columns: 90px minmax(0, 1fr); }
+  #events-query .field { flex: 1 0 100%; display: grid; grid-template-columns: 90px minmax(0, 1fr); }
   #events-radius { width: 100%; }
   #events-sets button, #events-period button { min-height: 32px; padding-inline: 5px; }
   #events-categories .preset span { min-height: 32px; padding-inline: 6px; }
@@ -2218,8 +2217,8 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
   #events-body td:nth-child(6) { grid-area: 1 / 4; }
   .event-location { gap: 2px; }
   .event-actor { gap: 8px; }
-  .event-near, .event-only, .event-point, .event-copy { min-height: 32px; }
-  .event-near, .event-only, .event-copy { width: 30px; }
+  .event-only, .event-point, .event-copy { min-height: 32px; }
+  .event-only, .event-copy { width: 30px; }
   .event-actor .row-link { padding-block: 6px; }
   #events-pager .meta { flex: 1 1 140px; }
   #events-error { flex-basis: 100%; }

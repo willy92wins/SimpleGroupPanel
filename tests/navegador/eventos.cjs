@@ -1,6 +1,6 @@
 // Prueba de navegador de la parte 19 de CONTRATOS.md: buscar en Eventos, también por zona (E1 a E6).
 "use strict";
-const { bench, ANA } = require("./banco.cjs");
+const { bench, ANA, HANG } = require("./banco.cjs");
 const EVENTS = "GET /api/servers/nexo-1/server-events", XSS = '<img src=x onerror="window.__xss=1">';
 
 // Un central de mentira con `total` eventos, uno cada 10 m hacia el este desde 1234, 5678. Uno de cada cinco, sin posición. Filtra la zona como el de verdad.
@@ -72,17 +72,31 @@ bench("EVENTOS (E1 a E6)", async ({ open, part }) => {
     check(await p.until(async () => await rows(p) === 100), `al entrar hay ${await rows(p)} eventos y deberían ser 100`);
     check(last(p) === "— — —", `sin zona se ha pedido «${last(p)}»`);
     check(await page.inputValue("#events-radius") === "200", `el radio de entrada es «${await page.inputValue("#events-radius")}» y debería ser 200`);
+    const enter = async (...field) => { await put(p, ...field); await p.advance(400, 100); };
     for (const [typed, want] of [["1234, 5678", "1234 5678 200"], ["X 1300 · Z 5678", "1300 5678 200"], ["1290 / 5678", "1290 5678 200"], ["<1234.5, 5678.1, 300.2>", "1234.5 5678.1 200"]]) {
-      await put(p, "#events-near", typed);
+      await enter("#events-near", typed);
       check(await p.until(() => last(p) === want, 4000), `con «${typed}» se pide «${last(p)}» y debería ser «${want}» (x, z y radio)`);
     }
-    await put(p, "#events-near", "1234, 5678"); await put(p, "#events-radius", "50", "Tab");
+    await enter("#events-near", "1234, 5678"); await enter("#events-radius", "50", "Tab");
     check(await p.until(async () => await total(p) === "5 eventos a menos de 50 m de 1234, 5678", 4000), `dice «${await total(p)}» y debería decir «5 eventos a menos de 50 m de 1234, 5678»`);
     check(await rows(p) === 5, `en la lista hay ${await rows(p)} eventos y deberían ser 5`);
-    await put(p, "#events-radius", "5");
+    await enter("#events-radius", "5");
     check(await p.until(async () => await total(p) === "1 evento a menos de 5 m de 1234, 5678", 4000), `dice «${await total(p)}» y debería decir «1 evento a menos de 5 m de 1234, 5678»`);
+    // Al escribir, sin confirmar. A medias, la lista sigue como estaba; al borrarlo, vuelve entera.
+    const typing = async (id, value, ms = 700) => { await page.fill(id, value); await p.advance(ms, 100); };
+    await typing("#events-near", "1300, 5678"); await typing("#events-radius", "30.5");
+    check(last(p) === "1300 5678 30.5" && await total(p) === "4 eventos a menos de 30,5 m de 1300, 5678", `al escribir, sin confirmar, se pide «${last(p)}» y dice «${await total(p)}»`);
+    const before = asked(p).length;
+    await typing("#events-near", "1300,"); await typing("#events-near", "cerca");
+    check(asked(p).length === before && await rows(p) === 4 && /^4 eventos/.test(await total(p)), `a medio escribir, la lista debería seguir igual; dice «${await total(p)}»`);
+    await typing("#events-near", "");
+    check(await p.until(async () => await rows(p) === 100, 4000) && last(p) === "— — —", `al borrar las coordenadas debería salir todo otra vez; dice «${await total(p)}»`);
+    check(await page.locator("#events-clear").isDisabled(), "al borrar las coordenadas, «Limpiar filtros» debería quedar desactivado");
+    await typing("#events-near", "90000, 90000");
+    const nothing = await page.locator("#events-body").innerText();
+    check(/posición/.test(nothing), `sin nada en la zona, la tabla dice «${nothing}» y debería recordar que los que no llevan posición no salen`);
     // Con lo demás, al contar, al cargar más y en el sondeo.
-    await put(p, "#events-radius", "3000"); await page.fill("#events-search", "evento"); await p.advance(400, 100);
+    await enter("#events-near", "1234, 5678"); await enter("#events-radius", "3000"); await page.fill("#events-search", "evento"); await p.advance(400, 100);
     check(await p.until(async () => /^241 eventos a menos de 3\.?000 m de 1234, 5678$/.test(await total(p)), 4000), `con 241 en la zona dice «${await total(p)}»`);
     await page.click("#events-more"); await p.until(async () => await rows(p) === 200, 4000); await p.advance(17000);
     const wide = asked(p).filter((q) => q.get("q") === "evento"), kinds = { página: (q) => q.get("count") === "0" && !q.has("before"),
@@ -91,6 +105,15 @@ bench("EVENTOS (E1 a E6)", async ({ open, part }) => {
       const found = wide.filter(is).map(zone);
       check(found.length && found.every((z) => z === "1234 5678 3000"), `${kind}: con zona y texto se ha pedido «${found.join(" | ") || "nada"}»`);
     }
+    await p.close();
+  });
+
+  await part("E3 · mientras cuenta", async (check) => {
+    const all = central(400), p = await open({ answers: { [EVENTS]: (call) => call.url.searchParams.get("limit") === "0" ? HANG : all(call) } });
+    await p.tab("events");
+    await put(p, "#events-near", "1234, 5678"); await put(p, "#events-radius", "2000");
+    const want = /^Contando eventos a menos de 2\.?000 m de 1234, 5678…$/;
+    check(await p.until(async () => want.test(await total(p)), 4000), `mientras cuenta dice «${await total(p)}»`);
     await p.close();
   });
 
@@ -114,6 +137,15 @@ bench("EVENTOS (E1 a E6)", async ({ open, part }) => {
     await near("evento 1").click();
     check(await p.until(() => last(p) === "1244 5678 25", 4000), `con una zona puesta, el botón de otra fila pide «${last(p)}» y debería pedir «1244 5678 25»`);
     check(await page.evaluate(() => history.length) === steps, "filtrar por zona no es un paso de «Volver»");
+    // Con el cursor todavía en el radio: recién escrito, vacío y negativo. El clic no se pierde, y el que no vale vuelve a 200.
+    for (const [radius, row, want] of [["15", 2, "1254 5678 15"], ["", 3, "1264 5678 200"], ["-3", 1, "1244 5678 200"]]) {
+      await page.fill("#events-radius", radius);
+      if (radius === "15") await p.until(() => last(p) === "1244 5678 15", 4000);
+      await p.until(async () => /^\d/.test(await total(p)));
+      await near("evento " + row).click();
+      check(await p.until(() => last(p) === want, 4000), `con «${radius}» en el radio, el botón de otra fila pide «${last(p)}» y debería pedir «${want}»`);
+      await p.until(async () => /^\d/.test(await total(p)));
+    }
     await p.close();
   });
 
@@ -135,6 +167,10 @@ bench("EVENTOS (E1 a E6)", async ({ open, part }) => {
     for (const value of ["0", "-5", ""]) await bad("#events-radius", value, /radio/i);
     await put(p, "#events-near", "");
     check(await p.until(async () => await rows(p) === 20, 4000) && last(p) === "— — —", `sin coordenadas, un radio vacío no debería filtrar ni dar error: dice «${await total(p)}»`);
+    // Con una fecha a medio poner, el buscador no se queda callado.
+    await page.focus("#events-since"); await page.keyboard.type("12");
+    await page.fill("#events-search", "evento 1");
+    check(await p.until(async () => await total(p) === "Revisa los filtros", 3000), `al buscar con una fecha a medias dice «${await total(p)}» y debería decir «Revisa los filtros»`);
     await p.close();
   });
 
@@ -157,11 +193,13 @@ bench("EVENTOS (E1 a E6)", async ({ open, part }) => {
     await p.close();
     // El enlace tal cual, con decimales y con un dato que no vale o que falta.
     const good = [[link, "1234, 5678 | 40.5", "1234 5678 40.5"], [link.replace("x=1234", "x=1234.5"), "1234.5, 5678 | 40.5", "1234.5 5678 40.5"]];
-    const bad = [["x=1234", "x=abc"], ["radius=40.5", "radius=-1"], ["&radius=40.5", ""]].map(([part, other]) => [link.replace(part, other) + "&q=evento", " | 200", "— — —"]);
-    for (const [hash, text, want] of [...good, ...bad]) {
+    const bad = [["x=1234", "x=abc"], ["x=1234", "x=1234,5678"], ["radius=40.5", "radius=-1"], ["&radius=40.5", ""]].map(([part, other]) => [link.replace(part, other) + "&q=evento", " | 200", "— — —"]);
+    // Con tres decimales, el campo lo volvería a leer como doce mil: se redondea.
+    good.push([link.replace("x=1234", "x=12.345"), "12.3, 5678 | 40.5", "12.3 5678 40.5", link.replace("x=1234", "x=12.3")]);
+    for (const [hash, text, want, stays = hash] of [...good, ...bad]) {
       const other = await open({ hash, answers: { [EVENTS]: central(20) } });
       await other.until(async () => /^\d/.test(await total(other)));
-      const now = await other.page.evaluate(() => location.hash), kept = want === "— — —" ? hash.replace(/&(x|z|radius)=[^&]*/g, "") : hash;
+      const now = await other.page.evaluate(() => location.hash), kept = want === "— — —" ? hash.replace(/&(x|z|radius)=[^&]*/g, "") : stays;
       check(await fields(other) === text, `el enlace «${hash}» deja los campos en «${await fields(other)}» y debería dejarlos en «${text}»`);
       check(last(other) === want, `el enlace «${hash}» pide «${last(other)}» y debería pedir «${want}»`);
       if (hash.includes("q=evento")) check(asked(other).at(-1).get("q") === "evento", "un dato malo de la zona no debería quitar los demás filtros del enlace");
@@ -182,14 +220,17 @@ bench("EVENTOS (E1 a E6)", async ({ open, part }) => {
       const bars = [document.documentElement, document.querySelector("#tab-events .table-wrap")].some((m) => m.scrollWidth > m.clientWidth);
       return !cut && !bars && box.left >= 0 && box.right <= innerWidth;
     });
-    const spot = button.locator("xpath=ancestor::tr").locator(".event-point"), height = (await button.boundingBox()).height;
+    const spot = button.locator("xpath=ancestor::tr").locator(".event-point"), size = await button.boundingBox();
     check(await fits(button), "el botón no cabe en la pantalla");
-    check(height >= 32, `el botón mide ${height} px de alto y deberían ser 32 o más`);
+    check(size.width >= 40 && size.height >= 40, `el botón mide ${size.width} × ${size.height} px y debería ser de 40 × 40 o más`);
     check(await fits(spot) && (await spot.innerText()).trim() === "1254, 5678", `la posición no cabe: «${await spot.innerText()}»`);
     await button.tap();
     check(await p.until(async () => (await total(p)).endsWith("eventos a menos de 200 m de 1254, 5678"), 4000), `dice «${await total(p)}»`);
     check(await fits(page.locator("#events-total")), "el rótulo de la lista no cabe en la pantalla");
     check(!await page.evaluate(() => document.activeElement?.matches("input")), "al pulsar el botón no debería abrirse el teclado");
+    await page.locator("#events-filters summary").tap();
+    const lefts = await page.locator("#events-query .field input").evaluateAll((all) => all.map((n) => Math.round(n.getBoundingClientRect().left)));
+    check(lefts.length === 4 && new Set(lefts).size === 1, `los campos empiezan a ${lefts.join(", ")} px y deberían quedar alineados`);
     await p.close();
   });
 });
