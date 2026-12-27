@@ -34,7 +34,7 @@ Hoy un cambio tarda en verse hasta 15 s más de lo necesario, y una petición qu
 - **R6. Mapa.** `/map` trae `live: true|false` en cada jugador. En vivo: la etiqueta del marcador y la lista lateral dicen «En vivo», sin «Último registro hace…». Si no: «hace X»
   con `age_seconds`. La nota de las capas ya no puede decir que todos van con la última posición ADM.
 - **R7. Ligero.** Un refresco no repinta lo que no está a la vista: con otra sección abierta, las tablas de Jugadores y de Grupos no se tocan, y al abrirlas salen ya con lo último. Si lo que llega es igual
-  que lo que hay, no se repinta nada. La lista de Jugadores sale de 200 en 200, y un refresco o una tecla del buscador solo hacen las filas que se ven. En el mapa y en su lista lateral
+  que lo que hay, no se repinta nada. La lista de Jugadores sale por tandas (parte 21, R2), y un refresco o una tecla del buscador solo hacen las filas que se ven. En el mapa y en su lista lateral
   solo se tocan los jugadores que han cambiado. Un texto que cambia (la hora, la antigüedad de la foto, dónde está alguien) cambia de letras, pero no de nodo: quitarlo y poner otro obliga a repasar los
   estilos de toda la página. Por lo mismo, el tema va en `data-theme` de `<html>` y no en una regla que mire dentro de la página. Con el chat abierto, lo que hay sin leer en el otro
   canal se pide como mucho cada diez segundos, y no con cada petición de mensajes.

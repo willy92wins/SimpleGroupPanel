@@ -11276,7 +11276,7 @@ const globalSearch = (() => {
 })();
 
 function setupConsole() {
-  $$(".view > .card > .table-wrap table").forEach(prepareTable);
+  for (const table of $$(".view > .card > .table-wrap table")) prepareTable(table);
   const themes = $$(".theme-switch input"), enabled = $("#shortcuts-enabled");
   function showPreferences() {
     document.documentElement.dataset.theme = $(".theme-switch input:checked").value;
