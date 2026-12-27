@@ -684,3 +684,20 @@ calor, la lista de servidores del móvil, el menú de un jugador en el mapa y lo
   servidor. En el escritorio no sale: ahí está la del navegador.
 - **B12. Enlaces.** Los enlaces a un jugador, a Eventos y a Nexo se abren como siempre y no cambian de forma. Con el de un jugador, atrás cierra la ficha y
   deja Jugadores. Lo que se guarda en el historial del navegador son identificadores: ni nombres ni nada escrito por el usuario.
+
+## 21. Buscar y filtrar sin esperar (R1 a R8, `rapido.cjs`)
+
+- **R1.** Con todas las secciones ya vistas y las listas llenas (1.857 jugadores, 1.214 baneos), un cambio pequeño no vuelve a dar estilo a la página: mover el foco a un
+  buscador, esconder un aviso o escribir una letra en `#global-search` recalculan 300 elementos como mucho, en móvil y en escritorio. Se cuenta en la traza de Chromium
+  (`UpdateLayoutTree`, `elementCount`): no depende de lo rápido que vaya el equipo.
+- **R2.** Jugadores, los baneos de CFTools, los bans de BattlEye (por GUID y por IP) y la lista de jugadores del mapa se pintan por tandas: 60 filas de entrada y, al
+  acercarse al final, 200 más cada vez, hasta la última. Los recuentos dicen el total, no lo pintado. Las filas de las tandas siguientes hacen lo mismo que las primeras.
+- **R3.** Un refresco con la misma búsqueda conserva las filas ya pintadas, la altura y el foco. Cambiar la búsqueda o un filtro vuelve a la primera tanda.
+- **R4.** El jugador señalado en el mapa está en la lista, y marcado, aunque le toque más abajo de la primera tanda.
+- **R5.** En Eventos, los resultados se ven sin esperar al total. La página se pide con `count=0`; si la respuesta trae `matched: null`, `#events-total` dice «Contando
+  eventos…», `#events-loaded`, «Mostrando 100», y el total se pide aparte: los mismos filtros, `limit=0` y `until` con la hora del primer resultado. Al llegar, «N eventos» y
+  «Mostrando 100 de N». Si `matched` ya viene, no hay segunda petición.
+- **R6.** «Cargar más» no vuelve a pedir el total. Si el total falla, `#events-total` dice «Más de 100 eventos», los resultados siguen ahí y no sale ningún error. Al llegar
+  al final sin saberlo, el total es lo cargado. Los eventos nuevos que trae el sondeo suman al total cuando se sabe.
+- **R7.** Al buscar otra cosa se cortan la página y el recuento de la búsqueda anterior, y lo que lleguen a contestar no se ve.
+- **R8.** Los baneos de CFTools se buscan sin mirar mayúsculas ni tildes, por nombre, Steam64, identificador de CFTools y motivo.
