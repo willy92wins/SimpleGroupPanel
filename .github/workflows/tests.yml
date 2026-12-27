@@ -1,9 +1,16 @@
 name: tests
 
+# Una vez por PR (decisión del dueño, 2026-12-27). `feat/v2.0-f1` también al subirla: publicar una versión exige su pasada en verde.
 on:
   push:
-    branches: ["main", "feat/**", "lane/**"]
+    branches: ["feat/v2.0-f1"]
   pull_request:
+  workflow_dispatch:
+
+# Si llega otra subida a la misma rama, la pasada vieja se corta.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

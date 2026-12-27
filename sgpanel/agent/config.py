@@ -158,9 +158,11 @@ def _read_token_file(path: Path) -> str:
     if not path.is_file():
         raise AgentConfigError(f"[agent] token_file no existe: {path}")
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")  # la marca que pone el Bloc de notas no es parte del token
     except OSError as exc:
         raise AgentConfigError(f"no se puede leer token_file {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise AgentConfigError(f"token_file {path} no está en UTF-8: guárdalo otra vez eligiendo esa codificación") from exc
     return _clean_token(text, origin=str(path))
 
 

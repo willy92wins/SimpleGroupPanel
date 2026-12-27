@@ -1,6 +1,10 @@
 # Despliegue en el servidor: Caddy, dominio dinámico y cuenta de servicio
 
-Receta para el servidor Windows que ya tiene DayZ y el panel V2 instalado
+**¿Vas a montar el central 2.0?** Empieza por el apartado 1 de `INSTALAR-2.0.md`,
+que en el zip está en la carpeta de arriba. Desde ahí solo hacen falta los apartados
+1, 2 y 3 de esta guía; los demás los nombra cuando los necesita.
+
+El resto es la receta para el servidor Windows que ya tiene DayZ y el panel V2 instalado
 (`C:\SGPanel`, ver `LEEME.txt`). Al terminar, el panel se abre en
 `https://<tu-dominio>` con certificado de Let's Encrypt, solo se entra con Steam
 y el proceso corre con una cuenta local sin privilegios, no como SYSTEM.
@@ -30,6 +34,8 @@ Caddy y el panel sirve HTTP solo para Caddy. El cliente portable ya no hace
 falta para entrar (sigue sirviendo para generar la imagen del mapa).
 
 ## 0. Antes de empezar
+
+Esto es para pasar a Caddy un panel V2 que ya funciona. Para un central nuevo no hace falta: ve al apartado 1.
 
 - PowerShell **como administrador** en el servidor.
 - El panel V2 está instalado en `C:\SGPanel` (binario `sgpanel-server.exe`,
@@ -78,6 +84,7 @@ no quita nada.
 ```powershell
 schtasks.exe /Create /F /TN DuckDNS /SC MINUTE /MO 5 /RU SYSTEM /TR 'curl.exe -fsS "https://www.duckdns.org/update?domains=panel.example&token=TU_TOKEN&ip=" -o C:\Caddy\duckdns-last.txt'
 Start-ScheduledTask -TaskName DuckDNS
+Start-Sleep 5
 Get-Content C:\Caddy\duckdns-last.txt    # debe decir OK
 ```
 
@@ -92,7 +99,28 @@ tiene que poder validar el dominio desde internet.
 
 ## 2. Puertos 80 y 443
 
-Tres sitios donde abrirlos: firewall de Windows, router/NAT y, si aplica, el
+Primero comprueba que no los usa ya otro programa de esta máquina:
+
+```powershell
+Get-NetTCPConnection -State Listen -LocalPort 80, 443 -ErrorAction SilentlyContinue |
+    ForEach-Object { "{0}: {1}" -f $_.LocalPort, (Get-Process -Id $_.OwningProcess).ProcessName }
+```
+
+No tiene que salir nada. Si sale `System`, suele ser IIS, el servidor web de Windows. Si no
+lo usas para nada, apágalo y repite la comprobación:
+
+```powershell
+Stop-Service W3SVC
+Set-Service W3SVC -StartupType Disabled
+```
+
+Si dice que `W3SVC` no existe, no es IIS, sino otro programa que usa el servidor web de
+Windows: `netsh http show servicestate`, en esta misma consola, enseña su número de proceso.
+
+Si es otro programa, o si IIS sirve otra web, Caddy no puede arrancar mientras tenga esos
+puertos: cámbiaselos o usa otra máquina.
+
+Después, ábrelos en tres sitios: firewall de Windows, router/NAT y, si aplica, el
 firewall del proveedor del servidor.
 
 ```powershell
@@ -105,7 +133,7 @@ Get-NetFirewallRule -DisplayName "SimpleGroup Panel (SimpleGroupPanel)" -ErrorAc
 El 80 solo se usa para redirigir a 443 y para la validación de Let's Encrypt; no lo
 cierres. El 8443 no debe llegar desde fuera: si el router lo tenía redirigido,
 quita esa regla. Cuando Caddy esté instalado (paso 3), comprueba desde un equipo
-de fuera:
+de fuera que da `308`, la redirección a HTTPS:
 
 ```powershell
 curl.exe -sS -o NUL -w "%{http_code}`n" http://panel.example.duckdns.org/
@@ -125,8 +153,8 @@ ciérrala antes de descargar nada.
 # Devuelve directamente el binario: -o C:\Caddy\caddy.exe
 curl.exe -L -o C:\Caddy\caddy.exe "https://caddyserver.com/api/download?os=windows&arch=amd64"
 C:\Caddy\caddy.exe version
-Copy-Item C:\SGPanel\v3-deploy\Caddyfile C:\Caddy\Caddyfile -Force   # o desde el repo
-notepad C:\Caddy\Caddyfile                                           # dominio y correo
+Copy-Item .\v3-deploy\Caddyfile C:\Caddy\Caddyfile -Force    # desde la carpeta descomprimida del zip
+notepad C:\Caddy\Caddyfile                                   # dominio y correo
 ```
 
 Si en vez de la API descargas el zip de la página de releases de Caddy
@@ -135,7 +163,7 @@ con el `caddy.exe` que hay dentro. Comprueba que el fichero es un ejecutable
 (`C:\Caddy\caddy.exe version` imprime la versión); si imprime texto raro, has
 guardado el zip o una página de error con extensión `.exe`.
 
-`deploy/Caddyfile` trae cinco cosas que no debes quitar:
+El `Caddyfile` trae cinco cosas que no debes quitar:
 
 - el vhost con el nombre del dominio: Caddy pide el certificado a Let's Encrypt
   por su cuenta en cuanto ese nombre es público y los puertos 80/443 llegan;
@@ -171,6 +199,11 @@ sc.exe create caddy start= auto DisplayName= "Caddy" binPath= "C:\Caddy\caddy.ex
 sc.exe failure caddy reset= 86400 actions= restart/5000/restart/5000/restart/5000
 net start caddy
 ```
+
+`validate` tiene que acabar en `Valid configuration`, aunque antes dé algún aviso. Si
+`net start` dice que el proceso terminó de forma inesperada (error 1067), el motivo está
+al final de `C:\Caddy\logs\error.log`. `listen tcp :80: bind` es que otro programa usa
+ese puerto: vuelve al principio del apartado 2.
 
 Los certificados quedan en la carpeta de datos de Caddy. Al correr como SYSTEM
 esa carpeta es `C:\Windows\System32\config\systemprofile\AppData\Roaming\Caddy`;
@@ -267,8 +300,9 @@ Si la primera dice que la carpeta ya existe y es la de tu panel, ciérrala con l
 del final del apartado 5. Si no es la tuya, o si `Get-ChildItem` enseña algo, cámbiale el
 nombre y empieza otra vez: quien la creó podría seguir cambiando lo que haya dentro.
 
-Copia `panel.example.toml` a `C:\SGPanel\panel.toml` y deja así lo que manda V3
-(SPEC-V3 §2):
+Copia `C:\SGPanel\v3-deploy\panel.example.toml` a `C:\SGPanel\panel.toml` y deja así lo
+que manda V3 (SPEC-V3 §2). Es para el panel de un servidor; el de un central es otro, y
+está entero en `INSTALAR-2.0.md`:
 
 ```toml
 [server]
@@ -347,7 +381,7 @@ nombre, el login falla con 403.
 ## 5. Cuenta de servicio sin privilegios
 
 En la V2 la tarea programada arrancaba el panel como SYSTEM
-(`deploy/install-windows.ps1`), con acceso total al servidor. En V3 el panel
+(`install-windows.ps1`), con acceso total al servidor. En V3 el panel
 corre con una cuenta local normal, sin inicio de sesión interactivo y solo con
 permisos sobre lo que lee y escribe.
 
@@ -367,6 +401,9 @@ powershell -ExecutionPolicy Bypass -File C:\SGPanel\v3-deploy\New-PanelServiceAc
     -ProfileDir C:\DayZServer\profiles `
     -PlayersDb  C:\DayZServer\mpmissions\dayzOffline.chernarusplus\storage_1\players.db
 ```
+
+En un central, quita `-ProfileDir` y `-PlayersDb`: no lee ficheros de DayZ. El script avisa
+de que faltan y sigue.
 
 Qué puede tocar la cuenta (y nada más):
 

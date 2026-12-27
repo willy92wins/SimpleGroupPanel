@@ -724,9 +724,12 @@ def load_config(path: str | Path, env: dict[str, str] | None = None) -> Config:
     if not cfg_path.is_file():
         raise ConfigError(f"no existe el fichero de configuración: {cfg_path}")
     try:
-        text = cfg_path.read_text(encoding="utf-8")
+        # Hasta Windows Server 2019, el Bloc de notas pone una marca al principio de lo que guarda en UTF-8.
+        text = cfg_path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         raise ConfigError(f"no se puede leer {cfg_path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{cfg_path} no está en UTF-8: guárdalo otra vez eligiendo esa codificación") from exc
     try:
         doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
