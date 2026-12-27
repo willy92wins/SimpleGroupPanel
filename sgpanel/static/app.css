@@ -1800,6 +1800,9 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
 .event-options { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 14px; }
 #events-query .field { display: flex; align-items: center; flex: 0 1 auto; max-width: none; color: var(--muted); font-size: 12px; }
 #events-query .field input { color: var(--text); font-size: 12px; height: 28px; padding: 3px 6px; }
+.event-area { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 14px; flex-basis: 100%; }
+#events-radius { width: 85px; }
+#events-total { overflow-wrap: anywhere; }
 #events-sets, #events-period { display: flex; border: 1px solid var(--line); border-radius: var(--small-radius); overflow: hidden; }
 .event-options button { flex: auto; font-size: 12px; font-weight: 600; padding: 5px 9px; color: var(--muted); background: var(--inset); }
 .event-options button + button { border-left: 1px solid var(--line); }
@@ -1819,7 +1822,7 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
 .events-table th:nth-child(3) { width: 130px; }
 @media (min-width: 1100px) { .events-table th:nth-child(3) { width: 16%; } }
 @media (min-width: 1500px) { .events-table th:nth-child(3) { width: 200px; } }
-.events-table th:nth-child(5) { width: 122px; }
+.events-table th:nth-child(5) { width: 166px; }
 .events-table th:last-child { width: 38px; }
 .events-table :is(td, th) { padding-inline: 7px; }
 .events-table td { height: 32px; padding-block: 1px; line-height: 1.35; }
@@ -1827,15 +1830,15 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
 .events-table .event-day td { height: 24px; font-weight: 600; font-size: 12px; color: var(--muted); background: var(--inset); }
 .events-table tr:focus-visible { outline-offset: -2px; }
 .events-table mark { background: var(--amber-bg); color: var(--amber); font-weight: 700; }
-.event-actor, .event-point, .event-only, .event-copy { display: flex; align-items: center; gap: 6px; }
+.event-location, .event-actor, .event-point, .event-near, .event-only, .event-copy { display: flex; align-items: center; gap: 6px; }
 .event-actor, .event-actor .row-link { min-width: 0; overflow-wrap: anywhere; }
-.event-only, .event-point, .event-copy { min-height: 28px; color: var(--dim); }
-.event-only, .event-copy { justify-content: center; width: 26px; flex: none; }
+.event-near, .event-only, .event-point, .event-copy { min-height: 28px; color: var(--dim); }
+.event-near, .event-only, .event-copy { justify-content: center; width: 26px; flex: none; }
 .event-point { font-size: 12px; color: var(--accent-ink); }
-:is(.event-only, .event-point, .event-copy):hover { color: var(--text); background: var(--accent-bg); }
+:is(.event-near, .event-only, .event-point, .event-copy):hover { color: var(--text); background: var(--accent-bg); }
 @keyframes event-highlight { 0%, 60% { background-color: var(--blue-bg); } }
 .event-flash { animation: event-highlight 1.5s ease-out; }
-@media (max-width: 380px) {
+@media (max-width: 420px) {
   #events-body .badge { padding-inline: 4px; gap: 3px; }
   #events-body .event-point { width: 61px; font-size: 11px; gap: 2px; text-align: right; }
   #events-body .event-point .icon { width: 14px; height: 14px; }
@@ -2195,6 +2198,8 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
   .event-options { order: 4; flex: 1 0 100%; gap: 7px; }
   .event-options > * { flex: 1 1 100%; }
   #events-query .field { flex: 1 0 100%; display: grid; grid-template-columns: 44px minmax(0, 1fr); }
+  #events-query .event-area .field { grid-template-columns: 90px minmax(0, 1fr); }
+  #events-radius { width: 100%; }
   #events-sets button, #events-period button { min-height: 32px; padding-inline: 5px; }
   #events-categories .preset span { min-height: 32px; padding-inline: 6px; }
   .event-hint { display: none; }
@@ -2211,9 +2216,10 @@ main:has(#tab-chat:not([hidden])), #tab-chat, .chat-panel {
   #events-body td:nth-child(4) { grid-area: 2 / 1 / 3 / -1; margin-left: 130px; }
   #events-body td:nth-child(5) { grid-area: 1 / 3; }
   #events-body td:nth-child(6) { grid-area: 1 / 4; }
+  .event-location { gap: 2px; }
   .event-actor { gap: 8px; }
-  .event-only, .event-point, .event-copy { min-height: 32px; }
-  .event-only, .event-copy { width: 30px; }
+  .event-near, .event-only, .event-point, .event-copy { min-height: 32px; }
+  .event-near, .event-only, .event-copy { width: 30px; }
   .event-actor .row-link { padding-block: 6px; }
   #events-pager .meta { flex: 1 1 140px; }
   #events-error { flex-basis: 100%; }

@@ -5115,6 +5115,11 @@ function restoreEventLink() {
   for (const key of ["since", "until"]) {
     if (/^\d{1,11}$/.test(link.get(key))) $("#events-" + key).value = eventInputTime(Number(link.get(key)) * 1000);
   }
+  const near = `${link.get("x")}, ${link.get("z")}`, radius = Number(link.get("radius"));
+  if (parseMapCoordinates(near) && radius > 0 && Number.isFinite(radius)) {
+    $("#events-near").value = near;
+    $("#events-radius").value = radius;
+  }
   clearEventPages();
   return true;
 }
@@ -5142,7 +5147,7 @@ function resetEventHistory() {
 }
 function updateEventClear() {
   // También se pueden limpiar las casillas si se han marcado todas a mano.
-  $("#events-clear").disabled = $("#events-player").hidden && !$$("#events-query input").some((input) =>
+  $("#events-clear").disabled = $("#events-player").hidden && !$$("#events-query input:not(#events-radius)").some((input) =>
     input.type === "checkbox" ? input.checked : input.value || !input.validity.valid);
 }
 function clearEventPages() {
@@ -5166,8 +5171,19 @@ function clearEventPages() {
   let problem = "";
   if (!since.validity.valid || !until.validity.valid) problem = "Completa la fecha y la hora.";
   else if (start > end) problem = "La fecha de inicio debe ser anterior a la de fin.";
+  const near = $("#events-near").value.trim();
+  if (near) {
+    const pos = parseMapCoordinates(near), radius = $("#events-radius").valueAsNumber;
+    if (!pos) problem ||= "Escribe las coordenadas X y Z. Por ejemplo, 1234, 5678.";
+    else if (!(radius > 0)) problem ||= "Escribe un radio mayor que 0 metros.";
+    else {
+      filters.set("x", pos[0]);
+      filters.set("z", pos[1]);
+      filters.set("radius", radius);
+    }
+  }
   eventHistory.invalid = !!problem;
-  const count = [...filters].length - Number(filters.has("since") && filters.has("until"));
+  const count = [...filters].length - Number(filters.has("since") && filters.has("until")) - (filters.has("radius") ? 2 : 0);
   $("#events-filters summary").textContent = "Filtros" + (count ? " · " + count + (count === 1 ? " activo" : " activos") : "");
   $("#events-categories").classList.toggle("filtered", count > 0);
   $("#events-all").hidden = filters.has("categories");
@@ -5207,7 +5223,8 @@ function historyEventRow(entry, query) {
   const who = name ? playerLink(steam, name, key, entry, query) : "—";
   const only = validSteam(steam) && $("#events-player").hidden ?
     `<button type="button" class="event-only" data-steam="${steam}" title="Solo este jugador" aria-label="Solo este jugador · ${esc(name)}">${icon("filter")}</button>` : "";
-  const locate = pos ? `<button type="button" class="event-point mono" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}">${icon("map")}<span>${position(pos)}</span></button>` : "";
+  const locate = pos ? `<div class="event-location"><button type="button" class="event-point mono" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}">${icon("map")}<span>${position(pos)}</span></button>
+    <button type="button" class="event-near" title="Solo cerca de aquí" aria-label="Solo cerca de aquí · ${position(pos)}">${icon("filter")}</button></div>` : "";
   row.eventEntry = entry;
   row.tabIndex = -1;
   row.innerHTML = `<td data-label="Hora" class="mono"><time datetime="${date.toISOString()}" title="${esc(eventDate(entry.t))}">${eventClock.format(date)}</time></td>
@@ -5254,9 +5271,10 @@ function renderEventPager() {
   button.hidden = !count && !page.overflow;
   button.textContent = page.overflow || ((count === 1 ? "1 evento nuevo" : number.format(count) + " eventos nuevos") + " · Mostrar");
   const total = page.matched == null ? null : page.matched + page.fresh;
+  const { filters } = page, where = filters.has("radius") ? ` a menos de ${filters.get("radius")} m de ${filters.get("x")}, ${filters.get("z")}` : "";
   $("#events-total").textContent = page.error && !page.loaded ? "Error al cargar eventos" :
-    total == null ? page.uncounted ? `Más de ${number.format(page.loaded)} eventos` : "Contando eventos…" :
-    total === 1 ? "1 evento" : number.format(total) + " eventos";
+    (total == null ? page.uncounted ? `Más de ${number.format(page.loaded)} eventos` : "Contando eventos…" :
+    total === 1 ? "1 evento" : number.format(total) + " eventos") + where;
   $("#events-loaded").textContent = page.loaded ? `Mostrando ${number.format(page.loaded)}` + (total == null ? "" : ` de ${number.format(total)}`) +
     (page.next == null && !count && !page.overflow ? " · Fin del historial" : "") : "";
   $("#events-pager").hidden = !page.loaded && !page.error;
@@ -5426,6 +5444,7 @@ function setupEventHistory() {
   };
   $("#events-query").oninput = updateEventClear;
   $("#events-query").onchange = ({ target }) => {
+    if (target.id === "events-radius" && !$("#events-near").value.trim()) return;
     if (target !== search) apply();
   };
   search.oninput = () => {
@@ -5467,6 +5486,11 @@ function setupEventHistory() {
     const button = target.closest("button"), row = button?.closest("tr"), entry = row?.eventEntry;
     if (!entry) return;
     if (button.dataset.steam) filterPlayer(button.dataset.steam, entry.name);
+    if (button.matches(".event-near")) {
+      $("#events-near").value = position(entry.pos);
+      apply();
+      $("#tab-events .table-wrap").focus();
+    }
     if (button.matches(".event-copy")) {
       const fields = [eventDate(entry.t), ...Array.from(row.cells).slice(1, 5).map((cell) => cell.textContent.trim())];
       copyText(fields.filter(Boolean).join(" · "));
@@ -7820,8 +7844,8 @@ function drawMeasurement(ctx, view) {
 }
 function parseMapCoordinates(value) {
   const text = value.trim().replace(/^(?:pos\s*=\s*)?<\s*([^<>]+?)\s*>$/i, "$1");
-  const labelled = /^x\s*[:=]?\s*([^,;·\s]+)\s*[,;·]?\s*z\s*[:=]?\s*(\S+)$/i.exec(text);
-  const parts = labelled ? labelled.slice(1) : text.trim().split(/\s*[,;·]\s*|\s+/);
+  const labelled = /^x\s*[:=]?\s*([^,;·/\s]+)\s*[,;·/]?\s*z\s*[:=]?\s*(\S+)$/i.exec(text);
+  const parts = labelled ? labelled.slice(1) : text.trim().split(/\s*[,;·/]\s*|\s+/);
   if ((parts.length !== 2 && parts.length !== 3) || !parts.every((part) => /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(part))) return null;
   // «4.460» son miles, y «4460.123», decimales: ningún mapa llega a los 100 km.
   const coordinates = parts.map(part => Number(part.replace(/^([+-]?\d{1,2})\.(\d{3})$/, "$1$2")));
