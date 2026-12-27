@@ -2090,6 +2090,9 @@ async def api_server_events(
     categories: str | None = None,
     q: str | None = None,
     steam64: str | None = None,
+    x: float | None = None,
+    z: float | None = None,
+    radius: float | None = None,
     before: str | None = None,
     count: bool = True,
     principal: Principal = Depends(require_perm("map.view")),
@@ -2100,7 +2103,8 @@ async def api_server_events(
     mapa sigue leyendo la misma ruta. `q` busca sin distinguir mayúsculas en
     `name`, `steam64` y `text` (nunca en `raw` ni `uid`), y a los jugadores
     también si su nombre lo lleva con tildes; `before` es el cursor opaco que
-    devuelve `next_before` en la respuesta anterior.
+    devuelve `next_before` en la respuesta anterior. `x`, `z` y `radius`, los tres
+    juntos y en metros, dejan los de ese círculo del mapa.
 
     Con `count=0`, `matched` es null si para saberlo hay que contar: la página no espera al
     recuento, que se pide aparte con `limit=0`.
@@ -2135,6 +2139,13 @@ async def api_server_events(
         return invalid(
             f"categoría desconocida: {unknown[0]!r} (usa {', '.join(CATEGORIES)})"
         )
+    near = None
+    if (x, z, radius) != (None, None, None):
+        if x is None or z is None or radius is None:
+            return invalid("x, z y radius van juntos")
+        if not all(map(math.isfinite, (x, z, radius))) or radius <= 0:
+            return invalid("x y z tienen que ser números, y radius, mayor que 0")
+        near = (x, z, radius)
     cursor = (before or "").strip()
     if cursor:
         try:
@@ -2158,6 +2169,7 @@ async def api_server_events(
             q=needle,
             names=central.chatty_store.names_like(needle) if needle else (),
             steam64=exact_steam or None,
+            near=near,
             before=cursor or None,
             count=count,
             stop=stop,

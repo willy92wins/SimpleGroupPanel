@@ -340,7 +340,7 @@ Las cuentas las prueba aparte `tests/test_compare_static.py`:
 ## 9. Coordenadas del mapa y zonas de botín (Z1 a Z5, `zonas.cjs`)
 
 - **Z1. Coordenadas.** `#map-coords` dice «X 1234 · Z 5678» del punto que está bajo el puntero, también al arrastrar; al salir del mapa queda el último, y antes de señalar nada, «X — · Z —». `#map-copy-coordinates`, y Ctrl+C con el foco en el mapa,
-  copian «1234, 5678». `#map-coordinate-input` y `#map-coordinate-go` llevan a un punto y lo marcan. Valen «1234, 5678», «1234 5678», «X 1234 · Z 5678» y lo que escribe el ADM, «pos=<1234, 5678, 13.2>»: el tercer número es la altura. Si no se entiende o cae
+  copian «1234, 5678». `#map-coordinate-input` y `#map-coordinate-go` llevan a un punto y lo marcan. Valen «1234, 5678», «1234 5678», «1234 / 5678», «X 1234 · Z 5678» y lo que escribe el ADM, «pos=<1234, 5678, 13.2>»: el tercer número es la altura. Si no se entiende o cae
   fuera del mapa, lo dice y no mueve nada. `#event-dismiss` quita la marca.
 - **Z2. En el móvil y la tableta.** Tocar el mapa da las coordenadas de ese punto. Nada se sale a lo ancho, lo que se pulsa mide 40 px de alto (44 el buscador, en la tableta) y el campo lleva letra de 16 px.
 - **Z3. Zonas de botín.** Si `/map` trae `loot_tiers`, `#loot-tier-controls` tiene una casilla por zona, `[data-loot-tier="<id>"]`, y `#loot-tier-select-all` «Todas», que queda a medias cuando solo hay algunas. Si no, no sale. Cada imagen se pide al marcarla, nunca
@@ -641,12 +641,29 @@ El mensaje y lo que tiene alrededor se piden con lo de siempre: `/api/chat/messa
 - **U6. El panel local** no pide nada: su ficha sigue con «Nombres registrados».
 - **U7. Nombres ajenos.** Uno con `<img onerror>` sale como texto, y uno de 64 letras seguidas cabe a 360 px sin barra horizontal.
 
-## 19. Buscar en Eventos (E1 y E2, `eventos.cjs`)
+## 19. Buscar en Eventos (E1 a E6, `eventos.cjs`)
 
 El central busca lo escrito en el nombre, el Steam64 y la descripción, sin mirar mayúsculas de ningún alfabeto. A los jugadores los encuentra también si su nombre lleva tildes y se ha escrito sin ellas: `capitan`, a «CAPITÁN».
 
 - **E1. Lo encontrado.** `#events-search` pide `server-events?q=…` con lo escrito tal cual. En cada fila, el jugador y la descripción llevan en un `<mark>` lo que coincide, aunque allí tenga otras mayúsculas o tildes.
 - **E2. Signos y textos ajenos.** `(2)`, `.*` o `[\` se marcan tal cual, y un nombre con `<img onerror>` sale como texto.
+
+El central filtra también por zona: `x`, `z` y `radius`, los tres juntos y en metros, dejan los eventos de ese círculo del mapa. Los que no llevan posición no salen.
+
+- **E3. Cerca de un punto.** En «Filtros» hay dos campos: `#events-near` (coordenadas, texto) y `#events-radius` (metros; 200 de entrada). El primero entiende
+  lo mismo que «Ir a coordenadas» del mapa: `1234, 5678`, `1234 / 5678`, `X 1234 · Z 5678` o `<1234.5, 5678.1, 300.2>`. Se filtra al escribir o pegar, como en
+  el buscador, sin tener que confirmar, y borrar las coordenadas quita la zona. La petición lleva `x`, `z` y `radius` con los demás filtros, también al contar,
+  al cargar más y en el sondeo, y `#events-total` dice dónde: «12 eventos a menos de 200 m de 1234, 5678»; mientras cuenta, «Contando eventos a menos de 200 m
+  de 1234, 5678…». Si no hay ninguno, la tabla recuerda que los que no llevan posición no salen.
+- **E4. Desde una fila.** Junto a cada posición, un botón `.event-near`, «Solo cerca de aquí», pone ahí las coordenadas de ese evento, con el radio que haya, y
+  filtra. Un radio que no vale vuelve a 200: en el móvil los filtros están plegados y el error no se vería. Sale también con una zona ya puesta: pasa a la
+  nueva. No es un paso de «Volver».
+- **E5. Lo que no vale.** Con unas coordenadas que no se entienden, o con coordenadas y un radio vacío, cero o negativo, no se pide nada: `#events-total` dice
+  «Revisa los filtros» y la tabla, qué hay que escribir. Eso, al confirmar (Intro o salir del campo): a medio escribir, la lista sigue como estaba. Buscar texto
+  con una fecha a medias también lo dice. El radio solo, sin coordenadas, no filtra, sea el que sea.
+- **E6. Es un filtro más.** Cuenta como uno en «Filtros · 1 activo». «Limpiar filtros» vacía las coordenadas y vuelve a 200 m; sin nada puesto, y con los 200 de
+  entrada, sigue desactivado. «Copiar enlace» lleva los tres datos y abrirlo pone los dos campos. Si en el enlace falta uno o no vale, no se pone la zona, y el
+  resto sí. Las coordenadas van a 10 cm.
 
 ## 20. Volver atrás (B1 a B12, `atras.cjs`)
 

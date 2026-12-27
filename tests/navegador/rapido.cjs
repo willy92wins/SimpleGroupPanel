@@ -155,7 +155,8 @@ bench("RÁPIDO", async ({ open, check, part, recorded }) => {
     await p.until(async () => await filas(p, "#players-body tr") === 60, 4000);
     check(await filas(p, "#players-body tr") === 60, `tras buscar «Jugador» hay ${await filas(p, "#players-body tr")} filas pintadas y debería volver a la primera tanda de 60`);
     await mas(p, "#players-body tr", 260);
-    await page.locator("#players-body tr .row-link[data-card]").nth(250).focus();
+    // Una de la segunda tanda y lejos de su final: desde la 250 empieza la tercera, y a veces llegaba a mitad de la prueba.
+    await page.locator("#players-body tr .row-link[data-card]").nth(100).focus();
     const pintadas = await estable(p, "#players-body tr");
     check(pintadas >= 260, `la prueba necesita más de una tanda pintada para el refresco y hay ${pintadas} filas`);
     const antes = await foto(), pedidas = est();

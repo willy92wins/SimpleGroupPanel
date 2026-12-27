@@ -560,6 +560,11 @@
                 <button type="button" data-set="quiet" aria-pressed="false">Sin objetos</button>
                 <button type="button" data-set="combat" aria-pressed="false">Combate</button>
               </div>
+              <div class="event-area">
+                <label class="field">Coordenadas<input id="events-near" type="text" placeholder="1234, 5678" aria-describedby="events-area-note"></label>
+                <label class="field">Radio (m)<input id="events-radius" type="number" step="any" value="200" aria-describedby="events-area-note"></label>
+                <span class="meta" id="events-area-note">Al filtrar por zona no salen los eventos sin posición.</span>
+              </div>
               <fieldset id="events-categories" class="presets"><legend class="sr-only">Categorías a incluir (sin marcar se ven todas)</legend></fieldset>
               <span class="meta"><span id="events-all">Todas las categorías · </span>Totales del servidor<span class="event-hint"> · Alt + clic para aislar una categoría</span></span>
             </div>

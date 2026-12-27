@@ -5115,6 +5115,11 @@ function restoreEventLink() {
   for (const key of ["since", "until"]) {
     if (/^\d{1,11}$/.test(link.get(key))) $("#events-" + key).value = eventInputTime(Number(link.get(key)) * 1000);
   }
+  const [x, z, radius] = ["x", "z", "radius"].map((key) => Number(link.get(key) || NaN));
+  if ([x, z, radius].every(Number.isFinite) && radius > 0) {
+    $("#events-near").value = [x, z].map(eventTenth).join(", ");
+    $("#events-radius").value = radius;
+  }
   clearEventPages();
   return true;
 }
@@ -5142,17 +5147,14 @@ function resetEventHistory() {
 }
 function updateEventClear() {
   // También se pueden limpiar las casillas si se han marcado todas a mano.
-  $("#events-clear").disabled = $("#events-player").hidden && !$$("#events-query input").some((input) =>
+  $("#events-clear").disabled = $("#events-player").hidden && !$$("#events-query input:not(#events-radius)").some((input) =>
     input.type === "checkbox" ? input.checked : input.value || !input.validity.valid);
 }
-function clearEventPages() {
-  clearTimeout(eventSearchTimer);
-  eventSearchTimer = null;
-  eventHistory?.polling?.abort();
-  eventHistory?.leaving.abort();
+// A 10 cm: con tres decimales, 12.345 se volvería a leer como 12345.
+const eventTenth = (metres) => Math.round(metres * 10) / 10;
+// Lo que hay puesto en los filtros y, si algo no vale, qué hay que escribir.
+function readEventFilters() {
   const filters = new URLSearchParams();
-  // `matched` es null hasta que se sabe el total; `fresh`, los que han entrado después por el sondeo.
-  eventHistory = { filters, next: null, pending: [], loaded: 0, matched: 0, fresh: 0, busy: false, leaving: new AbortController() };
   const q = $("#events-search").value.trim(), player = $("#events-player");
   if (q) filters.set("q", q);
   if (!player.hidden) filters.set("steam64", player.dataset.steam);
@@ -5166,12 +5168,33 @@ function clearEventPages() {
   let problem = "";
   if (!since.validity.valid || !until.validity.valid) problem = "Completa la fecha y la hora.";
   else if (start > end) problem = "La fecha de inicio debe ser anterior a la de fin.";
+  const near = $("#events-near").value.trim();
+  if (near) {
+    const pos = parseMapCoordinates(near), radius = $("#events-radius").valueAsNumber;
+    if (!pos) problem ||= "Escribe las coordenadas X y Z. Por ejemplo, 1234, 5678.";
+    else if (!(radius > 0)) problem ||= "Escribe un radio mayor que 0 metros.";
+    else {
+      filters.set("x", eventTenth(pos[0]));
+      filters.set("z", eventTenth(pos[1]));
+      filters.set("radius", radius);
+    }
+  }
+  return { filters, problem };
+}
+function clearEventPages() {
+  clearTimeout(eventSearchTimer);
+  eventSearchTimer = null;
+  eventHistory?.polling?.abort();
+  eventHistory?.leaving.abort();
+  const { filters, problem } = readEventFilters();
+  // `matched` es null hasta que se sabe el total; `fresh`, los que han entrado después por el sondeo.
+  eventHistory = { filters, next: null, pending: [], loaded: 0, matched: 0, fresh: 0, busy: false, leaving: new AbortController() };
   eventHistory.invalid = !!problem;
-  const count = [...filters].length - Number(filters.has("since") && filters.has("until"));
+  const count = [...filters].length - Number(filters.has("since") && filters.has("until")) - (filters.has("radius") ? 2 : 0);
   $("#events-filters summary").textContent = "Filtros" + (count ? " · " + count + (count === 1 ? " activo" : " activos") : "");
   $("#events-categories").classList.toggle("filtered", count > 0);
   $("#events-all").hidden = filters.has("categories");
-  const included = filters.has("categories") ? categories : [];
+  const included = filters.get("categories")?.split(",") ?? [];
   for (const button of $$("#events-sets button")) {
     const keys = eventSets[button.dataset.set];
     button.setAttribute("aria-pressed", keys.length === included.length && keys.every((key) => included.includes(key)));
@@ -5207,7 +5230,8 @@ function historyEventRow(entry, query) {
   const who = name ? playerLink(steam, name, key, entry, query) : "—";
   const only = validSteam(steam) && $("#events-player").hidden ?
     `<button type="button" class="event-only" data-steam="${steam}" title="Solo este jugador" aria-label="Solo este jugador · ${esc(name)}">${icon("filter")}</button>` : "";
-  const locate = pos ? `<button type="button" class="event-point mono" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}">${icon("map")}<span>${position(pos)}</span></button>` : "";
+  const locate = pos ? `<div class="event-location"><button type="button" class="event-point mono" aria-controls="map-stage" aria-label="Centrar el mapa en X ${pos[0]}, Z ${pos[1]}">${icon("map")}<span>${position(pos)}</span></button>
+    <button type="button" class="event-near" title="Solo cerca de aquí" aria-label="Solo cerca de aquí · ${position(pos)}">${icon("filter")}</button></div>` : "";
   row.eventEntry = entry;
   row.tabIndex = -1;
   row.innerHTML = `<td data-label="Hora" class="mono"><time datetime="${date.toISOString()}" title="${esc(eventDate(entry.t))}">${eventClock.format(date)}</time></td>
@@ -5254,9 +5278,11 @@ function renderEventPager() {
   button.hidden = !count && !page.overflow;
   button.textContent = page.overflow || ((count === 1 ? "1 evento nuevo" : number.format(count) + " eventos nuevos") + " · Mostrar");
   const total = page.matched == null ? null : page.matched + page.fresh;
+  const { filters } = page, where = filters.has("radius") ?
+    ` a menos de ${number.format(filters.get("radius"))} m de ${filters.get("x")}, ${filters.get("z")}` : "";
   $("#events-total").textContent = page.error && !page.loaded ? "Error al cargar eventos" :
-    total == null ? page.uncounted ? `Más de ${number.format(page.loaded)} eventos` : "Contando eventos…" :
-    total === 1 ? "1 evento" : number.format(total) + " eventos";
+    total == null && !page.uncounted ? `Contando eventos${where}…` :
+    (total == null ? `Más de ${number.format(page.loaded)} eventos` : total === 1 ? "1 evento" : number.format(total) + " eventos") + where;
   $("#events-loaded").textContent = page.loaded ? `Mostrando ${number.format(page.loaded)}` + (total == null ? "" : ` de ${number.format(total)}`) +
     (page.next == null && !count && !page.overflow ? " · Fin del historial" : "") : "";
   $("#events-pager").hidden = !page.loaded && !page.error;
@@ -5372,7 +5398,8 @@ async function loadEventHistory(more = false, retry = false) {
       page.matched = matched;
       if (!first) {
         page.nextPoll = performance.now() + 5000;
-        $("#events-body").innerHTML = empty(6, "No hay eventos con estos filtros.");
+        $("#events-body").innerHTML = empty(6, "No hay eventos con estos filtros." +
+          (page.filters.has("radius") ? " Al filtrar por zona no salen los que no llevan posición." : ""));
       }
     }
     page.next = next;
@@ -5425,13 +5452,23 @@ function setupEventHistory() {
     if (eventSearchTimer) apply();
   };
   $("#events-query").oninput = updateEventClear;
+  const changed = ({ filters }) => eventHistory.invalid || String(filters) !== String(eventHistory.filters);
+  const later = (wait) => { clearTimeout(eventSearchTimer); eventSearchTimer = wait === null ? null : setTimeout(apply, wait); };
   $("#events-query").onchange = ({ target }) => {
-    if (target !== search) apply();
+    const now = readEventFilters();
+    if (target === search || !now.problem && !changed(now)) return;
+    // Si se sale del campo pulsando un botón de la lista, primero va ese clic: al repintarla, el botón ya no estaría.
+    if (target.closest(".event-area")) later(300);
+    else apply();
   };
   search.oninput = () => {
-    clearTimeout(eventSearchTimer);
-    eventSearchTimer = null;
-    if (search.value.trim() !== (eventHistory.filters.get("q") || "")) eventSearchTimer = setTimeout(apply, 200);
+    const now = readEventFilters();
+    later(now.problem || changed(now) ? 200 : null);
+  };
+  // También se filtra al escribir, pero unas coordenadas a medias todavía no son un error: eso se dice al confirmarlas.
+  $(".event-area").oninput = () => {
+    const now = readEventFilters();
+    later(!now.problem && changed(now) ? 400 : null);
   };
   $("#events-period").onclick = ({ target }) => {
     if (!target.matches("button")) return;
@@ -5467,6 +5504,14 @@ function setupEventHistory() {
     const button = target.closest("button"), row = button?.closest("tr"), entry = row?.eventEntry;
     if (!entry) return;
     if (button.dataset.steam) filterPlayer(button.dataset.steam, entry.name);
+    if (button.matches(".event-near")) {
+      const radius = $("#events-radius");
+      // Un radio que no vale daría un error que en el móvil no se ve: los filtros están plegados.
+      if (!(radius.valueAsNumber > 0)) radius.value = radius.defaultValue;
+      $("#events-near").value = position(entry.pos);
+      apply();
+      $("#tab-events .table-wrap").focus();
+    }
     if (button.matches(".event-copy")) {
       const fields = [eventDate(entry.t), ...Array.from(row.cells).slice(1, 5).map((cell) => cell.textContent.trim())];
       copyText(fields.filter(Boolean).join(" · "));
@@ -7820,8 +7865,8 @@ function drawMeasurement(ctx, view) {
 }
 function parseMapCoordinates(value) {
   const text = value.trim().replace(/^(?:pos\s*=\s*)?<\s*([^<>]+?)\s*>$/i, "$1");
-  const labelled = /^x\s*[:=]?\s*([^,;·\s]+)\s*[,;·]?\s*z\s*[:=]?\s*(\S+)$/i.exec(text);
-  const parts = labelled ? labelled.slice(1) : text.trim().split(/\s*[,;·]\s*|\s+/);
+  const labelled = /^x\s*[:=]?\s*([^,;·/\s]+)\s*[,;·/]?\s*z\s*[:=]?\s*(\S+)$/i.exec(text);
+  const parts = labelled ? labelled.slice(1) : text.trim().split(/\s*[,;·/]\s*|\s+/);
   if ((parts.length !== 2 && parts.length !== 3) || !parts.every((part) => /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(part))) return null;
   // «4.460» son miles, y «4460.123», decimales: ningún mapa llega a los 100 km.
   const coordinates = parts.map(part => Number(part.replace(/^([+-]?\d{1,2})\.(\d{3})$/, "$1$2")));

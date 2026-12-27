@@ -520,6 +520,7 @@ class Store:
         q: str | None = None,
         names: Iterable[str] = (),
         steam64: str | None = None,
+        near: tuple[float, float, float] | None = None,
         before: str | None = None,
         count: bool = True,
         stop: scan.Stop | None = None,
@@ -532,6 +533,7 @@ class Store:
         `categories` (lista), `steam64` exacto y `q` como subcadena sin
         distinguir mayúsculas sobre `SEARCH_FIELDS` (nunca `raw` ni `uid`).
         Con `q`, valen también los de quien se llame como alguno de `names`.
+        `near` es (x, z, metros): los de ese círculo. Los que no llevan posición, no.
 
         `matched` cuenta **todos** los que cumplen los filtros (no la página) y
         `next_before` es el cursor de `before` del último evento de la página
@@ -596,6 +598,14 @@ class Store:
                     patterns.insert(0, loose)
             clauses.append(f"({found})")
             params += patterns
+        if near:
+            x, z, radius = near
+            # Primero un cuadro, un metro más grande: casi todos caen fuera y sale mucho más barato que medir la distancia.
+            clauses.append(
+                "{0} BETWEEN ? AND ? AND {1} BETWEEN ? AND ? AND ({0} - ?) * ({0} - ?) + ({1} - ?) * ({1} - ?) <= ?".format(
+                    "json_extract(payload, '$.pos[0]')", "json_extract(payload, '$.pos[1]')"))
+            edge = radius + 1
+            params += [x - edge, x + edge, z - edge, z + edge, x, x, z, z, radius * radius]
         unfiltered = clauses == ["server_id = ?"]
         of_type = f"category IN ({', '.join('?' * len(selected))})"
         paged, paged_params = list(clauses), list(params)
@@ -635,7 +645,7 @@ class Store:
         try:
             with stop.watch(conn):
                 counts = self._category_counts(conn, server_id)
-                alone = not q or bool(steam64) or sum(counts.values()) <= ALONE_UP_TO
+                alone = not (q or near) or bool(steam64) or sum(counts.values()) <= ALONE_UP_TO
                 spans = [(None, None)] if alone else self._spans(conn, server_id)
         finally:
             conn.close()
