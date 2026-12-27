@@ -388,7 +388,6 @@ def test_the_panel_installer_says_which_values_it_does_not_use(release: Path, se
 def test_the_panel_gets_everything_in_the_zip_but_a_config_or_data(server: DayzServer, tmp_path: Path):
     """Las zonas de botín van junto a `panel.toml`. Lo del dueño no se pisa, aunque haya otro panel junto al zip."""
     release = unzipped_release(tmp_path / "SGPanel-Server")
-    shutil.copytree(ROOT / "maps" / "chernarus-loot", release / "maps" / "chernarus-loot")
     (release / "panel.toml").write_text("[server]\n", encoding="ascii")
     (release / "data").mkdir()
     (release / "data" / "panel.db").write_bytes(b"los de otro panel")
