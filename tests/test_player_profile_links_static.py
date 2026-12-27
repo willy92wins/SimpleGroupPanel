@@ -28,7 +28,8 @@ def test_profile_link_uses_only_the_player_and_current_server(tmp_path: Path) ->
 
 def test_profile_link_never_falls_back_to_another_server(tmp_path: Path) -> None:
     result = run(tmp_path, """
-      globalThis.history = {replaceState() { location.hash = ""; }};
+      panelHistory.setLink = () => { location.hash = ""; };
+      panelHistory.playerBase = () => {};
       const opened = [];
       servers = [{id: "a"}, {id: "b"}];
       server = servers[0];

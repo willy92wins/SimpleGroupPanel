@@ -36,7 +36,7 @@ def test_social_follows_self_in_cuenta_on_central_only():
     lines = [line.strip() for line in APP.splitlines()]
     self_index = lines.index('["self", "Mi personaje", "user", "", "Cuenta"],')
     assert re.fullmatch(r'\["social", "Nexo", "[a-z]+", "", "Cuenta"\],', lines[self_index + 1])
-    assert 'if (name === "social") return !!server;' in APP
+    assert 'if (name === "social") return !!serverId;' in APP
     assert 'id !== "social" &&' in APP  # El agrupador del central respeta «Cuenta».
     assert 'if (name === "social") return window.Social?.load(force);' in APP
     assert 'if (name !== "social") window.Social?.stop();' in APP

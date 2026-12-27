@@ -35,7 +35,7 @@ const $ = (selector) => {
   if (!elements.has(selector)) elements.set(selector, element(selector));
   return elements.get(selector);
 };
-class Observer { observe() {} unobserve() {} disconnect() {} }
+class Observer { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
 const store = { getItem: () => null, setItem() {}, removeItem() {} };
 const ctx = vm.createContext({
   window: { addEventListener() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }),
@@ -44,7 +44,9 @@ const ctx = vm.createContext({
   ResizeObserver: Observer, IntersectionObserver: Observer, MutationObserver: Observer, performance: { now: () => 0 }, console,
   requestAnimationFrame: () => 0, sessionStorage: store, localStorage: store,
   setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
-  location: { hash: "", search: "", pathname: "/" }, navigator: {}, URLSearchParams, AbortController,
+  location: { hash: "", search: "", pathname: "/", origin: "http://panel.test", href: "http://panel.test/" },
+  navigator: {}, URL, URLSearchParams, AbortController,
+  history: { state: null, length: 1, pushState() {}, replaceState() {}, back() {}, go() {} },
 });
 vm.runInContext(source.replace(/\nsetup\(\);\s*$/, ""), ctx);
 const { body, data } = JSON.parse(fs.readFileSync(0, "utf8"));
