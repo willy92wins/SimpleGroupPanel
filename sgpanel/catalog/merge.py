@@ -360,11 +360,37 @@ class _Resolver:
                     return found
             return None
 
-        resolved, reused = self._resolve_nested(node, lookup)
-        if not reused:
+        resolved, semantic_hit = self._resolve_nested(node, lookup)
+        probation: dict[Any, None] | None = getattr(
+            self, '_nested_probation', None
+        )
+        if probation is None:
+            probation = {}
+            self._nested_probation = probation
+
+        if not semantic_hit:
+            probation.pop(fast_key, None)
             self._remember(
-                self._nested_contexts, fast_key, resolved, self._NESTED_CONTEXT_LIMIT
+                self._nested_contexts,
+                fast_key,
+                resolved,
+                self._NESTED_CONTEXT_LIMIT,
             )
+            return resolved
+
+        if fast_key in probation:
+            probation.pop(fast_key, None)
+            self._remember(
+                self._nested_contexts,
+                fast_key,
+                resolved,
+                self._NESTED_CONTEXT_LIMIT,
+            )
+            return resolved
+
+        self._remember(
+            probation, fast_key, None, self._NESTED_CONTEXT_LIMIT
+        )
         return resolved
 
 
