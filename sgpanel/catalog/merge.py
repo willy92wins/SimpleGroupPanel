@@ -205,15 +205,16 @@ class _Resolver:
 
     # -- propiedades ----------------------------------------------------
     def props(self, node: RapClass, lookup: Callable[[str], RapClass | None]) -> dict[str, Any]:
-        return self._resolve(node, lookup, frozenset())
+        return self._resolve(node, lookup, frozenset(), self._memo)
 
     def _resolve(
         self,
         node: RapClass,
         lookup: Callable[[str], RapClass | None],
         stack: frozenset[int],
+        memo: dict[int, dict[str, Any]],
     ) -> dict[str, Any]:
-        cached = self._memo.get(id(node))
+        cached = memo.get(id(node))
         if cached is not None:
             return cached
         inherited: dict[str, Any] = {}
@@ -224,11 +225,11 @@ class _Resolver:
             elif id(parent) in stack or id(parent) == id(node):
                 self.warnings.append(f"{node.name}: ciclo de herencia con «{node.parent}»")
             else:
-                inherited = self._resolve(parent, lookup, stack | {id(node)})
+                inherited = self._resolve(parent, lookup, stack | {id(node)}, memo)
         resolved = dict(inherited)
         for key, ops in node.ops.items():
             resolved[key] = _fold(ops, inherited.get(key))
-        self._memo[id(node)] = resolved
+        memo[id(node)] = resolved
         return resolved
 
     def root_lookup(self, root_key: str) -> Callable[[str], RapClass | None]:
@@ -266,7 +267,7 @@ class _Resolver:
                     return found
             return None
 
-        return self.props(node, lookup)
+        return self._resolve(node, lookup, frozenset(), {})
 
 
 def _display_name(value: Any, texts: Mapping[str, str] | None) -> str | None:
