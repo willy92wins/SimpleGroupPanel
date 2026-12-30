@@ -142,3 +142,73 @@ def test_inherited_nested_cycle_warning_once_per_distinct_edge():
     # Each separate crate defines its own Cargo/Shelf nodes. Same warning text but two
     # distinct resolved recursive edges; inheriting either must not repeat its warning.
     assert len(cycles) == 2, len(cycles)
+
+def test_irrelevant_nested_classes_do_not_repeat_warm_parent_resolution(monkeypatch):
+    import tracemalloc
+
+    templates = _root_templates(32)
+    base = _with(_class("ManyCopiesCrate"), _class("Cargo", templates[-1].name))
+    variants = [_with(_class(f"VariantCrate{i}", "ManyCopiesCrate"), _class("Unrelated"))
+                for i in range(5000)]
+    roots = merge.build_roots([_addon("Addons/repeated_fixture.pbo", [_root(
+        _with(_class("CfgVehicles"), *templates, base, *variants))])])
+    resolver = merge._Resolver(roots, [])
+    lookup = resolver.root_lookup("cfgvehicles")
+    for template in templates:
+        assert resolver.props(roots["cfgvehicles"].classes[template.name.lower()], lookup)["itemscargosize"] == [2, 2]
+    folds = 0
+    original = merge._fold
+    def counted(ops, inherited):
+        nonlocal folds
+        folds += 1
+        return original(ops, inherited)
+    monkeypatch.setattr(merge, "_fold", counted)
+    tracemalloc.start()
+    try:
+        for variant in variants:
+            actual = roots["cfgvehicles"].classes[variant.name.lower()]
+            assert merge._cargo(resolver.chain("cfgvehicles", actual), resolver) == ([2, 2], False)
+        retained, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    # The 5,000 local Unrelated classes cannot affect any template lookup.
+    # Bound property folds AND retained/peak allocations, independent of memo representation.
+    assert folds <= 64, folds
+    assert retained < 8 * 1024 * 1024, retained
+    assert peak < 12 * 1024 * 1024, peak
+
+
+def test_nested_missing_parent_warns_once_across_root_and_equivalent_scopes():
+    shared = _class("CargoTemplate", "Missing", itemsCargoSize=[2, 2])
+    base = _with(_class("ManyCopiesCrate"), _class("Cargo", shared.name))
+    separate = _with(_class("SeparateCrate"), _class("CargoTemplate", "MISSING", itemsCargoSize=[3, 3]),
+                     _class("Cargo", "CargoTemplate"))
+    variants = [_with(_class(f"VariantCrate{i}", "ManyCopiesCrate"), _class("Unrelated"))
+                for i in range(5000)]
+    roots = merge.build_roots([_addon("Addons/missing_fixture.pbo", [_root(
+        _with(_class("CfgVehicles"), shared, base, separate, *variants))])])
+    resolver = merge._Resolver(roots, [])
+    lookup = resolver.root_lookup("cfgvehicles")
+    assert resolver.props(roots["cfgvehicles"].classes["cargotemplate"], lookup)["itemscargosize"] == [2, 2]
+    for variant in variants:
+        actual = roots["cfgvehicles"].classes[variant.name.lower()]
+        assert merge._cargo(resolver.chain("cfgvehicles", actual), resolver) == ([2, 2], False)
+    actual = roots["cfgvehicles"].classes["separatecrate"]
+    assert merge._cargo(resolver.chain("cfgvehicles", actual), resolver) == ([3, 3], False)
+    missing = [w for w in resolver.warnings if "padre ausente" in w]
+    # The duplicate warning text from a distinct node must not be suppressed.
+    assert len(missing) == 2, len(missing)
+
+def test_distinct_nested_parent_identity_is_correct_and_bounded():
+    base = _with(_class("ManyCopiesCrate"), _class("Cargo", "CargoTemplate"))
+    variants = [_with(_class(f"VariantCrate{i}", "ManyCopiesCrate"),
+                     _class("CargoTemplate", itemsCargoSize=[i % 19 + 1, i % 23 + 1]))
+                for i in range(5000)]
+    roots = merge.build_roots([_addon("Addons/distinct_fixture.pbo", [_root(
+        _with(_class("CfgVehicles"), base, *variants))])])
+    resolver = merge._Resolver(roots, [])
+    for i, variant in enumerate(variants):
+        actual = roots["cfgvehicles"].classes[variant.name.lower()]
+        assert merge._cargo(resolver.chain("cfgvehicles", actual), resolver) == ([i % 19 + 1, i % 23 + 1], False)
+    assert len(resolver._nested_memo) <= 128
+    assert len(resolver._nested_contexts) <= 32
