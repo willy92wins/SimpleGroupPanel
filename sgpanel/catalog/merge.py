@@ -34,7 +34,7 @@ from .rap import OP_APPEND, OP_DELETE, OP_SET, RapClass
 ROOT_NAMES = ("cfgvehicles", "cfgweapons", "cfgmagazines")
 
 #: Se sube a la huella de caché: cambiar el lector invalida lo resuelto.
-READER_REVISION = "catalog-b1-3"
+READER_REVISION = "catalog-b1-4"
 
 
 @dataclass
@@ -202,6 +202,8 @@ class _Resolver:
         self.roots = roots
         self.warnings = warnings
         self._memo: dict[int, dict[str, Any]] = {}
+        self._nested_memo: dict[tuple[int, ...], dict[int, dict[str, Any]]] = {}
+        self._cycle_warnings: set[tuple[int, int]] = set()
 
     # -- propiedades ----------------------------------------------------
     def props(self, node: RapClass, lookup: Callable[[str], RapClass | None]) -> dict[str, Any]:
@@ -214,23 +216,50 @@ class _Resolver:
         stack: frozenset[int],
         memo: dict[int, dict[str, Any]],
     ) -> dict[str, Any]:
-        cached = memo.get(id(node))
-        if cached is not None:
-            return cached
-        inherited: dict[str, Any] = {}
-        if node.parent:
-            parent = lookup(node.parent)
-            if parent is None:
-                self.warnings.append(f"{node.name}: padre ausente «{node.parent}»")
-            elif id(parent) in stack or id(parent) == id(node):
-                self.warnings.append(f"{node.name}: ciclo de herencia con «{node.parent}»")
+        path = set(stack)
+        pending: list[RapClass] = []
+        current = node
+        while True:
+            current_id = id(current)
+            cached = memo.get(current_id)
+            if cached is None:
+                inherited: dict[str, Any] = {}
+                if current.parent:
+                    parent = lookup(current.parent)
+                    if parent is None:
+                        self.warnings.append(
+                            f"{current.name}: padre ausente «{current.parent}»"
+                        )
+                    elif id(parent) in path or id(parent) == current_id:
+                        edge = (current_id, id(parent))
+                        if edge not in self._cycle_warnings:
+                            self._cycle_warnings.add(edge)
+                            self.warnings.append(
+                                f"{current.name}: ciclo de herencia con «{current.parent}»"
+                            )
+                    else:
+                        pending.append(current)
+                        path.add(current_id)
+                        current = parent
+                        continue
+                resolved = dict(inherited)
+                for key, ops in current.ops.items():
+                    resolved[key] = _fold(ops, inherited.get(key))
+                memo[current_id] = resolved
             else:
-                inherited = self._resolve(parent, lookup, stack | {id(node)}, memo)
-        resolved = dict(inherited)
-        for key, ops in node.ops.items():
-            resolved[key] = _fold(ops, inherited.get(key))
-        memo[id(node)] = resolved
-        return resolved
+                resolved = cached
+
+            while pending:
+                child = pending.pop()
+                child_id = id(child)
+                path.discard(child_id)
+                inherited = resolved
+                child_resolved = dict(inherited)
+                for key, ops in child.ops.items():
+                    child_resolved[key] = _fold(ops, inherited.get(key))
+                memo[child_id] = child_resolved
+                resolved = child_resolved
+            return resolved
 
     def root_lookup(self, root_key: str) -> Callable[[str], RapClass | None]:
         root = self.roots[root_key]
@@ -254,20 +283,26 @@ class _Resolver:
 
     def nested_props(self, node: RapClass, chain: list[RapClass]) -> dict[str, Any]:
         """Propiedades de una clase anidada (p. ej. `Cargo`), con su ámbito."""
-        scopes = list(chain)
+        scopes = [scope for scope in chain if scope.classes]
+        context = tuple(id(scope) for scope in scopes)
+        memo = self._nested_memo.get(context)
+        if memo is None:
+            memo = {}
+            self._nested_memo[context] = memo
 
         def lookup(name: str) -> RapClass | None:
+            key = _key(name)
             for scope in scopes:
-                found = scope.classes.get(_key(name))
+                found = scope.classes.get(key)
                 if found is not None:
                     return found
             for root in self.roots.values():
-                found = root.classes.get(_key(name))
+                found = root.classes.get(key)
                 if found is not None:
                     return found
             return None
 
-        return self._resolve(node, lookup, frozenset(), {})
+        return self._resolve(node, lookup, frozenset(), memo)
 
 
 def _display_name(value: Any, texts: Mapping[str, str] | None) -> str | None:

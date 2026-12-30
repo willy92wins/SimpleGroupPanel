@@ -68,8 +68,10 @@ class _Parser:
                 depth += 1
             elif value in ("}", ")", "]"):
                 if depth == 0:
-                    self.pos -= 1
-                    return
+                    if value == "}":
+                        self.pos -= 1
+                        return
+                    raise CfgTextError(f'cierre inesperado: {value}')
                 depth -= 1
             elif value == ";" and depth == 0:
                 return
