@@ -360,11 +360,10 @@ class _Resolver:
                     return found
             return None
 
-        resolved, reused = self._resolve_nested(node, lookup)
-        if not reused:
-            self._remember(
-                self._nested_contexts, fast_key, resolved, self._NESTED_CONTEXT_LIMIT
-            )
+        resolved, _ = self._resolve_nested(node, lookup)
+        self._remember(
+            self._nested_contexts, fast_key, resolved, self._NESTED_CONTEXT_LIMIT
+        )
         return resolved
 
 
