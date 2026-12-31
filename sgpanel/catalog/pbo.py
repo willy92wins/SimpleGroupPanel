@@ -37,6 +37,8 @@ MAX_NAME_LEN = 1024
 MAX_EXPANDED = 64 * 1024 * 1024
 #: Tope de entrada que se intenta expandir (config.bin completo de pboProject).
 MAX_PACKED_INPUT = 8 * 1024 * 1024
+#: Tope de bytes de cabecera que se conservan para validar una reutilización.
+MAX_HEADER_BYTES = 4 * 1024 * 1024
 
 _ENTRY = struct.Struct("<5I")
 
@@ -104,7 +106,7 @@ def lzss_expand(src: bytes, limit: int) -> bytes:
     return bytes(out)
 
 
-def _read_cstring(fh, limit: int) -> str:
+def _read_cstring(fh, limit: int, capture: bytearray | None = None) -> str:
     chunk = bytearray()
     while True:
         raw = fh.read(1)
@@ -112,6 +114,12 @@ def _read_cstring(fh, limit: int) -> str:
             raise PboError("cabecera PBO truncada")
         byte = raw[0]
         if byte == 0:
+            if (
+                capture is not None
+                and len(capture) + len(chunk) + 1 <= MAX_HEADER_BYTES
+            ):
+                capture.extend(chunk)
+                capture.append(0)
             return chunk.decode("latin-1")
         if byte < 0x20:
             raise PboError("nombre corrupto en la cabecera del PBO")
@@ -120,10 +128,12 @@ def _read_cstring(fh, limit: int) -> str:
             raise PboError("nombre demasiado largo en la cabecera del PBO")
 
 
-def _read_uint32(fh) -> int:
+def _read_uint32(fh, capture: bytearray | None = None) -> int:
     raw = fh.read(4)
     if len(raw) != 4:
         raise PboError("cabecera PBO truncada")
+    if capture is not None and len(capture) + 4 <= MAX_HEADER_BYTES:
+        capture.extend(raw)
     return struct.unpack("<I", raw)[0]
 
 
@@ -136,6 +146,8 @@ class Pbo:
         self.entries: list[PboEntry] = []
         self._size = 0
         self._file_stat: tuple[int, int, int, int, int] | None = None
+        # Bytes exactos de la cabecera leída, para validar reutilizaciones.
+        self._header_bytes: bytes | None = None
         self._load(previous)
 
     @property
@@ -144,6 +156,15 @@ class Pbo:
             if key.lower() == "prefix":
                 return value
         return ""
+
+    @staticmethod
+    def _entries_fit(
+        entries: list[PboEntry], header_size: int, size: int
+    ) -> bool:
+        offset = header_size
+        for entry in entries:
+            offset += entry.data_size
+        return offset <= size
 
     def _load(self, previous: "Pbo | None" = None) -> None:
         try:
@@ -159,17 +180,28 @@ class Pbo:
                 self._size = info.st_size
                 self._file_stat = opened
                 prior = getattr(previous, "_file_stat", None)
+                recorded = getattr(previous, "_header_bytes", None)
                 if (
                     prior is not None
                     and prior == opened
                     and opened[2] != 0
                     and opened[3] != 0
                     and opened[4] != 0
+                    and recorded is not None
                 ):
-                    self.properties = previous.properties.copy()
-                    self.entries = previous.entries.copy()
-                else:
-                    self._parse_header(fh)
+                    try:
+                        same = fh.read(len(recorded)) == recorded
+                    except OSError:
+                        same = False
+                    if same and self._entries_fit(
+                        previous.entries, len(recorded), info.st_size
+                    ):
+                        self.properties = previous.properties.copy()
+                        self.entries = previous.entries.copy()
+                        self._header_bytes = recorded
+                        return
+                fh.seek(0)
+                self._parse_header(fh)
         except OSError as exc:
             raise PboError(f"no se puede leer {self.path}: {exc}") from exc
 
@@ -180,20 +212,21 @@ class Pbo:
         # La firma es el nombre vacío de la primera entrada y su campo de método:
         # se vuelve al inicio y la tabla se lee con la misma rutina que el resto.
         fh.seek(0)
+        capture = bytearray()
         entries: list[PboEntry] = []
         while True:
-            name = _read_cstring(fh, MAX_NAME_LEN)
-            method = _read_uint32(fh)
-            original_size = _read_uint32(fh)
-            _reserved = _read_uint32(fh)
-            _timestamp = _read_uint32(fh)
-            data_size = _read_uint32(fh)
+            name = _read_cstring(fh, MAX_NAME_LEN, capture)
+            method = _read_uint32(fh, capture)
+            original_size = _read_uint32(fh, capture)
+            _reserved = _read_uint32(fh, capture)
+            _timestamp = _read_uint32(fh, capture)
+            data_size = _read_uint32(fh, capture)
             if name == "" and method == METHOD_VERS:
                 while True:
-                    key = _read_cstring(fh, MAX_NAME_LEN)
+                    key = _read_cstring(fh, MAX_NAME_LEN, capture)
                     if not key:
                         break
-                    value = _read_cstring(fh, 4096)
+                    value = _read_cstring(fh, 4096, capture)
                     self.properties[key] = value
                 continue
             if name == "":
@@ -225,6 +258,12 @@ class Pbo:
         if offset > self._size:
             raise PboError("datos del PBO fuera del fichero (truncado)")
         self.entries = placed
+        if (
+            len(capture) == fh.tell()
+            and len(capture) <= MAX_HEADER_BYTES
+            and capture[: len(MAGIC)] == MAGIC
+        ):
+            self._header_bytes = bytes(capture)
 
     def read(self, entry: PboEntry) -> bytes:
         """Devuelve el contenido descomprimido de `entry`."""

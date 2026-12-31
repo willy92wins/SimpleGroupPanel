@@ -283,3 +283,47 @@ def test_replacement_during_string_cache_lookup_reparses_opened_archive(tmp_path
     assert cold.lookup("ChangingCrate")["display_name"] == "Visible label"
     warm = build_catalog(server, [], cache)
     assert warm.to_json() == cold.to_json()
+
+
+def test_in_place_header_write_after_second_fstat_is_read(tmp_path, monkeypatch):
+    import os
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    path = addons / "changing.pbo"
+    config = named_config("ChangingCrate", "$STR_TITLE")
+    table = b"Language,English\nSTR_TITLE,Visible label\n"
+    old = pbofake.build_pbo([("config.bin", config), ("dummy_table.csv", table)], trailer=False)
+    new = pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table)], trailer=False)
+    assert len(old) == len(new)
+    start = old.index(b"dummy_table.csv")
+    assert old[:start] + b"stringtable.csv" + old[start + 15:] == new
+    path.write_bytes(old)
+    before = path.stat()
+    initial_identity = (before.st_dev, before.st_ino)
+    original_fstat = pbo.os.fstat
+    header_stats = 0
+
+    def write_after_snapshot(fd):
+        nonlocal header_stats
+        snapshot = original_fstat(fd)
+        if (snapshot.st_dev, snapshot.st_ino) == initial_identity:
+            header_stats += 1
+            if header_stats == 2:
+                with path.open("r+b") as writer:
+                    writer.seek(start)
+                    writer.write(b"stringtable.csv")
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                after = path.stat()
+                assert (after.st_dev, after.st_ino) == initial_identity
+                assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+                assert path.read_bytes() == new
+        return snapshot
+
+    monkeypatch.setattr(pbo.os, "fstat", write_after_snapshot)
+    cache = tmp_path / "cache"
+    cold = build_catalog(server, [], cache)
+    assert header_stats == 2 and cold.state == "ready", cold.error
+    assert cold.lookup("ChangingCrate")["display_name"] == "Visible label"
+    assert build_catalog(server, [], cache).to_json() == cold.to_json()
