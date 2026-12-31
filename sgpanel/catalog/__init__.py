@@ -122,30 +122,40 @@ def _relative_key(path: Path, root: Path, prefix: str | None = None) -> str:
 
 def _prepare(
     cache: store.Store, path: Path, key: str
-) -> tuple[str | None, list[tuple[str, bytes]] | None]:
+) -> tuple[
+    str | None,
+    list[tuple[str, bytes]] | None,
+    pbo.Pbo | None,
+]:
     """sha del config ("" sin config, None ilegible) y miembros si hubo que leer."""
     try:
         info = path.stat()
     except OSError:
-        return None, None
+        return None, None, None
     signature = (info.st_size, info.st_mtime_ns)
     cached = cache.remembered(key, signature)
     if cached is not None:
-        return cached, None
+        return cached, None, None
+    reused = None
     try:
-        members = pbo.Pbo(path).config_members()
+        bundle = pbo.Pbo(path)
+        reused = bundle
+        members = bundle.config_members()
     except pbo.PboError:
-        return None, None
+        return None, None, reused
     if not members:
         cache.remember(key, signature, "")
-        return "", None
+        return "", None, reused
     digest = pbo.config_digest(members)
     cache.remember(key, signature, digest)
-    return digest, members
+    return digest, members, reused
 
 
 def _prepare_strings(
-    cache: store.Store, path: Path, key: str
+    cache: store.Store,
+    path: Path,
+    key: str,
+    reused: pbo.Pbo | None = None,
 ) -> tuple[str | None, bytes | None]:
     """sha del `stringtable.csv` ("" sin tabla, None fallo transitorio) y bytes.
 
@@ -164,7 +174,10 @@ def _prepare_strings(
     if remembered is not None:
         return remembered, None
     try:
-        bundle = pbo.Pbo(path)
+        if reused is not None:
+            bundle = pbo.Pbo(path, reused)
+        else:
+            bundle = pbo.Pbo(path)
         member = bundle.stringtable()
         if member is None:
             cache.remember_strings(key, signature, "")
@@ -295,11 +308,14 @@ def build_catalog(
         unreadable: list[str] = []
         strings_incomplete = False
         for path, key, mod, order in candidates:
-            digest, members = _prepare(cache, path, key)
+            digest, members, reused = _prepare(cache, path, key)
             digests.append((key, digest))
             if digest is None:
                 unreadable.append(key)
-            string_digest, string_data = _prepare_strings(cache, path, key)
+            string_digest, string_data = _prepare_strings(
+                cache, path, key, reused
+            )
+            reused = None
             if string_digest is None:
                 strings_incomplete = True
             text_digests.append((key, string_digest))
