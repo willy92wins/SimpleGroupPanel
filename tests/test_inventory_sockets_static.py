@@ -16,7 +16,8 @@ def test_socket_matching_preserves_order_identity_and_vacancies():
     end = source.index("\n  function positive(", start)
     check = r"""
 const assert = require("node:assert/strict");
-let calls = 0;
+let calls = 0, maps = 0;
+class Map extends globalThis.Map { constructor(...args){ super(...args); maps++; } }
 const slotOf = o => {calls++; return o.at.slot?.toLowerCase() || "";};
 const nameOf = o => o.id;
 const el = (tag, cls, textContent) => ({tag,cls,textContent,children:[],attrs:{},
@@ -37,7 +38,7 @@ function reference(keys,items,partial,parent){
   return {rows,vacant};
 }
 function compare(keys,items,partial,parent){
-  calls=0;
+  calls=0; maps=0;
   const expected=reference(keys,items,partial,parent);
   const tree=sockets(keys,items,partial,parent);
   const visible=tree.children.filter(x=>Object.hasOwn(x,"key"));
@@ -59,6 +60,7 @@ function compare(keys,items,partial,parent){
   }
   // Existing normalized slots need not be re-read for each configured key.
   assert.ok(calls <= new Set(items).size);
+  if (!items.length || !keys.length) assert.equal(maps,0,"empty input must allocate no index");
 }
 const a=item("a","slotA"),b=item("b","SLOTA"),u=item("u",null);
 compare(["slotA","SLOTA","slota","missing",""],[a,a,b,u,a],true,{id:"parent"});

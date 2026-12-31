@@ -304,15 +304,17 @@
     strip.setAttribute("role", "group");
     strip.setAttribute("aria-label", parent ? "Accesorios de " + nameOf(parent) : "Ranuras de equipo");
     const vacant = [];
-    const bySlot = new Map();
-    for (const item of remaining) {
-      const slot = slotOf(item);
-      const bucket = bySlot.get(slot);
-      if (bucket) bucket.items.push(item);
-      else bySlot.set(slot, { items: [item], next: 0 });
+    const bySlot = remaining.size !== 0 && keys.length !== 0 ? new Map() : null;
+    if (bySlot) {
+      for (const item of remaining) {
+        const slot = slotOf(item);
+        const bucket = bySlot.get(slot);
+        if (bucket) bucket.items.push(item);
+        else bySlot.set(slot, { items: [item], next: 0 });
+      }
     }
     for (const key of keys) {
-      const bucket = bySlot.get(key.toLowerCase());
+      const bucket = bySlot ? bySlot.get(key.toLowerCase()) : undefined;
       const item = bucket && bucket.next < bucket.items.length ? bucket.items[bucket.next++] : undefined;
       if (parent && !item) {
         vacant.push(key);
