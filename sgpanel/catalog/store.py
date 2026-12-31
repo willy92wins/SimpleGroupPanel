@@ -47,36 +47,28 @@ def _read_json(path: Path) -> Any:
 
 
 def _write_json(path: Path, payload: Any) -> None:
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    tmp = Path(tmp_name)
-    handle = None
+    tmp_dir = None
+    stage = None
     try:
-        # closefd=False keeps fd ownership here; fdopen never closes it, even on failure.
-        handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n", closefd=False)
-        with handle:
+        tmp_dir = Path(
+            tempfile.mkdtemp(prefix=f".{path.name}.", dir=str(path.parent))
+        )
+        stage = tmp_dir / path.name
+        with open(stage, "w", encoding="utf-8", newline="\n") as handle:
             # dumps, y no dump: a un fichero, Python recorre el catálogo sin su codificador rápido y tarda el triple.
             handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
-        fd_to_close, fd = fd, None
-        os.close(fd_to_close)
-        os.replace(tmp, path)
-    except BaseException:
-        if handle is not None:
+        os.replace(stage, path)
+    finally:
+        if stage is not None:
             try:
-                handle.close()
+                stage.unlink()
             except OSError:
                 pass
-        if fd is not None:
+        if tmp_dir is not None:
             try:
-                os.close(fd)
+                tmp_dir.rmdir()
             except OSError:
                 pass
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
 
 
 def parse_members(members: list[tuple[str, bytes]]) -> dict[str, Any]:
