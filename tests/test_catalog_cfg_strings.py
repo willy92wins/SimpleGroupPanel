@@ -98,3 +98,16 @@ def test_str_subclass_observable_index_behavior():
             return value
     text = Observable('"' + 'a' * 100 + '"')
     assert _tokenize(text) == reference_tokenize(text)
+
+
+def test_mid_string_escape_tail_differential():
+    slash = chr(92)
+    quote = chr(34)
+    prefixes = ('a', 'path', 'long' * 40, chr(0x65e5))
+    tails = ('', 'tail', 'x' * 200, chr(0x732b), slash + 'z', slash + quote + 'ending')
+    for prefix in prefixes:
+        for escaped in ('a', quote, slash, chr(0x65e5)):
+            for tail in tails:
+                for ending in ('', quote, slash, quote + '; next=2;'):
+                    text = quote + prefix + slash + escaped + tail + ending
+                    assert _tokenize(text) == reference_tokenize(text), repr(text)
