@@ -331,7 +331,10 @@ def config_digest(members: list[tuple[str, bytes]]) -> str:
     if len(members) == 1:
         name, data = members[0]
         parser = b"text\x00" if name.lower().endswith(".cpp") else b"binary\x00"
-        digest = hashlib.sha256(CONFIG_DIGEST_DOMAIN + parser + data)
+        digest = hashlib.sha256()
+        digest.update(CONFIG_DIGEST_DOMAIN)
+        digest.update(parser)
+        digest.update(data)
         return digest.hexdigest()
     digest = hashlib.sha256()
     for name, data in members:

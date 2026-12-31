@@ -67,3 +67,19 @@ def test_old_single_config_cache_recomputed_on_upgrade(tmp_path):
     assert index[f'Addons/{text_path.name}'][2] != index[f'Addons/{binary_path.name}'][2]
     warm=build_catalog(server, [], cache)
     assert warm.to_json()==result.to_json()
+
+def test_large_single_config_digest_avoids_payload_sized_copy():
+    import tracemalloc
+    data = b'x' * (4 * 1024 * 1024)
+    expected = hashlib.sha256(pbo.CONFIG_DIGEST_DOMAIN + b'text\0' + data).hexdigest()
+    already_tracing = tracemalloc.is_tracing()
+    if already_tracing:
+        pytest.skip('requires isolated allocation measurement')
+    tracemalloc.start()
+    try:
+        actual = pbo.config_digest([('config.cpp', data)])
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert actual == expected
+    assert peak < 512 * 1024, peak
