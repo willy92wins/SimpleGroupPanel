@@ -31,8 +31,8 @@ def test_two_writers_use_independent_stages_and_publish_complete_payloads(tmp_pa
         with lock:
             source = Path(src)
             staged.append(source)
-            assert source.parent != destination.parent
-            assert source.parent.parent == destination.parent
+            assert source.parent == destination.parent
+            assert len(source.name) == 21 and source.name.endswith(".tmp")
             assert json.loads(source.read_text(encoding="utf-8")) == payloads[local.writer]
             real_replace(src, dst)
             published.append(json.loads(destination.read_text(encoding="utf-8")))
@@ -77,7 +77,7 @@ def test_replace_failure_preserves_previous_bytes_and_removes_only_own_stage(tmp
 
     def failed_replace(src, dst):
         staged.append(Path(src))
-        assert Path(src).parent.parent == destination.parent
+        assert Path(src).parent == destination.parent
         assert json.loads(Path(src).read_text(encoding="utf-8")) == {"new": 1}
         raise OSError("replace failed")
 
@@ -88,7 +88,6 @@ def test_replace_failure_preserves_previous_bytes_and_removes_only_own_stage(tmp
     assert unrelated.read_bytes() == b"other writer"
     assert len(staged) == 1
     assert not staged[0].exists()
-    assert not staged[0].parent.exists()
     assert set(tmp_path.iterdir()) == {destination, unrelated}
 
 
@@ -128,7 +127,7 @@ def test_stage_is_closed_before_publishing(tmp_path, monkeypatch):
         return handle
     def verify_closed_replace(src, dst):
         assert len(handles) == 1 and handles[0].closed
-        assert Path(src).parent.parent == Path(dst).parent
+        assert Path(src).parent == Path(dst).parent
         assert json.loads(Path(src).read_text(encoding="utf-8")) == {"ready": True}
         real_replace(src, dst)
     with monkeypatch.context() as patch:
@@ -139,7 +138,7 @@ def test_stage_is_closed_before_publishing(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [destination]
 
 
-@pytest.mark.parametrize("boundary", ["stage = tmp_dir / path.name", "with open(stage,", "handle.write(json.dumps(", "os.replace(stage, path)"])
+@pytest.mark.parametrize("boundary", ["owned_path = candidate", "handle.write(serialized)", "os.replace(owned_path, path)"])
 def test_interrupt_preserves_previous_and_private_stage_cleanup(tmp_path, monkeypatch, boundary):
     destination = tmp_path / "cache.json"
     previous = b'{"published":true}'
@@ -193,3 +192,96 @@ def test_destination_replacement_uses_regular_file_creation_mode(tmp_path):
     reference.unlink()
     store._write_json(destination, {"mode": True})
     assert stat.S_IMODE(destination.stat().st_mode) == expected
+
+
+def test_collision_retry_and_exhaustion_preserve_unowned_stage(tmp_path, monkeypatch):
+    destination = tmp_path / "cache.json"
+    neighbor = tmp_path / ("." + "a" * 16 + ".tmp")
+    neighbor.write_bytes(b"other writer")
+    tokens = iter(["a" * 16, "b" * 16])
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "token_hex", lambda n: next(tokens))
+        store._write_json(destination, {"new": 1})
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"new": 1}
+    assert neighbor.read_bytes() == b"other writer"
+    calls = []
+    def collide(n):
+        calls.append(n)
+        return "a" * 16
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "token_hex", collide)
+        with pytest.raises(FileExistsError):
+            store._write_json(destination, {"new": 2})
+    assert 0 < len(calls) <= 32
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"new": 1}
+    assert neighbor.read_bytes() == b"other writer"
+    assert set(tmp_path.iterdir()) == {destination, neighbor}
+
+
+def test_serializes_before_opening_stage(tmp_path, monkeypatch):
+    destination = tmp_path / "cache.json"
+    destination.write_text("{}", encoding="utf-8")
+    def must_not_open(*args, **kwargs):
+        raise AssertionError("opened stage before serialization")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "open", must_not_open, raising=False)
+        with pytest.raises(TypeError):
+            store._write_json(destination, {"bad": object()})
+    assert destination.read_text(encoding="utf-8") == "{}"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("failure", ["write", "close"])
+def test_write_and_close_failure_cleanup(tmp_path, monkeypatch, failure):
+    destination = tmp_path / "cache.json"
+    destination.write_text("{}", encoding="utf-8")
+    neighbor = tmp_path / "other-writer.tmp"
+    neighbor.write_bytes(b"other writer")
+    handles = []
+    real_open = open
+    class FailingHandle:
+        def __init__(self, handle):
+            self.handle = handle
+            self.name = handle.name
+            self.failed = False
+        def write(self, data):
+            if failure == "write":
+                raise OSError("fixture write")
+            return self.handle.write(data)
+        def close(self):
+            if failure == "close" and not self.failed:
+                self.failed = True
+                raise OSError("fixture close")
+            self.handle.close()
+    def fail_open(*args, **kwargs):
+        h = FailingHandle(real_open(*args, **kwargs))
+        handles.append(h)
+        return h
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "open", fail_open, raising=False)
+        with pytest.raises(OSError, match="fixture " + failure):
+            store._write_json(destination, {"new": 1})
+    assert len(handles) == 1 and handles[0].handle.closed
+    assert destination.read_text(encoding="utf-8") == "{}"
+    assert neighbor.read_bytes() == b"other writer"
+    assert set(tmp_path.iterdir()) == {destination, neighbor}
+
+
+def test_long_destination_uses_short_sibling_and_no_unlink_after_success(tmp_path, monkeypatch):
+    destination = tmp_path / ("effective-" + "a" * 64 + ".json")
+    real_replace = os.replace
+    observed = []
+    def replace(src, dst):
+        source = Path(src)
+        assert source.parent == destination.parent
+        assert len(source.name) < len(destination.name)
+        observed.append(source)
+        real_replace(src, dst)
+    def unexpected_unlink(*args, **kwargs):
+        raise AssertionError("unlinked after successful publication")
+    with monkeypatch.context() as patch:
+        patch.setattr(store.os, "replace", replace)
+        patch.setattr(store.os, "unlink", unexpected_unlink)
+        store._write_json(destination, {"ok": True})
+    assert len(observed) == 1 and not observed[0].exists()
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"ok": True}
