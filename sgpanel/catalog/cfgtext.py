@@ -234,6 +234,7 @@ def _tokenize(text: str) -> tuple[list[tuple[str, str]], bool]:
     index = 0
     size = len(text)
     plain = type(text) is str
+    find = text.find if plain else None
     while index < size:
         char = text[index]
         if char in " \t\r\n":
@@ -254,16 +255,34 @@ def _tokenize(text: str) -> tuple[list[tuple[str, str]], bool]:
             continue
         if char == '"':
             index += 1
-            if plain:
-                close = text.find('"', index)
-                end = size if close < 0 else close
-                escape = text.find("\\", index, end)
-                if escape < 0:
-                    tokens.append(("string", text[index:end]))
-                    index = size if close < 0 else close + 1
+            if plain and index < size:
+                first = text[index]
+                if first == '"':
+                    tokens.append(("string", ""))
+                    index += 1
                     continue
-                chunk = [text[index:escape]]
-                index = escape
+                if first != "\\":
+                    close = find('"', index + 1)
+                    end = size if close < 0 else close
+                    if close == index + 1:
+                        tokens.append(("string", first))
+                        index = close + 1
+                        continue
+                    escape = find("\\", index + 1, end)
+                    if escape < 0:
+                        tokens.append(("string", text[index:end]))
+                        index = size if close < 0 else close + 1
+                        continue
+                    chunk = [text[index:escape]]
+                    index = escape
+                    if index + 1 < size:
+                        chunk.append(text[index + 1])
+                        index += 2
+                    else:
+                        chunk.append("\\")
+                        index = size
+                else:
+                    chunk = []
             else:
                 chunk = []
             while index < size:
