@@ -328,3 +328,83 @@ def test_late_config_disappearance_does_not_poison_existing_fingerprint(
     assert restored.unreadable == []
     if raced.state == "ready" and raced.fingerprint == first.fingerprint:
         assert raced.lookup("Fixture") == restored.lookup("Fixture")
+
+
+@pytest.mark.parametrize("kind", ["config", "text"])
+def test_late_digest_change_with_preserved_signature_recovers_next_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+):
+    import json
+    import os
+
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    cache = tmp_path / "cache"
+    path = addons / "generic.pbo"
+    if kind == "config":
+        old = pbofake.build_pbo([("config.bin", _config("Fixture", (2, 3)))])
+        new = pbofake.build_pbo([("config.bin", _config("Fixture", (8, 9)))])
+        field, old_value, new_value = "size", [2, 3], [8, 9]
+        evict = ("addon-*.json", "effective-*.json")
+    else:
+        cfg = _named_config("Fixture", "$STR_demo")
+        old = pbofake.build_pbo([("config.bin", cfg), ("stringtable.csv", _csv([
+            {"key": "str_demo", "spanish": "Original"}
+        ]))])
+        new = pbofake.build_pbo([("config.bin", cfg), ("stringtable.csv", _csv([
+            {"key": "str_demo", "spanish": "Changed!"}
+        ]))])
+        field, old_value, new_value = "display_name", "Original", "Changed!"
+        evict = ("strings-*.json", "effective-*.json")
+    assert len(old) == len(new)
+    path.write_bytes(old)
+    (addons / "zz-control.pbo").write_bytes(pbofake.build_pbo([
+        ("config.bin", _config("Control", (4, 5))),
+        ("stringtable.csv", _csv([{"key": "str_other", "spanish": "Control"}])),
+    ]))
+    original_stat = path.stat()
+    first = build_catalog(server, [], cache)
+    assert first.state == "ready", first.error
+    assert first.lookup("Fixture")[field] == old_value
+    assert first.lookup("Control")["size"] == [4, 5]
+    prior_index = json.loads((cache / "index.json").read_text(encoding="utf-8"))["addons"]
+    affected = ("Addons/generic.pbo", "Addons/generic.pbo" + store.STRINGS_KEY)
+    control = ("Addons/zz-control.pbo", "Addons/zz-control.pbo" + store.STRINGS_KEY)
+    assert all(key in prior_index for key in affected + control)
+    for pattern in evict:
+        for artifact in cache.glob(pattern):
+            artifact.unlink()
+    original = store.Store.load_effective
+    fired = False
+
+    def replace_preserving_signature(self, fingerprint):
+        nonlocal fired
+        if not fired:
+            fired = True
+            path.write_bytes(new)
+            os.utime(path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+            actual = path.stat()
+            assert (actual.st_size, actual.st_mtime_ns) == (original_stat.st_size, original_stat.st_mtime_ns)
+        return original(self, fingerprint)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(store.Store, "load_effective", replace_preserving_signature)
+        raced = build_catalog(server, [], cache)
+    assert fired
+    persisted = json.loads((cache / "index.json").read_text(encoding="utf-8"))["addons"]
+    assert all(key not in persisted for key in affected)
+    assert all(persisted[key] == prior_index[key] for key in control)
+    # Replacement remains in place with unchanged size and mtime throughout retry.
+    if raced.state == "ready" and raced.fingerprint == first.fingerprint:
+        assert raced.lookup("Fixture")[field] == old_value
+    recovered = build_catalog(server, [], cache)
+    assert recovered.state == "ready", recovered.error
+    assert recovered.lookup("Fixture")[field] == new_value
+    assert recovered.lookup("Control")["size"] == [4, 5]
+    assert recovered.fingerprint != first.fingerprint
+    assert recovered.unreadable == []
+    warm = build_catalog(server, [], cache)
+    assert warm.state == "ready", warm.error
+    assert warm.fingerprint == recovered.fingerprint
+    assert warm.lookup("Fixture")[field] == new_value

@@ -175,6 +175,15 @@ class Store:
     def remember_strings(self, key: str, signature: tuple[int, int], digest: str) -> None:
         self.remember(key + STRINGS_KEY, signature, digest)
 
+    def forget_archive(self, key: str) -> None:
+        """Olvida las firmas recordadas del PBO y de sus textos."""
+        removed = False
+        for entry_key in (key, key + STRINGS_KEY):
+            if self._index.pop(entry_key, None) is not None:
+                removed = True
+        if removed:
+            self._dirty = True
+
     def flush(self) -> None:
         if not self._dirty:
             return

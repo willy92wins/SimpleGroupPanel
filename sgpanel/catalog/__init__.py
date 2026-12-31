@@ -202,6 +202,7 @@ def _materialise_strings(
     path: Path,
     digest: str | None,
     data: bytes | None,
+    key: str | None = None,
 ) -> dict[str, str] | None:
     """Tabla de textos de un PBO, recuperándola del disco si falta o caducó."""
     if not digest:
@@ -214,6 +215,8 @@ def _materialise_strings(
             bundle = pbo.Pbo(path)
             member = bundle.stringtable()
             if member is None:
+                if key is not None:
+                    cache.forget_archive(key)
                 raise CatalogError(
                     f"{path} ya no contiene stringtable.csv durante la construcción del catálogo; reintentar"
                 )
@@ -222,6 +225,8 @@ def _materialise_strings(
             return None
         observed = hashlib.sha256(data).hexdigest()
         if observed != digest:
+            if key is not None:
+                cache.forget_archive(key)
             raise CatalogError(
                 f"{path} cambió durante la construcción del catálogo; reintentar"
             )
@@ -253,12 +258,14 @@ def _materialise(
                 raise _UnverifiedConfigRead from exc
             if not members:
                 if digest:
+                    cache.forget_archive(key)
                     raise CatalogError(
                         f"{path} ya no contiene config durante la construcción del catálogo; reintentar"
                     )
                 return None
             observed = pbo.config_digest(members)
             if digest and observed != digest:
+                cache.forget_archive(key)
                 raise CatalogError(
                     f"{path} cambió durante la construcción del catálogo; reintentar"
                 )
@@ -363,7 +370,9 @@ def build_catalog(
                     if addon is None:
                         unreadable.append(key)
                 effective_digests.append((key, effective_digest))
-                table = _materialise_strings(cache, path, string_digest, string_data)
+                table = _materialise_strings(
+                    cache, path, string_digest, string_data, key=key
+                )
                 if string_digest and table is None:
                     strings_incomplete = True
                     effective_text_digests.append((key, None))
