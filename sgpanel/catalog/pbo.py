@@ -189,7 +189,13 @@ class Pbo:
                     and opened[4] != 0
                     and recorded is not None
                 ):
-                    if fh.read(len(recorded)) == recorded and self._entries_fit(
+                    matched = True
+                    for start in range(0, len(recorded), 4096):
+                        expected = recorded[start:start + 4096]
+                        if fh.read(len(expected)) != expected:
+                            matched = False
+                            break
+                    if matched and self._entries_fit(
                         previous.entries, len(recorded), info.st_size
                     ):
                         self.properties = previous.properties.copy()
@@ -238,7 +244,8 @@ class Pbo:
             )
             if len(entries) > MAX_ENTRIES:
                 raise PboError("demasiadas entradas en el PBO")
-        offset = fh.tell()
+        header_end = fh.tell()
+        offset = header_end
         placed: list[PboEntry] = []
         for entry in entries:
             placed.append(
@@ -255,7 +262,7 @@ class Pbo:
             raise PboError("datos del PBO fuera del fichero (truncado)")
         self.entries = placed
         if (
-            len(capture) == fh.tell()
+            len(capture) == header_end
             and len(capture) <= MAX_HEADER_BYTES
             and capture[: len(MAGIC)] == MAGIC
         ):

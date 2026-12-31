@@ -373,3 +373,91 @@ def test_transient_second_header_read_preserves_independent_retry(tmp_path, monk
     warm = build_catalog(server, [], cache)
     assert warm.state == "ready", warm.error
     assert warm.lookup("AuditCrate")["display_name"] == "Visible label"
+
+
+def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, monkeypatch):
+    import os
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    archive = addons / "crate.pbo"
+    config = named_config("AuditCrate", "$STR_TITLE")
+    table = b"Language,English\nSTR_TITLE,Visible label\n"
+    old = pbofake.build_pbo([("config.bin", config), ("dummy_table.csv", table)] + [(f"data/object_{n:04}.paa", b"") for n in range(1000)], trailer=False)
+    short = pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table), ("filler.bin", b"")], trailer=False)
+    new = pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table), ("filler.bin", b"\0" * (len(old)-len(short)))], trailer=False)
+    assert len(old) == len(new) and len(short) < 8192 and len(old) > 8192
+    archive.write_bytes(old)
+    before = archive.stat()
+    identity = (before.st_dev, before.st_ino)
+    original_open = open
+    original_fstat = pbo.os.fstat
+    stats = 0
+    switched = False
+
+    class BodyFault:
+        def __init__(self, fh):
+            self.fh = fh
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.fh.close()
+        def __getattr__(self, key):
+            return getattr(self.fh, key)
+        def read(self, n=-1):
+            if switched and (n < 0 or self.fh.tell()+n > 8192):
+                raise OSError("fault restricted to unrelated body beyond 8 KiB")
+            return self.fh.read(n)
+
+    def wrap(path, *args, **kwargs):
+        fh = original_open(path, *args, **kwargs)
+        return BodyFault(fh) if Path(path) == archive else fh
+
+    def replace_after_snapshot(fd):
+        nonlocal stats, switched
+        snapshot = original_fstat(fd)
+        if (snapshot.st_dev, snapshot.st_ino) == identity:
+            stats += 1
+            if stats == 2:
+                with original_open(archive, "r+b") as writer:
+                    writer.write(new)
+                os.utime(archive, ns=(before.st_atime_ns, before.st_mtime_ns))
+                now = archive.stat()
+                assert (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) == (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                switched = True
+        return snapshot
+
+    monkeypatch.setattr(pbo, "open", wrap, raising=False)
+    monkeypatch.setattr(pbo.os, "fstat", replace_after_snapshot)
+    cache = tmp_path / "cache"
+    cold = build_catalog(server, [], cache)
+    assert switched and cold.state == "ready", cold.error
+    assert cold.lookup("AuditCrate")["display_name"] == "Visible label"
+    assert build_catalog(server, [], cache).to_json() == cold.to_json()
+
+
+def test_first_header_parse_does_not_require_redundant_tell(tmp_path, monkeypatch):
+    archive = tmp_path / "crate.pbo"
+    archive.write_bytes(pbofake.build_pbo([("config.cpp", b"class CfgVehicles {};")], trailer=False))
+    original_open = open
+
+    class TellFault:
+        def __init__(self, fh):
+            self.fh = fh
+            self.calls = 0
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.fh.close()
+        def __getattr__(self, key):
+            return getattr(self.fh, key)
+        def tell(self):
+            self.calls += 1
+            if self.calls > 1:
+                raise OSError("synthetic redundant tell failure")
+            return self.fh.tell()
+
+    monkeypatch.setattr(pbo, "open", lambda path, *a, **kw: TellFault(original_open(path, *a, **kw)), raising=False)
+    parsed = pbo.Pbo(archive)
+    assert len(parsed.entries) == 1 and parsed.entries[0].name == "config.cpp"
