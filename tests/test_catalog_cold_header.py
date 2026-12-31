@@ -1,0 +1,170 @@
+from pathlib import Path
+
+from sgpanel.catalog import build_catalog, pbo
+from . import pbofake
+from .test_catalog_format import _config
+
+
+def test_cold_catalog_parses_each_unchanged_pbo_header_once(tmp_path: Path, monkeypatch) -> None:
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    files = {
+        "both.pbo": [("config.bin", _config(name="ColdCrate")), ("stringtable.csv", b"Language,English\nSTR_GENERIC,Label\n")],
+        "config.pbo": [("config.bin", _config(name="ConfigCrate"))],
+        "texts.pbo": [("stringtable.csv", b"Language,English\nSTR_OTHER,Other\n")],
+    }
+    for name, members in files.items():
+        (addons / name).write_bytes(pbofake.build_pbo(members + [(f"data/object_{n:03}.paa", b"") for n in range(120)]))
+    original = pbo.Pbo
+    opened = []
+
+    class Counted(original):
+        def __init__(self, path):
+            opened.append(Path(path).name)
+            super().__init__(path)
+
+    monkeypatch.setattr(pbo, "Pbo", Counted)
+    cache = tmp_path / "cache"
+    cold = build_catalog(server, [], cache)
+    assert cold.state == "ready", cold.error
+    assert cold.unreadable == []
+    assert cold.lookup("ColdCrate") is not None
+    assert cold.lookup("ConfigCrate") is not None
+    assert sorted(opened) == sorted(files)
+    opened.clear()
+    warm = build_catalog(server, [], cache)
+    assert warm.state == "ready", warm.error
+    assert warm.fingerprint == cold.fingerprint
+    assert warm.lookup("ColdCrate") == cold.lookup("ColdCrate")
+    assert warm.lookup("ConfigCrate") == cold.lookup("ConfigCrate")
+    assert opened == []
+
+def test_failed_first_header_read_does_not_hide_independent_texts(tmp_path, monkeypatch):
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    (addons / "control.pbo").write_bytes(pbofake.build_pbo([("config.bin", named_config("ControlCrate", "$STR_TITLE"))]))
+    (addons / "provider.pbo").write_bytes(pbofake.build_pbo([("config.bin", named_config("ProviderCrate", "$STR_TITLE")), ("stringtable.csv", b"Language,English\nSTR_TITLE,Visible label\n")]))
+    original = pbo.Pbo
+    attempts = []
+
+    class RetryHeader(original):
+        def __init__(self, path):
+            if Path(path).name == "provider.pbo":
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise pbo.PboError("temporary unavailable") from OSError("temporary unavailable")
+            super().__init__(path)
+
+    monkeypatch.setattr(pbo, "Pbo", RetryHeader)
+    cache = tmp_path / "cache"
+    first = build_catalog(server, [], cache)
+    assert first.state == "ready", first.error
+    assert first.unreadable == ["Addons/provider.pbo"]
+    assert first.lookup("ControlCrate")["display_name"] == "Visible label"
+    assert len(attempts) == 2
+    second = build_catalog(server, [], cache)
+    assert second.state == "ready", second.error
+    assert second.unreadable == []
+    assert second.lookup("ProviderCrate")["display_name"] == "Visible label"
+    assert len(attempts) == 3
+
+
+def test_changed_signature_does_not_reuse_prior_header(tmp_path, monkeypatch):
+    import os
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    path = addons / "changing.pbo"
+    config = named_config("ChangingCrate", "$STR_TITLE")
+    path.write_bytes(pbofake.build_pbo([("config.bin", config), ("stringtable.csv", b"Language,English\nSTR_TITLE,Old label\n")]))
+    original = pbo.Pbo
+    opens = []
+    replaced = False
+
+    class ChangingHeader(original):
+        def __init__(self, p):
+            opens.append(Path(p).name)
+            super().__init__(p)
+
+        def config_members(self):
+            nonlocal replaced
+            members = super().config_members()
+            if not replaced:
+                replaced = True
+                stamp = path.stat()
+                path.write_bytes(pbofake.build_pbo([("data/extra.paa", b"extra payload"), ("config.bin", config), ("stringtable.csv", b"Language,English\nSTR_TITLE,New label\n")]))
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+            return members
+
+    monkeypatch.setattr(pbo, "Pbo", ChangingHeader)
+    result = build_catalog(server, [], tmp_path / "cache")
+    assert result.state == "ready", result.error
+    assert result.lookup("ChangingCrate")["display_name"] == "New label"
+    assert opens == ["changing.pbo", "changing.pbo"]
+
+def test_failed_config_data_read_does_not_hide_independent_texts(tmp_path, monkeypatch):
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    (addons / "control.pbo").write_bytes(pbofake.build_pbo([("config.bin", named_config("ControlCrate", "$STR_TITLE"))]))
+    (addons / "provider.pbo").write_bytes(pbofake.build_pbo([("config.bin", named_config("ProviderCrate", "$STR_TITLE")), ("stringtable.csv", b"Language,English\nSTR_TITLE,Visible label\n")]))
+    original = pbo.Pbo
+    attempts = []
+
+    class RetryMember(original):
+        def config_members(self):
+            if self.path.name == "provider.pbo":
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise pbo.PboError("temporary unavailable") from OSError("temporary unavailable")
+            return super().config_members()
+
+    monkeypatch.setattr(pbo, "Pbo", RetryMember)
+    cache = tmp_path / "cache"
+    first = build_catalog(server, [], cache)
+    assert first.state == "ready", first.error
+    assert first.unreadable == ["Addons/provider.pbo"]
+    assert first.lookup("ControlCrate")["display_name"] == "Visible label"
+    assert len(attempts) == 1
+    second = build_catalog(server, [], cache)
+    assert second.state == "ready", second.error
+    assert second.unreadable == []
+    assert second.lookup("ProviderCrate")["display_name"] == "Visible label"
+    assert len(attempts) == 2
+
+
+def test_individual_cold_side_keeps_warm_other_side(tmp_path, monkeypatch):
+    import json
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    path = addons / "both.pbo"
+    path.write_bytes(pbofake.build_pbo([("config.bin", named_config("CacheCrate", "$STR_TITLE")), ("stringtable.csv", b"Language,English\nSTR_TITLE,Visible label\n")]))
+    cache = tmp_path / "cache"
+    first = build_catalog(server, [], cache)
+    assert first.state == "ready", first.error
+    original = pbo.Pbo
+    opened = []
+
+    class Counted(original):
+        def __init__(self, path):
+            opened.append(Path(path).name)
+            super().__init__(path)
+
+    monkeypatch.setattr(pbo, "Pbo", Counted)
+    for key in ("Addons/both.pbo", "Addons/both.pbo#stringtable"):
+        idx = cache / "index.json"
+        payload = json.loads(idx.read_text(encoding="utf-8"))
+        del payload["addons"][key]
+        idx.write_text(json.dumps(payload), encoding="utf-8")
+        opened.clear()
+        rebuilt = build_catalog(server, [], cache)
+        assert rebuilt.state == "ready", rebuilt.error
+        assert rebuilt.to_json() == first.to_json()
+        assert opened == ["both.pbo"]
