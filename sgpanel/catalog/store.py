@@ -51,12 +51,27 @@ def _write_json(path: Path, payload: Any) -> None:
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
     )
     tmp = Path(tmp_name)
+    handle = None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        # closefd=False keeps fd ownership here; fdopen never closes it, even on failure.
+        handle = os.fdopen(fd, "w", encoding="utf-8", newline="\n", closefd=False)
+        with handle:
             # dumps, y no dump: a un fichero, Python recorre el catálogo sin su codificador rápido y tarda el triple.
             handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        fd_to_close, fd = fd, None
+        os.close(fd_to_close)
         os.replace(tmp, path)
     except BaseException:
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             tmp.unlink()
         except OSError:

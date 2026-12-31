@@ -123,3 +123,28 @@ def test_fdopen_failure_does_not_leak_raw_descriptor_or_stage(tmp_path, monkeypa
                 os.close(fd)
             except OSError:
                 pass
+
+
+def test_descriptor_is_closed_before_publishing(tmp_path, monkeypatch):
+    destination = tmp_path / "cache.json"
+    real_fdopen = os.fdopen
+    real_replace = os.replace
+    descriptors = []
+
+    def track_fdopen(fd, *args, **kwargs):
+        assert kwargs.get("closefd") is False
+        descriptors.append(fd)
+        return real_fdopen(fd, *args, **kwargs)
+
+    def verify_closed_replace(src, dst):
+        assert len(descriptors) == 1
+        with pytest.raises(OSError):
+            os.fstat(descriptors[0])
+        real_replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.os, "fdopen", track_fdopen)
+        patch.setattr(store.os, "replace", verify_closed_replace)
+        store._write_json(destination, {"ready": True})
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"ready": True}
+    assert list(tmp_path.iterdir()) == [destination]
