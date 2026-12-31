@@ -387,20 +387,84 @@
       edgeSet.add(box.bottom);
     }
     const edges = [...edgeSet].sort((a, b) => a - b);
-    let used = 0;
-    for (let i = 1; i < edges.length; i++) {
-      const edge = edges[i];
-      const dy = edge - edges[i - 1];
-      let right = 0;
-      for (const box of boxes) {
-        if (box.y >= edge || box.bottom < edge) continue;
-        used += Math.max(0, box.right - Math.max(box.x, right)) * dy;
-        right = Math.max(right, box.right);
+    let used = boxes.length * (edges.length - 1) >= 100000 ? sweepCapacity(boxes, edges) : null;
+    if (used === null) {
+      used = 0;
+      for (let i = 1; i < edges.length; i++) {
+        const edge = edges[i];
+        const dy = edge - edges[i - 1];
+        let right = 0;
+        for (const box of boxes) {
+          if (box.y >= edge || box.bottom < edge) continue;
+          used += Math.max(0, box.right - Math.max(box.x, right)) * dy;
+          right = Math.max(right, box.right);
+        }
       }
     }
-    // Si solo conocemos la celda de origen, la ocupación es una cota inferior.
     const prefix = cargo.some(item => !item.span) ? "≥" : "";
     return "(" + prefix + used + "/" + grid.w * grid.h + ")";
+  }
+
+  function sweepCapacity(boxes, edges) {
+    const bands = edges.length - 1;
+    const visits = boxes.length * bands;
+    let eventCount = 0;
+    for (const box of boxes) {
+      if (Math.max(box.x, 0) < box.right && box.y < box.bottom) eventCount += 2;
+    }
+    if (eventCount <= 0) return null;
+    const eventSortCost = eventCount * Math.log2(eventCount);
+    if (eventSortCost >= visits) return null;
+    const events = [];
+    for (const box of boxes) {
+      const left = Math.max(box.x, 0);
+      if (left >= box.right || box.y >= box.bottom) continue;
+      events.push({ x: left, box, add: true }, { x: box.right, box, add: false });
+    }
+    events.sort((a, b) => a.x - b.x || (a.add ? 1 : 0) - (b.add ? 1 : 0));
+    let active = 0;
+    let sweepCost = eventSortCost;
+    for (let i = 0; i < events.length;) {
+      const x = events[i].x;
+      while (i < events.length && events[i].x === x) {
+        active += events[i].add ? 1 : -1;
+        i++;
+      }
+      if (i < events.length) sweepCost += active * Math.log2(active + 1);
+    }
+    if (sweepCost >= visits) return null;
+    let used = 0;
+    const activeBoxes = new Set();
+    for (let i = 0; i < events.length;) {
+      const x = events[i].x;
+      while (i < events.length && events[i].x === x) {
+        const event = events[i++];
+        if (event.add) activeBoxes.add(event.box);
+        else activeBoxes.delete(event.box);
+      }
+      if (i >= events.length) break;
+      const nextX = events[i].x;
+      if (activeBoxes.size === 0) continue;
+      const intervals = [];
+      for (const box of activeBoxes) intervals.push([box.y, box.bottom]);
+      intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      let union = 0;
+      let top = intervals[0][0];
+      let bottom = intervals[0][1];
+      for (let j = 1; j < intervals.length; j++) {
+        const interval = intervals[j];
+        if (interval[0] > bottom) {
+          union += bottom - top;
+          top = interval[0];
+          bottom = interval[1];
+        } else if (interval[1] > bottom) {
+          bottom = interval[1];
+        }
+      }
+      union += bottom - top;
+      used += union * (nextX - x);
+    }
+    return used;
   }
 
   function contents(doc, pack, counter) {

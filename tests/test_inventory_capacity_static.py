@@ -38,6 +38,33 @@ for (let i=0; i<500; i++) {
   const marker = cargo.some(item => !item.span) ? "\u2265" : "";
   assert.equal(capacity(g,cargo), "("+marker+cells.size+"/"+g.w*g.h+")");
 }
+
+// Exercise sparse large mod grids and heavily overlapping/touching footprints.
+// Oracle counts individual cells; production must not allocate a huge grid.
+function oracle(g,cargo) {
+  const cells=new Set();
+  for(const {at,span} of cargo){
+    const [w,h]=span||[1,1];
+    for(let y=at.row;y<at.row+h;y++) for(let x=at.col;x<at.col+w;x++) cells.add(y*g.w+x);
+  }
+  return "("+(cargo.some(item=>!item.span)?"\u2265":"")+cells.size+"/"+g.w*g.h+")";
+}
+function largeCheck(g,cargo) {
+  cargo.forEach(item=>{Object.freeze(item.at); if(item.span)Object.freeze(item.span);Object.freeze(item);});
+  Object.freeze(cargo);Object.freeze(g);
+  assert.equal(capacity(g,cargo),oracle(g,cargo));
+}
+largeCheck({w:60,h:1800},Array.from({length:500},(_,i)=>i%17===0?cell(i%60,i*3):cell(i%60,i*3,1,1)));
+largeCheck({w:40,h:1200},Array.from({length:500},(_,i)=>cell(i%35,i*2,3,2)));
+for(let i=0;i<80;i++){
+  const g={w:40+rand(40),h:800+rand(400)};
+  const cargo=Array.from({length:200+rand(300)},()=>{
+    const x=rand(g.w),y=rand(g.h);
+    return rand(8)?cell(x,y,Math.min(5,g.w-x),Math.min(5,g.h-y)):cell(x,y);
+  });
+  largeCheck(g,cargo);
+}
+
 """
     subprocess.run(
         [node, "-"], input=source[start:end] + check, text=True, encoding="utf-8",
