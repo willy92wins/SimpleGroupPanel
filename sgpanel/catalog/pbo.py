@@ -189,18 +189,14 @@ class Pbo:
                     and opened[4] != 0
                     and recorded is not None
                 ):
-                    try:
-                        same = fh.read(len(recorded)) == recorded
-                    except OSError:
-                        same = False
-                    if same and self._entries_fit(
+                    if fh.read(len(recorded)) == recorded and self._entries_fit(
                         previous.entries, len(recorded), info.st_size
                     ):
                         self.properties = previous.properties.copy()
                         self.entries = previous.entries.copy()
                         self._header_bytes = recorded
                         return
-                fh.seek(0)
+                    fh.seek(0)
                 self._parse_header(fh)
         except OSError as exc:
             raise PboError(f"no se puede leer {self.path}: {exc}") from exc

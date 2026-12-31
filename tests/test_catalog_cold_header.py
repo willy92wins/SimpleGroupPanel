@@ -327,3 +327,49 @@ def test_in_place_header_write_after_second_fstat_is_read(tmp_path, monkeypatch)
     assert header_stats == 2 and cold.state == "ready", cold.error
     assert cold.lookup("ChangingCrate")["display_name"] == "Visible label"
     assert build_catalog(server, [], cache).to_json() == cold.to_json()
+
+
+def test_transient_second_header_read_preserves_independent_retry(tmp_path, monkeypatch):
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    archive = addons / "crate.pbo"
+    config = named_config("AuditCrate", "$STR_TITLE")
+    archive.write_bytes(pbofake.build_pbo([("config.bin", config), ("stringtable.csv", b"Language,English\nSTR_TITLE,Visible label\n")], trailer=False))
+    original_open = open
+    opens = 0
+
+    class Fault:
+        def __init__(self, fh):
+            self.fh = fh
+            self.failed = False
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.fh.close()
+        def __getattr__(self, key):
+            return getattr(self.fh, key)
+        def read(self, n=-1):
+            if not self.failed:
+                self.failed = True
+                raise OSError("temporary unavailable on second header read")
+            return self.fh.read(n)
+
+    def wrap(path, *args, **kwargs):
+        nonlocal opens
+        fh = original_open(path, *args, **kwargs)
+        if Path(path) == archive:
+            opens += 1
+            if opens == 3:  # config header, config member, then independent string header
+                return Fault(fh)
+        return fh
+
+    monkeypatch.setattr(pbo, "open", wrap, raising=False)
+    cache = tmp_path / "cache"
+    cold = build_catalog(server, [], cache)
+    assert cold.state == "ready", cold.error
+    assert cold.lookup("AuditCrate")["display_name"] is None
+    warm = build_catalog(server, [], cache)
+    assert warm.state == "ready", warm.error
+    assert warm.lookup("AuditCrate")["display_name"] == "Visible label"
