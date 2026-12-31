@@ -33,8 +33,9 @@ from .rap import OP_APPEND, OP_DELETE, OP_SET, RapClass
 #: Raíces que entran en el catálogo, en orden de preferencia ante colisiones.
 ROOT_NAMES = ("cfgvehicles", "cfgweapons", "cfgmagazines")
 
-#: Se sube a la huella de caché: cambiar el lector invalida lo resuelto.
-READER_REVISION = "catalog-b1-4"
+#: Se sube a las huellas de caché: cambiar el lector invalida índice, addons
+#: y catálogo resuelto, y no solo los ficheros ya versionados.
+READER_REVISION = "catalog-b1-5"
 
 
 @dataclass

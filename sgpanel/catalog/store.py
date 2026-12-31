@@ -90,7 +90,11 @@ class Store:
     # -- índice ---------------------------------------------------------
     def _load_index(self) -> None:
         raw = _read_json(self._path)
-        if not isinstance(raw, dict) or raw.get("schema") != CACHE_SCHEMA:
+        if (
+            not isinstance(raw, dict)
+            or raw.get("schema") != CACHE_SCHEMA
+            or raw.get("revision") != READER_REVISION
+        ):
             return
         addons = raw.get("addons")
         if not isinstance(addons, dict):
