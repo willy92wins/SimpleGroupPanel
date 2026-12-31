@@ -304,8 +304,16 @@
     strip.setAttribute("role", "group");
     strip.setAttribute("aria-label", parent ? "Accesorios de " + nameOf(parent) : "Ranuras de equipo");
     const vacant = [];
+    const bySlot = new Map();
+    for (const item of remaining) {
+      const slot = slotOf(item);
+      const bucket = bySlot.get(slot);
+      if (bucket) bucket.items.push(item);
+      else bySlot.set(slot, { items: [item], next: 0 });
+    }
     for (const key of keys) {
-      const item = items.find(obj => slotOf(obj) === key.toLowerCase() && remaining.has(obj));
+      const bucket = bySlot.get(key.toLowerCase());
+      const item = bucket && bucket.next < bucket.items.length ? bucket.items[bucket.next++] : undefined;
       if (parent && !item) {
         vacant.push(key);
         continue;
