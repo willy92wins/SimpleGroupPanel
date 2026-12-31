@@ -132,3 +132,27 @@ def test_discards_private_accumulator_immediately_at_reset(reset):
         yield OP_SET, ["final"]
 
     assert _fold(ops(), None) == ["final"]
+
+
+@pytest.mark.parametrize("reset", [OP_SET, OP_DELETE])
+def test_next_append_releases_discarded_assigned_list(reset):
+    import gc
+    import weakref
+
+    class AssignedList(list):
+        pass
+
+    def ops():
+        assigned = AssignedList()
+        ref = weakref.ref(assigned)
+        yield OP_SET, assigned
+        yield OP_APPEND, (1,)
+        assigned.extend([0] * 100)
+        del assigned
+        yield OP_APPEND, (2,)
+        yield reset, None
+        gc.collect()
+        assert ref() is None
+        yield OP_SET, ["final"]
+
+    assert _fold(ops(), None) == ["final"]

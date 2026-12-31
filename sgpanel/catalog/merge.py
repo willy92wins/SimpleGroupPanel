@@ -124,8 +124,7 @@ def _fold(ops: Iterable[tuple[str, Any]], inherited: Any) -> Any:
             if owned:
                 value.extend(list(payload))
             else:
-                base = value if isinstance(value, list) else []
-                private = list(base)
+                private = list(value) if isinstance(value, list) else []
                 private.extend(list(payload))
                 value = private
                 private = None
