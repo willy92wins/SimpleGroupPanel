@@ -188,6 +188,7 @@ def _prepare_strings(
     remembered = cache.remembered_strings(key, signature, now_ns=observed_ns)
     if remembered is not None:
         return remembered, None
+    settled = store.is_settled(signature[1], observed_ns)
     try:
         if reused is not None:
             bundle = pbo.Pbo(path, reused)
@@ -195,24 +196,18 @@ def _prepare_strings(
             bundle = pbo.Pbo(path)
         member = bundle.stringtable()
         if member is None:
-            verified = _stat_matches(path, signature) and store.is_settled(
-                signature[1], observed_ns
-            )
+            verified = _stat_matches(path, signature) and settled
             cache.remember_strings(key, signature, "", verified=verified)
             return "", None
         data = bundle.read(member)
     except pbo.PboError as exc:
         if not isinstance(exc.__cause__, OSError):
-            verified = _stat_matches(path, signature) and store.is_settled(
-                signature[1], observed_ns
-            )
+            verified = _stat_matches(path, signature) and settled
             cache.remember_strings(key, signature, "", verified=verified)
             return "", None
         return None, None
     digest = hashlib.sha256(data).hexdigest()
-    verified = _stat_matches(path, signature) and store.is_settled(
-        signature[1], observed_ns
-    )
+    verified = _stat_matches(path, signature) and settled
     cache.remember_strings(key, signature, digest, verified=verified)
     return digest, data
 

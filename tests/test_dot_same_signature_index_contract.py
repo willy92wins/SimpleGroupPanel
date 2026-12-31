@@ -43,8 +43,9 @@ def test_legacy_index_is_revalidated_once_without_destroying_content_cache(tmp_p
 
 def test_recent_unchanged_promotion_reuses_parsed_and_then_is_zero_read(tmp_path,monkeypatch):
     server,p,cache,old,_=make_archive(tmp_path);stamp=(time.time_ns()//1_000_000)*1_000_000
-    write_at(p,old,stamp);first=build_catalog(server,[],cache);assert first.state=='ready'
-    calls=instrument(monkeypatch);later=stamp+60_000_000_000;monkeypatch.setattr(time,'time_ns',lambda:later);monkeypatch.setattr(time,'time',lambda:later/1_000_000_000)
+    sig=write_at(p,old,stamp);monkeypatch.setattr(time,'time_ns',lambda:sig[1]+500_000_000)
+    first=build_catalog(server,[],cache);assert first.state=='ready'
+    calls=instrument(monkeypatch);later=sig[1]+60_000_000_000;monkeypatch.setattr(time,'time_ns',lambda:later);monkeypatch.setattr(time,'time',lambda:later/1_000_000_000)
     second=build_catalog(server,[],cache);assert second.state=='ready' and second.fingerprint==first.fingerprint;assert calls['reads']>0 and calls['parse']==0
     calls.update(reads=0,parse=0);third=build_catalog(server,[],cache);assert third.fingerprint==second.fingerprint and calls=={'reads':0,'parse':0}
 

@@ -180,6 +180,32 @@ class Store:
                 entries[key] = (value[0], value[1], value[2], verified)
         self._index = entries
 
+    def _demote_archive(self, key: str) -> None:
+        """Invalida la verificación de las entradas del PBO y de sus textos."""
+        for entry_key in (key, key + STRINGS_KEY):
+            entry = self._index.get(entry_key)
+            if entry is not None and entry[3]:
+                self._index[entry_key] = (entry[0], entry[1], entry[2], False)
+                self._dirty = True
+
+    def _remembered(
+        self,
+        entry_key: str,
+        archive_key: str,
+        signature: tuple[int, int],
+        *,
+        now_ns: int | None = None,
+    ) -> str | None:
+        if not is_settled(signature[1], now_ns):
+            self._demote_archive(archive_key)
+            return None
+        entry = self._index.get(entry_key)
+        if entry is None or entry[0] != signature[0] or entry[1] != signature[1]:
+            return None
+        if not entry[3]:
+            return None
+        return entry[2]
+
     def remembered(
         self,
         key: str,
@@ -188,16 +214,17 @@ class Store:
         now_ns: int | None = None,
     ) -> str | None:
         """sha recordado para `key` si firma coincide, está verificada y asentada."""
-        entry = self._index.get(key)
-        if entry is None or entry[0] != signature[0] or entry[1] != signature[1]:
-            return None
-        if not entry[3]:
-            return None
-        if not is_settled(signature[1], now_ns):
-            self._index[key] = (entry[0], entry[1], entry[2], False)
-            self._dirty = True
-            return None
-        return entry[2]
+        archive_key = (
+            key.removesuffix(STRINGS_KEY)
+            if STRINGS_KEY and key.endswith(STRINGS_KEY)
+            else key
+        )
+        return self._remembered(
+            key,
+            archive_key,
+            signature,
+            now_ns=now_ns,
+        )
 
     def remember(
         self,
@@ -222,7 +249,12 @@ class Store:
         now_ns: int | None = None,
     ) -> str | None:
         """sha del `stringtable.csv` recordado para el PBO `key`, o None."""
-        return self.remembered(key + STRINGS_KEY, signature, now_ns=now_ns)
+        return self._remembered(
+            key + STRINGS_KEY,
+            key,
+            signature,
+            now_ns=now_ns,
+        )
 
     def remember_strings(
         self,

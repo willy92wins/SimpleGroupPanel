@@ -15,10 +15,11 @@ def test_same_signature_update_before_quiescent_revalidation(tmp_path,monkeypatc
     recent_ns=(time.time_ns()//1_000_000)*1_000_000
     def write(payload):
         p.write_bytes(payload);os.utime(p,ns=(recent_ns,recent_ns));s=p.stat();return s.st_size,s.st_mtime_ns
-    sig=write(old);first=build_catalog(server,[],cache);assert first.state=='ready' and first.lookup('Fixture')['size']==[2,3]
+    sig=write(old);monkeypatch.setattr(time,'time_ns',lambda:sig[1]+500_000_000)
+    first=build_catalog(server,[],cache);assert first.state=='ready' and first.lookup('Fixture')['size']==[2,3]
     assert write(new)==sig
     # Simulate later observation without changing the file signature.
-    later=recent_ns+60_000_000_000
+    later=sig[1]+60_000_000_000
     monkeypatch.setattr(time,'time_ns',lambda:later)
     monkeypatch.setattr(time,'time',lambda:later/1_000_000_000)
     second=build_catalog(server,[],cache);assert second.state=='ready';assert second.lookup('Fixture')['size']==[8,9]
