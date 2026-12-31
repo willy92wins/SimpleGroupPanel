@@ -38,8 +38,51 @@ for (let i=0; i<500; i++) {
   const marker = cargo.some(item => !item.span) ? "\u2265" : "";
   assert.equal(capacity(g,cargo), "("+marker+cells.size+"/"+g.w*g.h+")");
 }
+
+// Keep historical IEEE-754 accumulation order when grid area is not a safe integer.
+const W=2**27,H=2**26;
+const huge={w:W+224,h:H+448};
+const hugeCargo=[cell(0,448,W,H),...Array.from({length:224},(_,i)=>cell(W+i,2*i,1,1))];
+assert.equal(capacity(huge,hugeCargo),"(9007199254741216/9007274416769024)");
+
+// Invalid direct-call inputs still use the historical band calculation.
+const fallbackCargo=()=>Array.from({length:500},(_,i)=>cell(i%50,3*i,1,1));
+const fallbackGrid={w:60,h:1800};
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(0.5,2.25,2.5,0.5)]),"(501.25/108000)");
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(-2,5,4,1)]),"(502/108000)");
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(58,5,5,2)]),"(510/108000)");
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(6,5,0,2)]),"(500/108000)");
+assert.equal(capacity({w:60.5,h:1800},fallbackCargo()),"(500/108900)");
+assert.equal(capacity({w:2**40,h:4096},fallbackCargo()),"(500/4503599627370496)");
+
+// Exercise sparse large mod grids and heavily overlapping/touching footprints.
+// Oracle counts individual cells; production must not allocate a huge grid.
+function oracle(g,cargo) {
+  const cells=new Set();
+  for(const {at,span} of cargo){
+    const [w,h]=span||[1,1];
+    for(let y=at.row;y<at.row+h;y++) for(let x=at.col;x<at.col+w;x++) cells.add(y*g.w+x);
+  }
+  return "("+(cargo.some(item=>!item.span)?"\u2265":"")+cells.size+"/"+g.w*g.h+")";
+}
+function largeCheck(g,cargo) {
+  cargo.forEach(item=>{Object.freeze(item.at); if(item.span)Object.freeze(item.span);Object.freeze(item);});
+  Object.freeze(cargo);Object.freeze(g);
+  assert.equal(capacity(g,cargo),oracle(g,cargo));
+}
+largeCheck({w:60,h:1800},Array.from({length:500},(_,i)=>i%17===0?cell(i%60,i*3):cell(i%60,i*3,1,1)));
+largeCheck({w:40,h:1200},Array.from({length:500},(_,i)=>cell(i%35,i*2,3,2)));
+for(let i=0;i<80;i++){
+  const g={w:40+rand(40),h:800+rand(400)};
+  const cargo=Array.from({length:200+rand(300)},()=>{
+    const x=rand(g.w),y=rand(g.h);
+    return rand(8)?cell(x,y,Math.min(5,g.w-x),Math.min(5,g.h-y)):cell(x,y);
+  });
+  largeCheck(g,cargo);
+}
+
 """
     subprocess.run(
-        [node, "-"], input=source[start:end] + check, text=True, encoding="utf-8",
+        [node, "-"], input="'use strict';\n" + source[start:end] + check, text=True, encoding="utf-8",
         capture_output=True, check=True, timeout=15,
     )
