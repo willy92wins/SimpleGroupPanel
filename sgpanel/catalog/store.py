@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -46,11 +47,21 @@ def _read_json(path: Path) -> Any:
 
 
 def _write_json(path: Path, payload: Any) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        # dumps, y no dump: a un fichero, Python recorre el catálogo sin su codificador rápido y tarda el triple.
-        handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            # dumps, y no dump: a un fichero, Python recorre el catálogo sin su codificador rápido y tarda el triple.
+            handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def parse_members(members: list[tuple[str, bytes]]) -> dict[str, Any]:
