@@ -52,10 +52,11 @@ def _write_json(path: Path, payload: Any) -> None:
     handle = None
     owned_path = None
     published = False
+    replace_uncertain = False
     try:
         last_collision = None
         for _ in range(16):
-            candidate = os.path.join(str(path.parent), f".{secrets.token_hex(8)}.tmp")
+            candidate = os.path.join(str(path.parent), f".{secrets.token_hex(4)}.tmp")
             try:
                 handle = open(candidate, "x", encoding="utf-8", newline="\n")
             except FileExistsError as exc:
@@ -68,10 +69,16 @@ def _write_json(path: Path, payload: Any) -> None:
             raise last_collision
         handle.write(serialized)
         handle.close()
-        os.replace(owned_path, path)
+        replace_uncertain = True
+        try:
+            os.replace(owned_path, path)
+        except OSError:
+            replace_uncertain = False
+            raise
         published = True
+        replace_uncertain = False
     finally:
-        if not published:
+        if not published and not replace_uncertain:
             if owned_path is None and handle is not None:
                 owned_path = getattr(handle, "name", None)
             if handle is not None:

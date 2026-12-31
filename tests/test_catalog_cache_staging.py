@@ -32,7 +32,7 @@ def test_two_writers_use_independent_stages_and_publish_complete_payloads(tmp_pa
             source = Path(src)
             staged.append(source)
             assert source.parent == destination.parent
-            assert len(source.name) == 21 and source.name.endswith(".tmp")
+            assert len(source.name) == 13 and source.name.endswith(".tmp")
             assert json.loads(source.read_text(encoding="utf-8")) == payloads[local.writer]
             real_replace(src, dst)
             published.append(json.loads(destination.read_text(encoding="utf-8")))
@@ -138,7 +138,7 @@ def test_stage_is_closed_before_publishing(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [destination]
 
 
-@pytest.mark.parametrize("boundary", ["owned_path = candidate", "handle.write(serialized)", "os.replace(owned_path, path)"])
+@pytest.mark.parametrize("boundary", ["owned_path = candidate", "handle.write(serialized)", "replace_uncertain = True"])
 def test_interrupt_preserves_previous_and_private_stage_cleanup(tmp_path, monkeypatch, boundary):
     destination = tmp_path / "cache.json"
     previous = b'{"published":true}'
@@ -196,9 +196,9 @@ def test_destination_replacement_uses_regular_file_creation_mode(tmp_path):
 
 def test_collision_retry_and_exhaustion_preserve_unowned_stage(tmp_path, monkeypatch):
     destination = tmp_path / "cache.json"
-    neighbor = tmp_path / ("." + "a" * 16 + ".tmp")
+    neighbor = tmp_path / ("." + "a" * 8 + ".tmp")
     neighbor.write_bytes(b"other writer")
-    tokens = iter(["a" * 16, "b" * 16])
+    tokens = iter(["a" * 8, "b" * 8])
     with monkeypatch.context() as patch:
         patch.setattr(store.secrets, "token_hex", lambda n: next(tokens))
         store._write_json(destination, {"new": 1})
@@ -207,12 +207,12 @@ def test_collision_retry_and_exhaustion_preserve_unowned_stage(tmp_path, monkeyp
     calls = []
     def collide(n):
         calls.append(n)
-        return "a" * 16
+        return "a" * 8
     with monkeypatch.context() as patch:
         patch.setattr(store.secrets, "token_hex", collide)
         with pytest.raises(FileExistsError):
             store._write_json(destination, {"new": 2})
-    assert 0 < len(calls) <= 32
+    assert 0 < len(calls) <= 32 and set(calls) == {4}
     assert json.loads(destination.read_text(encoding="utf-8")) == {"new": 1}
     assert neighbor.read_bytes() == b"other writer"
     assert set(tmp_path.iterdir()) == {destination, neighbor}
@@ -274,7 +274,7 @@ def test_long_destination_uses_short_sibling_and_no_unlink_after_success(tmp_pat
     def replace(src, dst):
         source = Path(src)
         assert source.parent == destination.parent
-        assert len(source.name) < len(destination.name)
+        assert len(source.name) == 13 and len(source.name) < len(destination.name)
         observed.append(source)
         real_replace(src, dst)
     def unexpected_unlink(*args, **kwargs):
@@ -285,3 +285,83 @@ def test_long_destination_uses_short_sibling_and_no_unlink_after_success(tmp_pat
         store._write_json(destination, {"ok": True})
     assert len(observed) == 1 and not observed[0].exists()
     assert json.loads(destination.read_text(encoding="utf-8")) == {"ok": True}
+
+
+def test_uncertain_replace_interrupt_does_not_unlink_other_writer(tmp_path, monkeypatch):
+    destination = tmp_path / "cache.json"
+    destination.write_text("{}", encoding="utf-8")
+    allow_b = threading.Event()
+    b_at_replace = threading.Event()
+    resume_b = threading.Event()
+    real_replace = os.replace
+    errors = []
+    def replace(src, dst):
+        if threading.current_thread().name == "cache-writer-B":
+            b_at_replace.set()
+            assert resume_b.wait(5)
+            return real_replace(src, dst)
+        real_replace(src, dst)
+        allow_b.set()
+        assert b_at_replace.wait(5)
+        raise KeyboardInterrupt("fixture interrupted across replace return")
+    def write_b():
+        try:
+            assert allow_b.wait(5)
+            store._write_json(destination, {"writer": "B"})
+        except BaseException as exc:
+            errors.append(exc)
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "token_hex", lambda n: "a" * (2 * n))
+        patch.setattr(store.os, "replace", replace)
+        worker = threading.Thread(target=write_b, name="cache-writer-B")
+        worker.start()
+        try:
+            with pytest.raises(KeyboardInterrupt, match="fixture interrupted"):
+                store._write_json(destination, {"writer": "A"})
+        finally:
+            resume_b.set()
+            worker.join(5)
+        assert not worker.is_alive()
+    assert not errors, [repr(exc) for exc in errors]
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"writer": "B"}
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_interruption_with_uncertain_replace_can_leave_own_stage_safely(tmp_path, monkeypatch):
+    destination = tmp_path / "cache.json"
+    previous = b"{}"
+    destination.write_bytes(previous)
+    neighbor = tmp_path / "other-writer.tmp"
+    neighbor.write_bytes(b"other writer")
+    import inspect
+    lines, first = inspect.getsourcelines(store._write_json)
+    targets = [first + i for i, line in enumerate(lines) if "os.replace(owned_path, path)" in line]
+    assert len(targets) == 1
+    target = targets[0]
+    reached = False
+    def tracer(frame, event, arg):
+        nonlocal reached
+        if event == "line" and frame.f_code is store._write_json.__code__ and frame.f_lineno == target and not reached:
+            reached = True
+            raise KeyboardInterrupt("fixture uncertain replace")
+        return tracer
+    previous_trace = sys.gettrace()
+    try:
+        sys.settrace(tracer)
+        with pytest.raises(KeyboardInterrupt, match="fixture uncertain replace"):
+            store._write_json(destination, {"value": 1})
+    finally:
+        sys.settrace(previous_trace)
+    assert reached and destination.read_bytes() == previous
+    orphan = set(tmp_path.iterdir()) - {destination, neighbor}
+    assert len(orphan) == 1
+    stage = orphan.pop()
+    assert len(stage.name) == 13 and stage.name.endswith(".tmp")
+    orphan_value = stage.read_bytes()
+    with monkeypatch.context() as patch:
+        tokens = iter([stage.name[1:-4], "b" * 8 if stage.name[1:-4] != "b" * 8 else "c" * 8])
+        patch.setattr(store.secrets, "token_hex", lambda n: next(tokens))
+        store._write_json(destination, {"value": 2})
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"value": 2}
+    assert stage.read_bytes() == orphan_value and neighbor.read_bytes() == b"other writer"
+    assert set(tmp_path.iterdir()) == {destination, neighbor, stage}
