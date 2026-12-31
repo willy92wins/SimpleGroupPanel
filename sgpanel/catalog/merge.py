@@ -128,6 +128,7 @@ def _fold(ops: Iterable[tuple[str, Any]], inherited: Any) -> Any:
                 private = list(base)
                 private.extend(list(payload))
                 value = private
+                private = None
                 owned = True
         else:  # OP_DELETE
             value = None

@@ -111,3 +111,24 @@ def test_large_append_sequence_preserves_all_values():
     ops = [(OP_APPEND, list(range(i, i + 10))) for i in range(500)]
     assert _fold(ops, inherited) == reference(ops, inherited)
     assert inherited == list(range(64))
+
+
+@pytest.mark.parametrize("reset", [OP_SET, OP_DELETE])
+def test_discards_private_accumulator_immediately_at_reset(reset):
+    import gc
+    import weakref
+
+    class Token:
+        pass
+
+    def ops():
+        token = Token()
+        ref = weakref.ref(token)
+        yield OP_APPEND, iter([token])
+        del token
+        yield reset, None
+        gc.collect()
+        assert ref() is None
+        yield OP_SET, ["final"]
+
+    assert _fold(ops(), None) == ["final"]
