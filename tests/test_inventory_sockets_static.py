@@ -53,10 +53,18 @@ function compare(keys,items,partial,parent){
     assert.equal(group.hidden,true);
     const n=expected.vacant.length;
     const label=n+" "+(n===1?"hueco":"huecos")+" "+(partial?"sin confirmar":n===1?"libre":"libres");
+    const text=toggle.children.find(x=>x.tag==="span");
+    assert.equal(text.textContent,"+"+label);
     assert.equal(toggle.attrs["aria-label"],"+"+label+" en "+parent.id);
+    assert.equal(toggle.attrs["aria-expanded"],"false");
     toggle.onclick();assert.equal(group.hidden,false);
+    assert.equal(text.textContent,label);
     assert.equal(toggle.attrs["aria-label"],label+" en "+parent.id);
+    assert.equal(toggle.attrs["aria-expanded"],"true");
     toggle.onclick();assert.equal(group.hidden,true);
+    assert.equal(text.textContent,"+"+label);
+    assert.equal(toggle.attrs["aria-label"],"+"+label+" en "+parent.id);
+    assert.equal(toggle.attrs["aria-expanded"],"false");
   }
   // Existing normalized slots need not be re-read for each configured key.
   assert.ok(calls <= new Set(items).size);
