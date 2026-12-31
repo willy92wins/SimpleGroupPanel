@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from sgpanel.catalog import build_catalog, pbo
 from . import pbofake
 from .test_catalog_format import _config
@@ -375,7 +377,8 @@ def test_transient_second_header_read_preserves_independent_retry(tmp_path, monk
     assert warm.lookup("AuditCrate")["display_name"] == "Visible label"
 
 
-def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cutoff", [8192, 2048])
+def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, monkeypatch, cutoff):
     import os
     from .test_catalog_strings import _config as named_config
     server = tmp_path / "server"
@@ -387,7 +390,7 @@ def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, 
     old = pbofake.build_pbo([("config.bin", config), ("dummy_table.csv", table)] + [(f"data/object_{n:04}.paa", b"") for n in range(1000)], trailer=False)
     short = pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table), ("filler.bin", b"")], trailer=False)
     new = pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table), ("filler.bin", b"\0" * (len(old)-len(short)))], trailer=False)
-    assert len(old) == len(new) and len(short) < 8192 and len(old) > 8192
+    assert len(old) == len(new) and len(short) < cutoff and len(old) > cutoff
     archive.write_bytes(old)
     before = archive.stat()
     identity = (before.st_dev, before.st_ino)
@@ -406,8 +409,8 @@ def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, 
         def __getattr__(self, key):
             return getattr(self.fh, key)
         def read(self, n=-1):
-            if switched and (n < 0 or self.fh.tell()+n > 8192):
-                raise OSError("fault restricted to unrelated body beyond 8 KiB")
+            if switched and (n < 0 or self.fh.tell()+n > cutoff):
+                raise OSError(f"fault restricted to unrelated body beyond {cutoff} bytes")
             return self.fh.read(n)
 
     def wrap(path, *args, **kwargs):
@@ -461,3 +464,35 @@ def test_first_header_parse_does_not_require_redundant_tell(tmp_path, monkeypatc
     monkeypatch.setattr(pbo, "open", lambda path, *a, **kw: TellFault(original_open(path, *a, **kw)), raising=False)
     parsed = pbo.Pbo(archive)
     assert len(parsed.entries) == 1 and parsed.entries[0].name == "config.cpp"
+
+@pytest.mark.parametrize("unsupported", [True, False])
+def test_peek_unsupported_type_distinguishes_io_failure(tmp_path, monkeypatch, unsupported):
+    import io
+    class DerivedUnsupported(io.UnsupportedOperation):
+        pass
+    class UnsupportedOperation(OSError):
+        pass
+    fault = DerivedUnsupported("unsupported peek") if unsupported else UnsupportedOperation("real unrelated I/O failure")
+    archive = tmp_path / "crate.pbo"
+    archive.write_bytes(pbofake.build_pbo([("config.cpp", b"class CfgVehicles {};")], trailer=False))
+    previous = pbo.Pbo(archive)
+    original_open = open
+    class PeekFault:
+        def __init__(self, fh):
+            self.fh = fh
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.fh.close()
+        def __getattr__(self, key):
+            return getattr(self.fh, key)
+        def peek(self, n=0):
+            raise fault
+    monkeypatch.setattr(pbo, "open", lambda path, *a, **kw: PeekFault(original_open(path, *a, **kw)), raising=False)
+    if unsupported:
+        parsed = pbo.Pbo(archive, previous=previous)
+        assert parsed.entries == previous.entries
+    else:
+        with pytest.raises(pbo.PboError) as caught:
+            pbo.Pbo(archive, previous=previous)
+        assert caught.value.__cause__ is fault
