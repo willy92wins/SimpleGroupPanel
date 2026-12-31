@@ -19,6 +19,8 @@ from .rap import RapClass
 _NUMBER = re.compile(r"[-+]?(?:0[xX][0-9a-fA-F]+|(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?)")
 _IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
 
+_STRING_SPECIAL = re.compile(r'["\\]')
+
 _PUNCT_PAIRS = ("+=", "&&", "||", "==")
 
 
@@ -254,17 +256,52 @@ def _tokenize(text: str) -> tuple[list[tuple[str, str]], bool]:
         if char == '"':
             index += 1
             chunk: list[str] = []
-            while index < size:
-                current = text[index]
-                if current == "\\" and index + 1 < size:
-                    chunk.append(text[index + 1])
-                    index += 2
-                    continue
-                if current == '"':
+            if type(text) is str:
+                head_end = min(index + 16, size)
+                while index < head_end:
+                    current = text[index]
+                    if current == "\\" and index + 1 < size:
+                        chunk.append(text[index + 1])
+                        index += 2
+                        continue
+                    if current == '"':
+                        index += 1
+                        break
+                    chunk.append(current)
                     index += 1
-                    break
-                chunk.append(current)
-                index += 1
+                else:
+                    while index < size:
+                        match = _STRING_SPECIAL.search(text, index)
+                        if match is None:
+                            chunk.append(text[index:])
+                            index = size
+                            break
+                        special = match.start()
+                        if special != index:
+                            chunk.append(text[index:special])
+                            index = special
+                        current = text[index]
+                        if current == '"':
+                            index += 1
+                            break
+                        if index + 1 < size:
+                            chunk.append(text[index + 1])
+                            index += 2
+                            continue
+                        chunk.append(current)
+                        index += 1
+            else:
+                while index < size:
+                    current = text[index]
+                    if current == "\\" and index + 1 < size:
+                        chunk.append(text[index + 1])
+                        index += 2
+                        continue
+                    if current == '"':
+                        index += 1
+                        break
+                    chunk.append(current)
+                    index += 1
             tokens.append(("string", "".join(chunk)))
             continue
         if char.isdigit() or (
