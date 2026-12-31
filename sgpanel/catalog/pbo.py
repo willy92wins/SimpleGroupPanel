@@ -330,13 +330,14 @@ class Pbo:
 
     def stringtable(self) -> PboEntry | None:
         """Miembro `stringtable.csv` del PBO; si hay varios, el de la raíz."""
-        found = [entry for entry in self.entries if entry.is_stringtable]
-        if not found:
-            return None
-        for entry in found:
-            if "/" not in entry.name and "\\" not in entry.name:
-                return entry
-        return found[0]
+        nested: PboEntry | None = None
+        for entry in self.entries:
+            if entry.is_stringtable:
+                if "/" not in entry.name and "\\" not in entry.name:
+                    return entry
+                if nested is None:
+                    nested = entry
+        return nested
 
 
 #: Dominio propio de los digests de config; separa la identidad nueva del
