@@ -10,9 +10,14 @@ Tres capas:
   lista ordenada `(pbo, sha256 del config)` más la de los `stringtable.csv` y
   la revisión del lector.
 
-La invalidación es barata: un `index.json` guarda `(ruta, tamaño, mtime_ns)` de
-cada PBO con su sha (y otro con el del `stringtable.csv`), así que un arranque
-en caliente solo hace `stat` y, como mucho, relee el PBO que cambió.
+La invalidación es barata: un `index.json` guarda `(tamaño, mtime_ns, sha,
+verificado)` de cada PBO (y otro con el del `stringtable.csv`). Un arranque en
+caliente evita releer el PBO solo cuando la entrada coincide, ya quedó
+verificada y el `mtime` supera la ventana conservadora `STAT_SETTLE_NS` (2 s).
+Esto acota escrituras locales recientes con igual tamaño y `mtime`, pero no
+garantiza detectar cambios arbitrarios (p. ej. `mtime` preservado o
+retrodatado, saltos severos no observados del reloj de pared o corrupción
+silenciosa del almacenamiento).
 
 Todas las escrituras son atómicas: `.tmp` en el mismo directorio y `os.replace`.
 """
@@ -23,6 +28,7 @@ import hashlib
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -33,10 +39,23 @@ CACHE_SCHEMA = 1
 INDEX_NAME = "index.json"
 #: Sufijo del índice donde se recuerda el sha del `stringtable.csv` de un PBO.
 STRINGS_KEY = "#stringtable"
+#: Ventana conservadora (2 s) de asentamiento de `mtime` antes de confiar sin releer.
+STAT_SETTLE_NS = 2_000_000_000
 
 #: Dominio/versión de la huella del catálogo resuelto. Cambiarlo invalida de
 #: una sola vez las cachés `effective-*` (los archivos no se borran).
 EFFECTIVE_FINGERPRINT_DOMAIN = b"sgpanel-effective-fingerprint-v2\0"
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def is_settled(mtime_ns: int, now_ns: int | None = None) -> bool:
+    """Devuelve True si `mtime_ns` supera la ventana conservadora sin ser futuro."""
+    if now_ns is None:
+        now_ns = time.time_ns()
+    return now_ns - mtime_ns >= STAT_SETTLE_NS
 
 
 def _read_json(path: Path) -> Any:
@@ -127,7 +146,7 @@ class Store:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._path = self.cache_dir / INDEX_NAME
-        self._index: dict[str, tuple[int, int, str]] = {}
+        self._index: dict[str, tuple[int, int, str, bool]] = {}
         self._dirty = False
         self._load_index()
 
@@ -143,37 +162,77 @@ class Store:
         addons = raw.get("addons")
         if not isinstance(addons, dict):
             return
-        entries: dict[str, tuple[int, int, str]] = {}
+        entries: dict[str, tuple[int, int, str, bool]] = {}
         for key, value in addons.items():
+            if not (isinstance(key, str) and isinstance(value, list)):
+                continue
+            if len(value) == 3:
+                verified = False
+            elif len(value) == 4 and isinstance(value[3], bool):
+                verified = value[3]
+            else:
+                continue
             if (
-                isinstance(key, str)
-                and isinstance(value, list)
-                and len(value) == 3
-                and isinstance(value[0], int)
-                and isinstance(value[1], int)
+                _is_strict_int(value[0])
+                and _is_strict_int(value[1])
                 and isinstance(value[2], str)
             ):
-                entries[key] = (value[0], value[1], value[2])
+                entries[key] = (value[0], value[1], value[2], verified)
         self._index = entries
 
-    def remembered(self, key: str, signature: tuple[int, int]) -> str | None:
-        """sha recordado para `key` si `(tamaño, mtime_ns)` siguen iguales."""
+    def remembered(
+        self,
+        key: str,
+        signature: tuple[int, int],
+        *,
+        now_ns: int | None = None,
+    ) -> str | None:
+        """sha recordado para `key` si firma coincide, está verificada y asentada."""
         entry = self._index.get(key)
         if entry is None or entry[0] != signature[0] or entry[1] != signature[1]:
             return None
+        if not entry[3]:
+            return None
+        if not is_settled(signature[1], now_ns):
+            self._index[key] = (entry[0], entry[1], entry[2], False)
+            self._dirty = True
+            return None
         return entry[2]
 
-    def remember(self, key: str, signature: tuple[int, int], digest: str) -> None:
-        if self._index.get(key) != (signature[0], signature[1], digest):
-            self._index[key] = (signature[0], signature[1], digest)
+    def remember(
+        self,
+        key: str,
+        signature: tuple[int, int],
+        digest: str,
+        *,
+        verified: bool | None = None,
+    ) -> None:
+        if verified is None:
+            verified = is_settled(signature[1])
+        entry = (signature[0], signature[1], digest, bool(verified))
+        if self._index.get(key) != entry:
+            self._index[key] = entry
             self._dirty = True
 
-    def remembered_strings(self, key: str, signature: tuple[int, int]) -> str | None:
+    def remembered_strings(
+        self,
+        key: str,
+        signature: tuple[int, int],
+        *,
+        now_ns: int | None = None,
+    ) -> str | None:
         """sha del `stringtable.csv` recordado para el PBO `key`, o None."""
-        return self.remembered(key + STRINGS_KEY, signature)
+        return self.remembered(key + STRINGS_KEY, signature, now_ns=now_ns)
 
-    def remember_strings(self, key: str, signature: tuple[int, int], digest: str) -> None:
-        self.remember(key + STRINGS_KEY, signature, digest)
+    def remember_strings(
+        self,
+        key: str,
+        signature: tuple[int, int],
+        digest: str,
+        *,
+        verified: bool | None = None,
+    ) -> None:
+        self.remember(key + STRINGS_KEY, signature, digest, verified=verified)
 
     def forget_archive(self, key: str) -> None:
         """Olvida las firmas recordadas del PBO y de sus textos."""

@@ -18,6 +18,9 @@ def test_cold_catalog_parses_each_unchanged_pbo_header_once(tmp_path: Path, monk
     }
     for name, members in files.items():
         (addons / name).write_bytes(pbofake.build_pbo(members + [(f"data/object_{n:03}.paa", b"") for n in range(120)]))
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
+
     original = pbo.Pbo
     opened = []
 
@@ -49,6 +52,9 @@ def test_failed_first_header_read_does_not_hide_independent_texts(tmp_path, monk
     addons.mkdir(parents=True)
     (addons / "control.pbo").write_bytes(pbofake.build_pbo([("config.bin", named_config("ControlCrate", "$STR_TITLE"))]))
     (addons / "provider.pbo").write_bytes(pbofake.build_pbo([("config.bin", named_config("ProviderCrate", "$STR_TITLE")), ("stringtable.csv", b"Language,English\nSTR_TITLE,Visible label\n")]))
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
+
     original = pbo.Pbo
     attempts = []
 
@@ -268,7 +274,7 @@ def test_replacement_during_string_cache_lookup_reparses_opened_archive(tmp_path
     old_lookup = store.Store.remembered_strings
     replaced = False
 
-    def lookup_with_replacement(self, key, signature):
+    def lookup_with_replacement(self, key, signature, **kwargs):
         nonlocal replaced
         if not replaced and key == "Addons/changing.pbo":
             replaced = True
@@ -276,7 +282,7 @@ def test_replacement_during_string_cache_lookup_reparses_opened_archive(tmp_path
             now = path.stat()
             assert (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
             assert (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino)
-        return old_lookup(self, key, signature)
+        return old_lookup(self, key, signature, **kwargs)
 
     monkeypatch.setattr(store.Store, "remembered_strings", lookup_with_replacement)
     cache = tmp_path / "cache"
@@ -496,3 +502,12 @@ def test_peek_unsupported_type_distinguishes_io_failure(tmp_path, monkeypatch, u
         with pytest.raises(pbo.PboError) as caught:
             pbo.Pbo(archive, previous=previous)
         assert caught.value.__cause__ is fault
+
+
+def _settle_fixture_archives(server: Path) -> None:
+    import os
+    import time
+
+    stamp = time.time_ns() - 60_000_000_000
+    for bundle in server.rglob("*.pbo"):
+        os.utime(bundle, ns=(stamp, stamp))

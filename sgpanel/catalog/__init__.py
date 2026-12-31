@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -120,6 +121,15 @@ def _relative_key(path: Path, root: Path, prefix: str | None = None) -> str:
     return f"{prefix}/{rel}" if prefix else rel
 
 
+def _stat_matches(path: Path, signature: tuple[int, int]) -> bool:
+    """Comprueba tras leer el PBO que `(tamaño, mtime_ns)` no derivó."""
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    return (info.st_size, info.st_mtime_ns) == signature
+
+
 def _prepare(
     cache: store.Store, path: Path, key: str
 ) -> tuple[
@@ -133,7 +143,8 @@ def _prepare(
     except OSError:
         return None, None, None
     signature = (info.st_size, info.st_mtime_ns)
-    cached = cache.remembered(key, signature)
+    observed_ns = time.time_ns()
+    cached = cache.remembered(key, signature, now_ns=observed_ns)
     if cached is not None:
         return cached, None, None
     reused = None
@@ -143,12 +154,14 @@ def _prepare(
         members = bundle.config_members()
     except pbo.PboError:
         return None, None, reused
+    stable = _stat_matches(path, signature)
+    verified = stable and store.is_settled(signature[1], observed_ns)
     if not members:
-        cache.remember(key, signature, "")
-        return "", None, reused
+        cache.remember(key, signature, "", verified=verified)
+        return "", None, reused if stable else None
     digest = pbo.config_digest(members)
-    cache.remember(key, signature, digest)
-    return digest, members, reused
+    cache.remember(key, signature, digest, verified=verified)
+    return digest, members, reused if stable else None
 
 
 def _prepare_strings(
@@ -160,7 +173,8 @@ def _prepare_strings(
     """sha del `stringtable.csv` ("" sin tabla, None fallo transitorio) y bytes.
 
     Igual que con los configs, la firma `(tamaño, mtime_ns)` del PBO decide si
-    hay que releerlo: un arranque en caliente no vuelve a tocar los 4,9 MB.
+    hay que releerlo: un arranque en caliente no vuelve a tocar los 4,9 MB
+    cuando la entrada ya quedó verificada tras asentarse el `mtime`.
     Un fallo determinista del PBO (p. ej. método de compresión no soportado o
     miembro truncado) se recuerda en el índice por firma como `""`; un
     `OSError` transitorio devuelve `None` sin recordarse.
@@ -170,7 +184,8 @@ def _prepare_strings(
     except OSError:
         return None, None
     signature = (info.st_size, info.st_mtime_ns)
-    remembered = cache.remembered_strings(key, signature)
+    observed_ns = time.time_ns()
+    remembered = cache.remembered_strings(key, signature, now_ns=observed_ns)
     if remembered is not None:
         return remembered, None
     try:
@@ -180,16 +195,25 @@ def _prepare_strings(
             bundle = pbo.Pbo(path)
         member = bundle.stringtable()
         if member is None:
-            cache.remember_strings(key, signature, "")
+            verified = _stat_matches(path, signature) and store.is_settled(
+                signature[1], observed_ns
+            )
+            cache.remember_strings(key, signature, "", verified=verified)
             return "", None
         data = bundle.read(member)
     except pbo.PboError as exc:
         if not isinstance(exc.__cause__, OSError):
-            cache.remember_strings(key, signature, "")
+            verified = _stat_matches(path, signature) and store.is_settled(
+                signature[1], observed_ns
+            )
+            cache.remember_strings(key, signature, "", verified=verified)
             return "", None
         return None, None
     digest = hashlib.sha256(data).hexdigest()
-    cache.remember_strings(key, signature, digest)
+    verified = _stat_matches(path, signature) and store.is_settled(
+        signature[1], observed_ns
+    )
+    cache.remember_strings(key, signature, digest, verified=verified)
     return digest, data
 
 
