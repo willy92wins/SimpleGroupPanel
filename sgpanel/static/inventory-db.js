@@ -387,7 +387,11 @@
       edgeSet.add(box.bottom);
     }
     const edges = [...edgeSet].sort((a, b) => a - b);
-    let used = boxes.length * (edges.length - 1) >= 100000 ? sweepCapacity(boxes, edges) : null;
+    const bands = edges.length - 1;
+    const visits = boxes.length * bands;
+    let used = bands >= 128 && Number.isSafeInteger(visits) && visits >= 100000
+      ? sweepCapacity(boxes, edges, grid)
+      : null;
     if (used === null) {
       used = 0;
       for (let i = 1; i < edges.length; i++) {
@@ -405,64 +409,62 @@
     return "(" + prefix + used + "/" + grid.w * grid.h + ")";
   }
 
-  function sweepCapacity(boxes, edges) {
-    const bands = edges.length - 1;
-    const visits = boxes.length * bands;
-    let eventCount = 0;
-    for (const box of boxes) {
-      if (Math.max(box.x, 0) < box.right && box.y < box.bottom) eventCount += 2;
+  function sweepCapacity(boxes, edges, grid) {
+    const width = grid.w;
+    const height = grid.h;
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+        width <= 0 || height <= 0 || !Number.isSafeInteger(width * height)) {
+      return null;
     }
-    if (eventCount <= 0) return null;
-    const eventSortCost = eventCount * Math.log2(eventCount);
-    if (eventSortCost >= visits) return null;
+    const bands = edges.length - 1;
+    if (bands <= 0) return null;
+    for (const box of boxes) {
+      if (!Number.isSafeInteger(box.x) || !Number.isSafeInteger(box.right) ||
+          !Number.isSafeInteger(box.y) || !Number.isSafeInteger(box.bottom)) {
+        return null;
+      }
+      if (box.x < 0 || box.y < 0 || box.right <= box.x || box.bottom <= box.y ||
+          box.right > width || box.bottom > height) {
+        return null;
+      }
+    }
+    const index = new Map();
+    for (let i = 0; i < edges.length; i++) index.set(edges[i], i);
+    const cover = new Int32Array(4 * bands);
+    const length = new Float64Array(4 * bands);
+    const update = (node, left, right, ql, qr, delta) => {
+      if (ql <= left && right <= qr) {
+        cover[node] += delta;
+      } else {
+        const mid = (left + right) >> 1;
+        if (ql < mid) update(node * 2, left, mid, ql, qr, delta);
+        if (qr > mid) update(node * 2 + 1, mid, right, ql, qr, delta);
+      }
+      if (cover[node] > 0) {
+        length[node] = edges[right] - edges[left];
+      } else if (right - left === 1) {
+        length[node] = 0;
+      } else {
+        length[node] = length[node * 2] + length[node * 2 + 1];
+      }
+    };
     const events = [];
     for (const box of boxes) {
-      const left = Math.max(box.x, 0);
-      if (left >= box.right || box.y >= box.bottom) continue;
-      events.push({ x: left, box, add: true }, { x: box.right, box, add: false });
+      const y1 = index.get(box.y);
+      const y2 = index.get(box.bottom);
+      events.push({ x: box.x, y1, y2, delta: 1 }, { x: box.right, y1, y2, delta: -1 });
     }
-    events.sort((a, b) => a.x - b.x || (a.add ? 1 : 0) - (b.add ? 1 : 0));
-    let active = 0;
-    let sweepCost = eventSortCost;
-    for (let i = 0; i < events.length;) {
-      const x = events[i].x;
-      while (i < events.length && events[i].x === x) {
-        active += events[i].add ? 1 : -1;
-        i++;
-      }
-      if (i < events.length) sweepCost += active * Math.log2(active + 1);
-    }
-    if (sweepCost >= visits) return null;
+    events.sort((a, b) => a.x - b.x || a.delta - b.delta);
     let used = 0;
-    const activeBoxes = new Set();
     for (let i = 0; i < events.length;) {
       const x = events[i].x;
       while (i < events.length && events[i].x === x) {
         const event = events[i++];
-        if (event.add) activeBoxes.add(event.box);
-        else activeBoxes.delete(event.box);
+        update(1, 0, bands, event.y1, event.y2, event.delta);
       }
       if (i >= events.length) break;
       const nextX = events[i].x;
-      if (activeBoxes.size === 0) continue;
-      const intervals = [];
-      for (const box of activeBoxes) intervals.push([box.y, box.bottom]);
-      intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-      let union = 0;
-      let top = intervals[0][0];
-      let bottom = intervals[0][1];
-      for (let j = 1; j < intervals.length; j++) {
-        const interval = intervals[j];
-        if (interval[0] > bottom) {
-          union += bottom - top;
-          top = interval[0];
-          bottom = interval[1];
-        } else if (interval[1] > bottom) {
-          bottom = interval[1];
-        }
-      }
-      union += bottom - top;
-      used += union * (nextX - x);
+      if (nextX > x) used += length[1] * (nextX - x);
     }
     return used;
   }

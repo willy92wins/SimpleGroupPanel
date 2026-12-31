@@ -39,6 +39,22 @@ for (let i=0; i<500; i++) {
   assert.equal(capacity(g,cargo), "("+marker+cells.size+"/"+g.w*g.h+")");
 }
 
+// Keep historical IEEE-754 accumulation order when grid area is not a safe integer.
+const W=2**27,H=2**26;
+const huge={w:W+224,h:H+448};
+const hugeCargo=[cell(0,448,W,H),...Array.from({length:224},(_,i)=>cell(W+i,2*i,1,1))];
+assert.equal(capacity(huge,hugeCargo),"(9007199254741216/9007274416769024)");
+
+// Invalid direct-call inputs still use the historical band calculation.
+const fallbackCargo=()=>Array.from({length:500},(_,i)=>cell(i%50,3*i,1,1));
+const fallbackGrid={w:60,h:1800};
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(0.5,2.25,2.5,0.5)]),"(501.25/108000)");
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(-2,5,4,1)]),"(502/108000)");
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(58,5,5,2)]),"(510/108000)");
+assert.equal(capacity(fallbackGrid,[...fallbackCargo(),cell(6,5,0,2)]),"(500/108000)");
+assert.equal(capacity({w:60.5,h:1800},fallbackCargo()),"(500/108900)");
+assert.equal(capacity({w:2**40,h:4096},fallbackCargo()),"(500/4503599627370496)");
+
 // Exercise sparse large mod grids and heavily overlapping/touching footprints.
 // Oracle counts individual cells; production must not allocate a huge grid.
 function oracle(g,cargo) {
@@ -67,6 +83,6 @@ for(let i=0;i<80;i++){
 
 """
     subprocess.run(
-        [node, "-"], input=source[start:end] + check, text=True, encoding="utf-8",
+        [node, "-"], input="'use strict';\n" + source[start:end] + check, text=True, encoding="utf-8",
         capture_output=True, check=True, timeout=15,
     )
