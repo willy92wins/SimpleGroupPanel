@@ -190,11 +190,37 @@ class Pbo:
                     and recorded is not None
                 ):
                     matched = True
-                    for start in range(0, len(recorded), 4096):
-                        expected = recorded[start:start + 4096]
-                        if fh.read(len(expected)) != expected:
+                    position = 0
+                    recorded_view = memoryview(recorded)
+                    peek = getattr(fh, "peek", None)
+                    while matched and position < len(recorded_view):
+                        if not callable(peek):
                             matched = False
                             break
+                        try:
+                            available = peek(1)
+                        except (AttributeError, NotImplementedError):
+                            matched = False
+                            break
+                        except OSError as exc:
+                            if type(exc).__name__ == "UnsupportedOperation":
+                                matched = False
+                                break
+                            raise
+                        if not available:
+                            matched = False
+                            break
+                        available_view = memoryview(available)
+                        take = min(len(available_view), len(recorded_view) - position)
+                        expected = recorded_view[position:position + take]
+                        if available_view[:take] != expected:
+                            matched = False
+                            break
+                        consumed = fh.read(take)
+                        if consumed is None or memoryview(consumed) != expected:
+                            matched = False
+                            break
+                        position += take
                     if matched and self._entries_fit(
                         previous.entries, len(recorded), info.st_size
                     ):

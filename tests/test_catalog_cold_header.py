@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from sgpanel.catalog import build_catalog, pbo
 from . import pbofake
 from .test_catalog_format import _config
@@ -375,7 +377,8 @@ def test_transient_second_header_read_preserves_independent_retry(tmp_path, monk
     assert warm.lookup("AuditCrate")["display_name"] == "Visible label"
 
 
-def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cutoff", [8192, 2048])
+def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, monkeypatch, cutoff):
     import os
     from .test_catalog_strings import _config as named_config
     server = tmp_path / "server"
@@ -387,7 +390,7 @@ def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, 
     old = pbofake.build_pbo([("config.bin", config), ("dummy_table.csv", table)] + [(f"data/object_{n:04}.paa", b"") for n in range(1000)], trailer=False)
     short = pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table), ("filler.bin", b"")], trailer=False)
     new = pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table), ("filler.bin", b"\0" * (len(old)-len(short)))], trailer=False)
-    assert len(old) == len(new) and len(short) < 8192 and len(old) > 8192
+    assert len(old) == len(new) and len(short) < cutoff and len(old) > cutoff
     archive.write_bytes(old)
     before = archive.stat()
     identity = (before.st_dev, before.st_ino)
@@ -406,8 +409,8 @@ def test_shortened_header_does_not_read_unrelated_body_on_reuse_probe(tmp_path, 
         def __getattr__(self, key):
             return getattr(self.fh, key)
         def read(self, n=-1):
-            if switched and (n < 0 or self.fh.tell()+n > 8192):
-                raise OSError("fault restricted to unrelated body beyond 8 KiB")
+            if switched and (n < 0 or self.fh.tell()+n > cutoff):
+                raise OSError(f"fault restricted to unrelated body beyond {cutoff} bytes")
             return self.fh.read(n)
 
     def wrap(path, *args, **kwargs):
