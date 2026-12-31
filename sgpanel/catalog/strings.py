@@ -53,20 +53,13 @@ _CSV_FIELD = re.compile(
     r'(?:"[^"]*+(?:""[^"]*+)*+"|[^",\r\n]*+)(?:,|\r\n|\r|\n|\Z)'
 )
 
+#: Validación de todos los campos del CSV en una sola pasada, sin retroceso.
+_CSV_TEXT = re.compile(r"(?:" + _CSV_FIELD.pattern + r")*+\Z")
+
 
 def _has_valid_quotes(text: str) -> bool:
     """Comprueba comillas RFC 4180: ningún campo sin entrecomillar lleva `"`."""
-    pos = 0
-    end = len(text)
-    while pos < end:
-        match = _CSV_FIELD.match(text, pos)
-        if match is None:
-            return False
-        next_pos = match.end()
-        if next_pos == pos:
-            return False
-        pos = next_pos
-    return True
+    return _CSV_TEXT.fullmatch(text) is not None
 
 
 def parse_table(data: bytes) -> dict[str, str] | None:
