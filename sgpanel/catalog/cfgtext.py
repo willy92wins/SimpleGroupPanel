@@ -281,6 +281,11 @@ def _tokenize(text: str) -> tuple[list[tuple[str, str]], bool]:
                     else:
                         chunk.append("\\")
                         index = size
+                    if index <= end and find("\\", index, end) < 0:
+                        chunk.append(text[index:end])
+                        tokens.append(("string", "".join(chunk)))
+                        index = size if close < 0 else close + 1
+                        continue
                 else:
                     chunk = []
             else:
