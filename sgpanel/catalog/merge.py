@@ -115,14 +115,23 @@ def _number(value: Any) -> int | float | None:
 
 def _fold(ops: Iterable[tuple[str, Any]], inherited: Any) -> Any:
     value = inherited
+    owned = False
     for op, payload in ops:
         if op == OP_SET:
             value = payload
+            owned = False
         elif op == OP_APPEND:
-            base = value if isinstance(value, list) else []
-            value = list(base) + list(payload)
+            if owned:
+                value.extend(list(payload))
+            else:
+                private = list(value) if isinstance(value, list) else []
+                private.extend(list(payload))
+                value = private
+                private = None
+                owned = True
         else:  # OP_DELETE
             value = None
+            owned = False
     return value
 
 
