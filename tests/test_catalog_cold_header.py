@@ -168,3 +168,80 @@ def test_individual_cold_side_keeps_warm_other_side(tmp_path, monkeypatch):
         assert rebuilt.state == "ready", rebuilt.error
         assert rebuilt.to_json() == first.to_json()
         assert opened == ["both.pbo"]
+
+def test_replaced_archive_same_size_mtime_does_not_reuse_prior_header(tmp_path, monkeypatch):
+    import os
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    path = addons / "changing.pbo"
+    replacement = tmp_path / "replacement.pbo"
+    config = named_config("ChangingCrate", "$STR_TITLE")
+    table = b"Language,English\nSTR_TITLE,Visible label\n"
+    path.write_bytes(pbofake.build_pbo([("config.bin", config), ("dummy_table.csv", table)]))
+    replacement.write_bytes(pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table)]))
+    before = path.stat()
+    os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert replacement.stat().st_size == before.st_size
+    original = pbo.Pbo
+    opens = []
+    replaced = False
+
+    class ReplacedHeader(original):
+        def __init__(self, p):
+            opens.append(Path(p).name)
+            super().__init__(p)
+
+        def config_members(self):
+            nonlocal replaced
+            members = super().config_members()
+            if not replaced:
+                replaced = True
+                os.replace(replacement, path)
+                now = path.stat()
+                assert (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+                assert (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino)
+            return members
+
+    monkeypatch.setattr(pbo, "Pbo", ReplacedHeader)
+    cache = tmp_path / "cache"
+    result = build_catalog(server, [], cache)
+    assert result.state == "ready", result.error
+    assert result.lookup("ChangingCrate")["display_name"] == "Visible label"
+    assert opens == ["changing.pbo", "changing.pbo"]
+    warm = build_catalog(server, [], cache)
+    assert warm.to_json() == result.to_json()
+
+def test_unavailable_file_identity_falls_back_to_independent_headers(tmp_path, monkeypatch):
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    path = addons / "both.pbo"
+    path.write_bytes(pbofake.build_pbo([("config.bin", _config(name="ColdCrate")), ("stringtable.csv", b"Language,English\nSTR_GENERIC,Label\n")]))
+    original_stat = Path.stat
+    original_pbo = pbo.Pbo
+    opened = []
+
+    class NoIdentity:
+        def __init__(self, stat):
+            self.stat = stat
+            self.st_ino = 0
+        def __getattr__(self, name):
+            return getattr(self.stat, name)
+
+    def without_identity(self, *args, **kwargs):
+        value = original_stat(self, *args, **kwargs)
+        return NoIdentity(value) if self == path else value
+
+    class Counted(original_pbo):
+        def __init__(self, path):
+            opened.append(Path(path).name)
+            super().__init__(path)
+
+    monkeypatch.setattr(Path, "stat", without_identity)
+    monkeypatch.setattr(pbo, "Pbo", Counted)
+    result = build_catalog(server, [], tmp_path / "cache")
+    assert result.state == "ready", result.error
+    assert result.lookup("ColdCrate") is not None
+    assert opened == ["both.pbo", "both.pbo"]

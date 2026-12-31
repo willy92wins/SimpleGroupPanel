@@ -125,7 +125,7 @@ def _prepare(
 ) -> tuple[
     str | None,
     list[tuple[str, bytes]] | None,
-    tuple[pbo.Pbo, tuple[int, int]] | None,
+    tuple[pbo.Pbo, tuple[int, int], tuple[int, int, int]] | None,
 ]:
     """sha del config ("" sin config, None ilegible) y miembros si hubo que leer."""
     try:
@@ -133,13 +133,14 @@ def _prepare(
     except OSError:
         return None, None, None
     signature = (info.st_size, info.st_mtime_ns)
+    identity = (info.st_dev, info.st_ino, info.st_ctime_ns)
     cached = cache.remembered(key, signature)
     if cached is not None:
         return cached, None, None
     reused = None
     try:
         bundle = pbo.Pbo(path)
-        reused = (bundle, signature)
+        reused = (bundle, signature, identity)
         members = bundle.config_members()
     except pbo.PboError:
         return None, None, reused
@@ -155,7 +156,7 @@ def _prepare_strings(
     cache: store.Store,
     path: Path,
     key: str,
-    reused: tuple[pbo.Pbo, tuple[int, int]] | None = None,
+    reused: tuple[pbo.Pbo, tuple[int, int], tuple[int, int, int]] | None = None,
 ) -> tuple[str | None, bytes | None]:
     """sha del `stringtable.csv` ("" sin tabla, None fallo transitorio) y bytes.
 
@@ -170,11 +171,19 @@ def _prepare_strings(
     except OSError:
         return None, None
     signature = (info.st_size, info.st_mtime_ns)
+    identity = (info.st_dev, info.st_ino, info.st_ctime_ns)
     remembered = cache.remembered_strings(key, signature)
     if remembered is not None:
         return remembered, None
     try:
-        if reused is not None and reused[1] == signature:
+        if (
+            reused is not None
+            and reused[1] == signature
+            and reused[2] == identity
+            and identity[0]
+            and identity[1]
+            and identity[2]
+        ):
             bundle = reused[0]
         else:
             bundle = pbo.Pbo(path)
