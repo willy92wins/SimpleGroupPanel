@@ -34,6 +34,10 @@ INDEX_NAME = "index.json"
 #: Sufijo del índice donde se recuerda el sha del `stringtable.csv` de un PBO.
 STRINGS_KEY = "#stringtable"
 
+#: Dominio/versión de la huella del catálogo resuelto. Cambiarlo invalida de
+#: una sola vez las cachés `effective-*` (los archivos no se borran).
+EFFECTIVE_FINGERPRINT_DOMAIN = b"sgpanel-effective-fingerprint-v2\0"
+
 
 def _read_json(path: Path) -> Any:
     try:
@@ -171,6 +175,15 @@ class Store:
     def remember_strings(self, key: str, signature: tuple[int, int], digest: str) -> None:
         self.remember(key + STRINGS_KEY, signature, digest)
 
+    def forget_archive(self, key: str) -> None:
+        """Olvida las firmas recordadas del PBO y de sus textos."""
+        removed = False
+        for entry_key in (key, key + STRINGS_KEY):
+            if self._index.pop(entry_key, None) is not None:
+                removed = True
+        if removed:
+            self._dirty = True
+
     def flush(self) -> None:
         if not self._dirty:
             return
@@ -247,6 +260,15 @@ class Store:
         _write_json(self._effective_path(fingerprint), payload)
 
 
+def _encode_fingerprint_sha(sha: str | None) -> bytes:
+    """Codifica un sha sin confundir desconocido (`None`) con ausente (`''`)."""
+    if sha is None:
+        return b"unreadable"
+    if sha == "":
+        return b"absent"
+    return b"sha:" + sha.encode("ascii")
+
+
 def fingerprint(
     digests: list[tuple[str, str | None]],
     strings: Iterable[tuple[str, str | None]] = (),
@@ -254,18 +276,21 @@ def fingerprint(
     """Huella del catálogo: configs, `stringtable.csv` y revisión del lector.
 
     Cambiar un `stringtable.csv` cambia la huella igual que cambiar un config,
-    así que el catálogo resuelto se reconstruye con los nombres nuevos.
+    así que el catálogo resuelto se reconstruye con los nombres nuevos. Un
+    config o stringtable ilegible (`None`) no comparte huella con uno ausente
+    (`''`), y el dominio versión invalida una sola vez las cachés antiguas.
     """
     digest = hashlib.sha256()
+    digest.update(EFFECTIVE_FINGERPRINT_DOMAIN)
     digest.update(READER_REVISION.encode("ascii"))
     for key, sha in digests:
         digest.update(b"\0")
         digest.update(key.encode("utf-8"))
         digest.update(b"=")
-        digest.update((sha or "-").encode("ascii"))
+        digest.update(_encode_fingerprint_sha(sha))
     for key, sha in strings:
         digest.update(b"\0string\0")
         digest.update(key.encode("utf-8"))
         digest.update(b"=")
-        digest.update((sha or "-").encode("ascii"))
+        digest.update(_encode_fingerprint_sha(sha))
     return digest.hexdigest()

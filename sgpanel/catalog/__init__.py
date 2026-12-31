@@ -193,11 +193,16 @@ def _prepare_strings(
     return digest, data
 
 
+class _UnverifiedConfigRead(Exception):
+    pass
+
+
 def _materialise_strings(
     cache: store.Store,
     path: Path,
     digest: str | None,
     data: bytes | None,
+    key: str | None = None,
 ) -> dict[str, str] | None:
     """Tabla de textos de un PBO, recuperándola del disco si falta o caducó."""
     if not digest:
@@ -210,11 +215,22 @@ def _materialise_strings(
             bundle = pbo.Pbo(path)
             member = bundle.stringtable()
             if member is None:
-                return None
+                if key is not None:
+                    cache.forget_archive(key)
+                raise CatalogError(
+                    f"{path} ya no contiene stringtable.csv durante la construcción del catálogo; reintentar"
+                )
             data = bundle.read(member)
-        except pbo.PboError:
+        except (pbo.PboError, OSError):
             return None
-        digest = hashlib.sha256(data).hexdigest()
+        observed = hashlib.sha256(data).hexdigest()
+        if observed != digest:
+            if key is not None:
+                cache.forget_archive(key)
+            raise CatalogError(
+                f"{path} cambió durante la construcción del catálogo; reintentar"
+            )
+        digest = observed
         table = cache.load_strings(digest)
         if table is not None:
             return table
@@ -238,11 +254,22 @@ def _materialise(
         if members is None:
             try:
                 members = pbo.Pbo(path).config_members()
-            except pbo.PboError:
-                return None
+            except (pbo.PboError, OSError) as exc:
+                raise _UnverifiedConfigRead from exc
             if not members:
+                if digest:
+                    cache.forget_archive(key)
+                    raise CatalogError(
+                        f"{path} ya no contiene config durante la construcción del catálogo; reintentar"
+                    )
                 return None
-            digest = pbo.config_digest(members)
+            observed = pbo.config_digest(members)
+            if digest and observed != digest:
+                cache.forget_archive(key)
+                raise CatalogError(
+                    f"{path} cambió durante la construcción del catálogo; reintentar"
+                )
+            digest = observed
             payload = cache.load_addon(digest)
         if payload is None:
             try:
@@ -327,14 +354,25 @@ def build_catalog(
         payload = None if strings_incomplete else cache.load_effective(fingerprint)
         if payload is None:
             addons: list[merge.Addon] = []
+            effective_digests: list[tuple[str, str | None]] = []
             effective_text_digests: list[tuple[str, str | None]] = []
+            config_incomplete = False
             for path, key, mod, order, digest, members, string_digest, string_data in prepared:
                 addon: merge.Addon | None = None
+                effective_digest: str | None = digest
                 if digest:
-                    addon = _materialise(cache, path, key, mod, order, digest, members)
+                    try:
+                        addon = _materialise(cache, path, key, mod, order, digest, members)
+                    except _UnverifiedConfigRead:
+                        config_incomplete = True
+                        effective_digest = None
+                        addon = None
                     if addon is None:
                         unreadable.append(key)
-                table = _materialise_strings(cache, path, string_digest, string_data)
+                effective_digests.append((key, effective_digest))
+                table = _materialise_strings(
+                    cache, path, string_digest, string_data, key=key
+                )
                 if string_digest and table is None:
                     strings_incomplete = True
                     effective_text_digests.append((key, None))
@@ -347,8 +385,11 @@ def build_catalog(
                     addons.append(
                         merge.Addon(key=key, mod=mod, order=order, configs=[], path=path, texts=table)
                     )
-            if strings_incomplete:
-                fingerprint = store.fingerprint(digests, effective_text_digests)
+            if config_incomplete or strings_incomplete:
+                fingerprint = store.fingerprint(
+                    effective_digests if config_incomplete else digests,
+                    effective_text_digests if strings_incomplete else text_digests,
+                )
             entries, warnings = merge.build_entries(addons)
             payload = {
                 "schema": store.CACHE_SCHEMA,
@@ -360,7 +401,7 @@ def build_catalog(
                 "warnings": warnings,
                 "partial_addons": [addon.key for addon in addons if addon.partial],
             }
-            if not strings_incomplete:
+            if not config_incomplete and not strings_incomplete:
                 cache.save_effective(fingerprint, payload)
         else:
             stored = payload.get("unreadable")
