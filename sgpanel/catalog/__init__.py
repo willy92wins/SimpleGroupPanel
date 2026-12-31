@@ -193,6 +193,21 @@ def _prepare_strings(
     return digest, data
 
 
+class _TransientRead(Exception):
+    pass
+
+
+def _is_transient(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, OSError) and not isinstance(current, pbo.PboError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def _materialise_strings(
     cache: store.Store,
     path: Path,
@@ -210,11 +225,20 @@ def _materialise_strings(
             bundle = pbo.Pbo(path)
             member = bundle.stringtable()
             if member is None:
-                return None
+                raise CatalogError(
+                    f"{path} ya no contiene stringtable.csv durante la construcción del catálogo; reintentar"
+                )
             data = bundle.read(member)
-        except pbo.PboError:
+        except (pbo.PboError, OSError) as exc:
+            if _is_transient(exc):
+                raise _TransientRead from exc
             return None
-        digest = hashlib.sha256(data).hexdigest()
+        observed = hashlib.sha256(data).hexdigest()
+        if observed != digest:
+            raise CatalogError(
+                f"{path} cambió durante la construcción del catálogo; reintentar"
+            )
+        digest = observed
         table = cache.load_strings(digest)
         if table is not None:
             return table
@@ -238,11 +262,22 @@ def _materialise(
         if members is None:
             try:
                 members = pbo.Pbo(path).config_members()
-            except pbo.PboError:
+            except (pbo.PboError, OSError) as exc:
+                if _is_transient(exc):
+                    raise _TransientRead from exc
                 return None
             if not members:
+                if digest:
+                    raise CatalogError(
+                        f"{path} ya no contiene config durante la construcción del catálogo; reintentar"
+                    )
                 return None
-            digest = pbo.config_digest(members)
+            observed = pbo.config_digest(members)
+            if digest and observed != digest:
+                raise CatalogError(
+                    f"{path} cambió durante la construcción del catálogo; reintentar"
+                )
+            digest = observed
             payload = cache.load_addon(digest)
         if payload is None:
             try:
@@ -328,13 +363,22 @@ def build_catalog(
         if payload is None:
             addons: list[merge.Addon] = []
             effective_text_digests: list[tuple[str, str | None]] = []
+            transient_read = False
             for path, key, mod, order, digest, members, string_digest, string_data in prepared:
                 addon: merge.Addon | None = None
                 if digest:
-                    addon = _materialise(cache, path, key, mod, order, digest, members)
+                    try:
+                        addon = _materialise(cache, path, key, mod, order, digest, members)
+                    except _TransientRead:
+                        transient_read = True
+                        addon = None
                     if addon is None:
                         unreadable.append(key)
-                table = _materialise_strings(cache, path, string_digest, string_data)
+                try:
+                    table = _materialise_strings(cache, path, string_digest, string_data)
+                except _TransientRead:
+                    transient_read = True
+                    table = None
                 if string_digest and table is None:
                     strings_incomplete = True
                     effective_text_digests.append((key, None))
@@ -360,7 +404,7 @@ def build_catalog(
                 "warnings": warnings,
                 "partial_addons": [addon.key for addon in addons if addon.partial],
             }
-            if not strings_incomplete:
+            if not strings_incomplete and not transient_read:
                 cache.save_effective(fingerprint, payload)
         else:
             stored = payload.get("unreadable")
