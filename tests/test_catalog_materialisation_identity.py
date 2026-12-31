@@ -112,9 +112,11 @@ def test_transient_config_reread_is_not_cached_as_permanently_missing(
     monkeypatch.setattr(pbo, "Pbo", Once)
     degraded = build_catalog(server, [], cache)
     assert attempts >= 1
-    if degraded.state == "ready" and degraded.lookup("Fixture") is None:
-        assert not list(cache.glob("effective-*.json"))
-        assert degraded.fingerprint != first.fingerprint
+    assert degraded.state == "ready", degraded.error
+    assert degraded.lookup("Fixture") is None
+    assert degraded.unreadable == ["Addons/generic.pbo"]
+    assert not list(cache.glob("effective-*.json"))
+    assert degraded.fingerprint != first.fingerprint
     recovered = build_catalog(server, [], cache)
     assert recovered.state == "ready", recovered.error
     assert recovered.fingerprint == first.fingerprint
@@ -130,6 +132,16 @@ def test_transient_config_reread_is_not_cached_as_permanently_missing(
 def test_effective_fingerprint_distinguishes_unreadable_from_absent():
     assert store.fingerprint([("P", None)]) != store.fingerprint([("P", "")])
     assert store.fingerprint([], [("P", None)]) != store.fingerprint([], [("P", "")])
+    values = (None, "", "a" * 64, "b" * 64)
+    observed = [
+        store.fingerprint([("P", config)], [("P", text)])
+        for config in values for text in values
+    ]
+    assert len(set(observed)) == 16
+    assert observed == [
+        store.fingerprint([("P", config)], [("P", text)])
+        for config in values for text in values
+    ]
     assert store.fingerprint([("P", ""), ("Q", "a" * 64)]) != store.fingerprint(
         [("Q", "a" * 64), ("P", "")]
     )
@@ -300,6 +312,12 @@ def test_late_config_disappearance_does_not_poison_existing_fingerprint(
         scoped.setattr(store.Store, "load_effective", replace_before_late_read)
         raced = build_catalog(server, [], cache)
     assert fired
+    if replacement_kind == "truncated":
+        assert raced.state == "ready", raced.error
+        assert raced.lookup("Fixture") is None
+        assert raced.unreadable == ["Addons/generic.pbo"]
+        assert raced.fingerprint != first.fingerprint
+        assert not list(cache.glob("effective-*.json"))
     # A missing late member must not persist the empty result under A's identity.
     path.write_bytes(old)
     restored = build_catalog(server, [], cache)
