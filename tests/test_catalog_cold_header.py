@@ -20,9 +20,9 @@ def test_cold_catalog_parses_each_unchanged_pbo_header_once(tmp_path: Path, monk
     opened = []
 
     class Counted(original):
-        def __init__(self, path):
-            opened.append(Path(path).name)
-            super().__init__(path)
+        def _parse_header(self, fh):
+            opened.append(self.path.name)
+            return super()._parse_header(fh)
 
     monkeypatch.setattr(pbo, "Pbo", Counted)
     cache = tmp_path / "cache"
@@ -51,12 +51,12 @@ def test_failed_first_header_read_does_not_hide_independent_texts(tmp_path, monk
     attempts = []
 
     class RetryHeader(original):
-        def __init__(self, path):
+        def __init__(self, path, *args, **kwargs):
             if Path(path).name == "provider.pbo":
                 attempts.append(1)
                 if len(attempts) == 1:
                     raise pbo.PboError("temporary unavailable") from OSError("temporary unavailable")
-            super().__init__(path)
+            super().__init__(path, *args, **kwargs)
 
     monkeypatch.setattr(pbo, "Pbo", RetryHeader)
     cache = tmp_path / "cache"
@@ -86,9 +86,9 @@ def test_changed_signature_does_not_reuse_prior_header(tmp_path, monkeypatch):
     replaced = False
 
     class ChangingHeader(original):
-        def __init__(self, p):
-            opens.append(Path(p).name)
-            super().__init__(p)
+        def _parse_header(self, fh):
+            opens.append(self.path.name)
+            return super()._parse_header(fh)
 
         def config_members(self):
             nonlocal replaced
@@ -153,9 +153,9 @@ def test_individual_cold_side_keeps_warm_other_side(tmp_path, monkeypatch):
     opened = []
 
     class Counted(original):
-        def __init__(self, path):
-            opened.append(Path(path).name)
-            super().__init__(path)
+        def _parse_header(self, fh):
+            opened.append(self.path.name)
+            return super()._parse_header(fh)
 
     monkeypatch.setattr(pbo, "Pbo", Counted)
     for key in ("Addons/both.pbo", "Addons/both.pbo#stringtable"):
@@ -189,9 +189,9 @@ def test_replaced_archive_same_size_mtime_does_not_reuse_prior_header(tmp_path, 
     replaced = False
 
     class ReplacedHeader(original):
-        def __init__(self, p):
-            opens.append(Path(p).name)
-            super().__init__(p)
+        def _parse_header(self, fh):
+            opens.append(self.path.name)
+            return super()._parse_header(fh)
 
         def config_members(self):
             nonlocal replaced
@@ -219,7 +219,8 @@ def test_unavailable_file_identity_falls_back_to_independent_headers(tmp_path, m
     addons.mkdir(parents=True)
     path = addons / "both.pbo"
     path.write_bytes(pbofake.build_pbo([("config.bin", _config(name="ColdCrate")), ("stringtable.csv", b"Language,English\nSTR_GENERIC,Label\n")]))
-    original_stat = Path.stat
+    original_fstat = pbo.os.fstat
+    path_identity = (path.stat().st_dev, path.stat().st_ino)
     original_pbo = pbo.Pbo
     opened = []
 
@@ -230,18 +231,55 @@ def test_unavailable_file_identity_falls_back_to_independent_headers(tmp_path, m
         def __getattr__(self, name):
             return getattr(self.stat, name)
 
-    def without_identity(self, *args, **kwargs):
-        value = original_stat(self, *args, **kwargs)
-        return NoIdentity(value) if self == path else value
+    def without_identity(fd):
+        value = original_fstat(fd)
+        return NoIdentity(value) if (value.st_dev, value.st_ino) == path_identity else value
 
     class Counted(original_pbo):
-        def __init__(self, path):
-            opened.append(Path(path).name)
-            super().__init__(path)
+        def _parse_header(self, fh):
+            opened.append(self.path.name)
+            return super()._parse_header(fh)
 
-    monkeypatch.setattr(Path, "stat", without_identity)
+    monkeypatch.setattr(pbo.os, "fstat", without_identity)
     monkeypatch.setattr(pbo, "Pbo", Counted)
     result = build_catalog(server, [], tmp_path / "cache")
     assert result.state == "ready", result.error
     assert result.lookup("ColdCrate") is not None
     assert opened == ["both.pbo", "both.pbo"]
+
+def test_replacement_during_string_cache_lookup_reparses_opened_archive(tmp_path, monkeypatch):
+    import os
+    from sgpanel.catalog import store
+    from .test_catalog_strings import _config as named_config
+    server = tmp_path / "server"
+    addons = server / "Addons"
+    addons.mkdir(parents=True)
+    path = addons / "changing.pbo"
+    replacement = tmp_path / "replacement.pbo"
+    config = named_config("ChangingCrate", "$STR_TITLE")
+    table = b"Language,English\nSTR_TITLE,Visible label\n"
+    path.write_bytes(pbofake.build_pbo([("config.bin", config), ("dummy_table.csv", table)]))
+    replacement.write_bytes(pbofake.build_pbo([("config.bin", config), ("stringtable.csv", table)]))
+    before = path.stat()
+    os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert replacement.stat().st_size == before.st_size
+    old_lookup = store.Store.remembered_strings
+    replaced = False
+
+    def lookup_with_replacement(self, key, signature):
+        nonlocal replaced
+        if not replaced and key == "Addons/changing.pbo":
+            replaced = True
+            os.replace(replacement, path)
+            now = path.stat()
+            assert (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+            assert (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino)
+        return old_lookup(self, key, signature)
+
+    monkeypatch.setattr(store.Store, "remembered_strings", lookup_with_replacement)
+    cache = tmp_path / "cache"
+    cold = build_catalog(server, [], cache)
+    assert replaced and cold.state == "ready", cold.error
+    assert cold.lookup("ChangingCrate")["display_name"] == "Visible label"
+    warm = build_catalog(server, [], cache)
+    assert warm.to_json() == cold.to_json()

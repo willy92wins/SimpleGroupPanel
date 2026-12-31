@@ -130,12 +130,13 @@ def _read_uint32(fh) -> int:
 class Pbo:
     """Cabecera de un PBO, con lectura perezosa de sus miembros."""
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, previous: "Pbo | None" = None):
         self.path = Path(path)
         self.properties: dict[str, str] = {}
         self.entries: list[PboEntry] = []
         self._size = 0
-        self._load()
+        self._file_stat: tuple[int, int, int, int, int] | None = None
+        self._load(previous)
 
     @property
     def prefix(self) -> str:
@@ -144,11 +145,31 @@ class Pbo:
                 return value
         return ""
 
-    def _load(self) -> None:
+    def _load(self, previous: "Pbo | None" = None) -> None:
         try:
             with open(self.path, "rb") as fh:
-                self._size = os.fstat(fh.fileno()).st_size
-                self._parse_header(fh)
+                info = os.fstat(fh.fileno())
+                opened = (
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_ctime_ns,
+                )
+                self._size = info.st_size
+                self._file_stat = opened
+                prior = getattr(previous, "_file_stat", None)
+                if (
+                    prior is not None
+                    and prior == opened
+                    and opened[2] != 0
+                    and opened[3] != 0
+                    and opened[4] != 0
+                ):
+                    self.properties = previous.properties.copy()
+                    self.entries = previous.entries.copy()
+                else:
+                    self._parse_header(fh)
         except OSError as exc:
             raise PboError(f"no se puede leer {self.path}: {exc}") from exc
 

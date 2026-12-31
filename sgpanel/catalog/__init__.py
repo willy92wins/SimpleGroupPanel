@@ -171,20 +171,12 @@ def _prepare_strings(
     except OSError:
         return None, None
     signature = (info.st_size, info.st_mtime_ns)
-    identity = (info.st_dev, info.st_ino, info.st_ctime_ns)
     remembered = cache.remembered_strings(key, signature)
     if remembered is not None:
         return remembered, None
     try:
-        if (
-            reused is not None
-            and reused[1] == signature
-            and reused[2] == identity
-            and identity[0]
-            and identity[1]
-            and identity[2]
-        ):
-            bundle = reused[0]
+        if reused is not None:
+            bundle = pbo.Pbo(path, reused[0])
         else:
             bundle = pbo.Pbo(path)
         member = bundle.stringtable()
