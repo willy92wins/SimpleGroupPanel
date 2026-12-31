@@ -115,13 +115,20 @@ class RapClass:
         if not ops:
             return None
         value: Any = None
+        owned = False
         for op, payload in ops:
             if op == OP_SET:
                 value = payload
+                owned = False
             elif op == OP_APPEND:
-                value = list(value) + list(payload) if isinstance(value, list) else list(payload)
+                if owned:
+                    value.extend(list(payload))
+                else:
+                    value = list(value) + list(payload) if isinstance(value, list) else list(payload)
+                    owned = True
             else:
                 value = None
+                owned = False
         return value
 
     def declares(self, name: str) -> bool:
