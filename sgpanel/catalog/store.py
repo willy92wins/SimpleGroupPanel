@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -46,11 +47,50 @@ def _read_json(path: Path) -> Any:
 
 
 def _write_json(path: Path, payload: Any) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
-        # dumps, y no dump: a un fichero, Python recorre el catálogo sin su codificador rápido y tarda el triple.
-        handle.write(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
-    os.replace(tmp, path)
+    # dumps, y no dump: a un fichero, Python recorre el catálogo sin su codificador rápido y tarda el triple.
+    serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    handle = None
+    owned_path = None
+    published = False
+    replace_uncertain = False
+    try:
+        last_collision = None
+        for _ in range(16):
+            candidate = os.path.join(str(path.parent), f".{secrets.token_hex(4)}.tmp")
+            try:
+                handle = open(candidate, "x", encoding="utf-8", newline="\n")
+            except FileExistsError as exc:
+                last_collision = exc
+                continue
+            owned_path = candidate
+            break
+        else:
+            assert last_collision is not None
+            raise last_collision
+        handle.write(serialized)
+        handle.close()
+        replace_uncertain = True
+        try:
+            os.replace(owned_path, path)
+        except OSError:
+            replace_uncertain = False
+            raise
+        published = True
+        replace_uncertain = False
+    finally:
+        if not published and not replace_uncertain:
+            if owned_path is None and handle is not None:
+                owned_path = getattr(handle, "name", None)
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+            if owned_path is not None:
+                try:
+                    os.unlink(owned_path)
+                except OSError:
+                    pass
 
 
 def parse_members(members: list[tuple[str, bytes]]) -> dict[str, Any]:
