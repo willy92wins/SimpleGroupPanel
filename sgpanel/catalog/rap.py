@@ -114,30 +114,17 @@ class RapClass:
         ops = self.ops.get(_key(name))
         if not ops:
             return None
-        if len(ops) <= 2:
-            value: Any = None
-            for op, payload in ops:
-                if op == OP_SET:
-                    value = payload
-                elif op == OP_APPEND:
-                    value = list(value) + list(payload) if isinstance(value, list) else list(payload)
-                else:
-                    value = None
-            return value
-        value = None
+        value: Any = None
         owned = False
         for op, payload in ops:
             if op == OP_SET:
                 value = payload
                 owned = False
             elif op == OP_APPEND:
-                if isinstance(value, list):
-                    if not owned:
-                        value = list(value)
-                        owned = True
+                if owned:
                     value.extend(list(payload))
                 else:
-                    value = list(payload)
+                    value = list(value) + list(payload) if isinstance(value, list) else list(payload)
                     owned = True
             else:
                 value = None
