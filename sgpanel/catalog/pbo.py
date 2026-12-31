@@ -315,14 +315,27 @@ class Pbo:
         return found[0]
 
 
+#: Dominio propio de los digests de config; separa la identidad nueva del
+#: sha256 crudo histórico y evita colisiones con el formato de varios miembros.
+CONFIG_DIGEST_DOMAIN = b"sgpanel/catalog/config/v2\x00"
+
+
 def config_digest(members: list[tuple[str, bytes]]) -> str:
     """sha256 estable de la lista de miembros config de un PBO.
 
-    Con un solo miembro coincide con el sha256 de su contenido, para que el
-    nombre del fichero de caché sea el esperado en el caso corriente.
+    Con un solo miembro la identidad depende del parser que se aplicará
+    (extensión ``.cpp``, sin distinguir mayúsculas) y del contenido, no del
+    nombre del fichero. El dominio separa esta identidad del sha256 crudo
+    histórico.
     """
     if len(members) == 1:
-        return hashlib.sha256(members[0][1]).hexdigest()
+        name, data = members[0]
+        parser = b"text\x00" if name.lower().endswith(".cpp") else b"binary\x00"
+        digest = hashlib.sha256()
+        digest.update(CONFIG_DIGEST_DOMAIN)
+        digest.update(parser)
+        digest.update(data)
+        return digest.hexdigest()
     digest = hashlib.sha256()
     for name, data in members:
         encoded = name.encode("utf-8", "surrogatepass")
