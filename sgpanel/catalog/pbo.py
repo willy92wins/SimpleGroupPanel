@@ -212,6 +212,8 @@ class Pbo:
         if entry.method == METHOD_PACKED and (entry.original_size or 0) > MAX_EXPANDED:
             raise PboError(f"miembro {entry.name} declara un tamaño excesivo")
         if entry.data_size == 0:
+            if entry.method == METHOD_PACKED and (entry.original_size or 0) > 0:
+                raise PboError(f"miembro Cprs truncado en {self.path}: {entry.name}")
             return b""
         try:
             with open(self.path, "rb") as fh:

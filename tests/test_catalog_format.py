@@ -281,3 +281,27 @@ def test_mod_directory_is_found_case_insensitively(tmp_path: Path) -> None:
     assert catalog.mods == ["@CaseMod"]
     entry = catalog.lookup("CaseCrate")
     assert entry is not None and entry["size"] == [3, 4]
+
+
+@pytest.mark.parametrize("name", ["config.bin", "stringtable.csv"])
+def test_cprs_zero_data_positive_size_is_truncated(tmp_path: Path, name: str) -> None:
+    import struct
+
+    def archive(method: int, original_size: int) -> pbo.Pbo:
+        version = b"\0" + struct.pack("<5I", pbo.METHOD_VERS, 0, 0, 0, 0) + b"\0"
+        entry = name.encode("ascii") + b"\0" + struct.pack("<5I", method, original_size, 0, 0, 0)
+        end = b"\0" + struct.pack("<5I", 0, 0, 0, 0, 0)
+        path = tmp_path / "gear.pbo"
+        path.write_bytes(version + entry + end)
+        return pbo.Pbo(path)
+
+    def read_member(archive: pbo.Pbo) -> bytes:
+        [entry] = archive.entries
+        assert entry.name == name and entry.data_size == 0
+        return archive.read(entry)
+
+    with pytest.raises(pbo.PboError, match="miembro Cprs truncado"):
+        read_member(archive(pbo.METHOD_PACKED, 12))
+
+    for method in (pbo.METHOD_PACKED, pbo.METHOD_UNCOMPRESSED):
+        assert read_member(archive(method, 0)) == b""
