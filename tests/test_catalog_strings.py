@@ -417,6 +417,9 @@ def test_unsupported_compression_method_is_not_read_or_retried(
     struct.pack_into("<I", payload, payload.index(marker) + len(marker), 0x7F)
     (server / "dta" / "languagecore.pbo").write_bytes(bytes(payload))
 
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
+
     read_calls: list[str] = []
     bytes_read: list[int] = []
     original_read = pbo.Pbo.read
@@ -531,6 +534,9 @@ def test_transient_error_recovering_strings_is_retried_next_build(
         pbofake.build_pbo([("config.bin", _config("Demo", "$STR_demo"))])
     )
     cache = tmp_path / "cache"
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
+
     baseline = build_catalog(server, [], cache)
     assert baseline.state == "ready", baseline.error
     assert baseline.lookup("Demo")["display_name"] == "Camisa"
@@ -575,3 +581,12 @@ def test_transient_error_recovering_strings_is_retried_next_build(
     assert warm.state == "ready", warm.error
     assert opens == 0
     assert warm.lookup("Demo")["display_name"] == "Camisa"
+
+
+def _settle_fixture_archives(server: Path) -> None:
+    import os
+    import time
+
+    stamp = time.time_ns() - 60_000_000_000
+    for bundle in server.rglob("*.pbo"):
+        os.utime(bundle, ns=(stamp, stamp))

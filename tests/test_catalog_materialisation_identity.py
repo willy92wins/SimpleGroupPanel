@@ -89,6 +89,9 @@ def test_transient_config_reread_is_not_cached_as_permanently_missing(
     path.write_bytes(pbofake.build_pbo([("config.bin", _config("Fixture", (2, 3)))]))
     cache = tmp_path / "cache"
 
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
+
     first = build_catalog(server, [], cache)
     assert first.state == "ready", first.error
     assert first.lookup("Fixture")["size"] == [2, 3]
@@ -162,6 +165,9 @@ def test_text_only_archive_clears_transient_config_unreadable_marker(
         ("stringtable.csv", b"Language,English\nSTR_TITLE,Visible label\n")
     ]))
     cache = tmp_path / "cache"
+
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
 
     original = pbo.Pbo
     attempts = 0
@@ -292,6 +298,9 @@ def test_late_config_disappearance_does_not_poison_existing_fingerprint(
         if replacement_kind == "absent" else b"broken-header"
     )
     path.write_bytes(old)
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
+
     first = build_catalog(server, [], cache)
     assert first.state == "ready", first.error
     assert first.lookup("Fixture")["size"] == [2, 3]
@@ -363,6 +372,9 @@ def test_late_digest_change_with_preserved_signature_recovers_next_build(
         ("config.bin", _config("Control", (4, 5))),
         ("stringtable.csv", _csv([{"key": "str_other", "spanish": "Control"}])),
     ]))
+    # This fixture exercises a previously settled index entry.
+    _settle_fixture_archives(server)
+
     original_stat = path.stat()
     first = build_catalog(server, [], cache)
     assert first.state == "ready", first.error
@@ -408,3 +420,12 @@ def test_late_digest_change_with_preserved_signature_recovers_next_build(
     assert warm.state == "ready", warm.error
     assert warm.fingerprint == recovered.fingerprint
     assert warm.lookup("Fixture")[field] == new_value
+
+
+def _settle_fixture_archives(server: Path) -> None:
+    import os
+    import time
+
+    stamp = time.time_ns() - 60_000_000_000
+    for bundle in server.rglob("*.pbo"):
+        os.utime(bundle, ns=(stamp, stamp))
