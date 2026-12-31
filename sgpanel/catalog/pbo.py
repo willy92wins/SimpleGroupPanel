@@ -17,6 +17,7 @@ MIT). La implementación es propia; solo se reproduce el formato documentado.
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import struct
 from dataclasses import dataclass
@@ -199,13 +200,10 @@ class Pbo:
                             break
                         try:
                             available = peek(1)
-                        except (AttributeError, NotImplementedError):
+                        except (AttributeError, NotImplementedError, io.UnsupportedOperation):
                             matched = False
                             break
-                        except OSError as exc:
-                            if type(exc).__name__ == "UnsupportedOperation":
-                                matched = False
-                                break
+                        except OSError:
                             raise
                         if not available:
                             matched = False

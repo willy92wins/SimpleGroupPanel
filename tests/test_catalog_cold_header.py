@@ -464,3 +464,35 @@ def test_first_header_parse_does_not_require_redundant_tell(tmp_path, monkeypatc
     monkeypatch.setattr(pbo, "open", lambda path, *a, **kw: TellFault(original_open(path, *a, **kw)), raising=False)
     parsed = pbo.Pbo(archive)
     assert len(parsed.entries) == 1 and parsed.entries[0].name == "config.cpp"
+
+@pytest.mark.parametrize("unsupported", [True, False])
+def test_peek_unsupported_type_distinguishes_io_failure(tmp_path, monkeypatch, unsupported):
+    import io
+    class DerivedUnsupported(io.UnsupportedOperation):
+        pass
+    class UnsupportedOperation(OSError):
+        pass
+    fault = DerivedUnsupported("unsupported peek") if unsupported else UnsupportedOperation("real unrelated I/O failure")
+    archive = tmp_path / "crate.pbo"
+    archive.write_bytes(pbofake.build_pbo([("config.cpp", b"class CfgVehicles {};")], trailer=False))
+    previous = pbo.Pbo(archive)
+    original_open = open
+    class PeekFault:
+        def __init__(self, fh):
+            self.fh = fh
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.fh.close()
+        def __getattr__(self, key):
+            return getattr(self.fh, key)
+        def peek(self, n=0):
+            raise fault
+    monkeypatch.setattr(pbo, "open", lambda path, *a, **kw: PeekFault(original_open(path, *a, **kw)), raising=False)
+    if unsupported:
+        parsed = pbo.Pbo(archive, previous=previous)
+        assert parsed.entries == previous.entries
+    else:
+        with pytest.raises(pbo.PboError) as caught:
+            pbo.Pbo(archive, previous=previous)
+        assert caught.value.__cause__ is fault
