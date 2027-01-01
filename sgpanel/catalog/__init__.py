@@ -259,6 +259,19 @@ def _materialise_strings(
     return table
 
 
+def _payload_addon(
+    payload: dict[str, Any],
+    path: Path,
+    key: str,
+    mod: str | None,
+    order: int,
+) -> merge.Addon | None:
+    try:
+        return _addon_from_payload(payload, path, key, mod, order)
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return None
+
+
 def _materialise(
     cache: store.Store,
     path: Path,
@@ -269,37 +282,46 @@ def _materialise(
     members: list[tuple[str, bytes]] | None,
 ) -> merge.Addon | None:
     payload = cache.load_addon(digest)
-    if payload is None:
-        if members is None:
-            try:
-                members = pbo.Pbo(path).config_members()
-            except (pbo.PboError, OSError) as exc:
-                raise _UnverifiedConfigRead from exc
-            if not members:
-                if digest:
-                    cache.forget_archive(key)
-                    raise CatalogError(
-                        f"{path} ya no contiene config durante la construcción del catálogo; reintentar"
-                    )
-                return None
-            observed = pbo.config_digest(members)
-            if digest and observed != digest:
+    if payload is not None:
+        addon = _payload_addon(payload, path, key, mod, order)
+        if addon is not None:
+            return addon
+
+    if members is None:
+        try:
+            members = pbo.Pbo(path).config_members()
+        except (pbo.PboError, OSError) as exc:
+            raise _UnverifiedConfigRead from exc
+        if not members:
+            if digest:
                 cache.forget_archive(key)
                 raise CatalogError(
-                    f"{path} cambió durante la construcción del catálogo; reintentar"
+                    f"{path} ya no contiene config durante la construcción del catálogo; reintentar"
                 )
-            digest = observed
-            payload = cache.load_addon(digest)
-        if payload is None:
-            try:
-                payload = store.parse_members(members)
-            except (pbo.PboError, rap.RapError, cfgtext.CfgTextError, RecursionError):
-                return None
-            cache.save_addon(digest, payload)
+            return None
+        observed = pbo.config_digest(members)
+        if digest and observed != digest:
+            cache.forget_archive(key)
+            raise CatalogError(
+                f"{path} cambió durante la construcción del catálogo; reintentar"
+            )
+        digest = observed
+        payload = cache.load_addon(digest)
+        if payload is not None:
+            addon = _payload_addon(payload, path, key, mod, order)
+            if addon is not None:
+                return addon
+
     try:
-        return _addon_from_payload(payload, path, key, mod, order)
+        payload = store.parse_members(members)
+    except (pbo.PboError, rap.RapError, cfgtext.CfgTextError, RecursionError):
+        return None
+    try:
+        addon = _addon_from_payload(payload, path, key, mod, order)
     except (KeyError, TypeError, ValueError):
         return None
+    cache.save_addon(digest, payload)
+    return addon
 
 
 def _addon_from_payload(
