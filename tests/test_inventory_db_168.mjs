@@ -472,3 +472,34 @@ test("existing identity mismatch and 401/403 auth handling remain unchanged", as
     assert.equal(hAuth.getState().announcements.length, 0);
   }
 });
+
+test("inner photo identity mismatch wins over malformed saved handling", async () => {
+  const wrongInner = makeResponse({ photoSteam: "synthetic-other", saved: null });
+  const h = createHarness({ responses: [wrongInner] });
+  await h.read();
+  assert.equal(h.getState().disposeCalls, 1);
+  assert.equal(h.getState().node.textContent, "La respuesta de inventario no corresponde a esta ficha.");
+  assert.equal(h.getState().doc, null);
+  assert.equal(h.getState().announcements.length, 0);
+});
+
+test("inner mismatch after valid read preserves previous snapshot", async () => {
+  const valid = makeResponse();
+  const wrongInner = makeResponse({ photoSteam: "synthetic-other", saved: null });
+  const h = createHarness({ responses: [valid, wrongInner] });
+  await h.read();
+  const prev = h.getState();
+  const doc = prev.doc;
+  const body = prev.body.children;
+  const signature = prev.renderedSignature;
+  const announcements = prev.announcements.length;
+  h.firePoll();
+  await h.flushReads();
+  const next = h.getState();
+  assert.equal(next.disposeCalls, 1);
+  assert.equal(next.node.textContent, "La respuesta de inventario no corresponde a esta ficha.");
+  assert.strictEqual(next.doc, doc);
+  assert.strictEqual(next.body.children, body);
+  assert.equal(next.renderedSignature, signature);
+  assert.equal(next.announcements.length, announcements);
+});
