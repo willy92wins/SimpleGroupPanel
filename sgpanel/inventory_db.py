@@ -524,8 +524,14 @@ def _is_number(value: Any) -> bool:
 def _keys(value: Any, expected: frozenset[str], where: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         _fail(where, "se esperaba un objeto")
-    extra = sorted(set(value) - expected)
-    missing = sorted(expected - set(value))
+    if type(value) is dict and (type(expected) is frozenset or type(expected) is set):
+        extra = set(value) - expected
+        extra = sorted(extra) if extra else []
+        missing = expected - set(value)
+        missing = sorted(missing) if missing else []
+    else:
+        extra = sorted(set(value) - expected)
+        missing = sorted(expected - set(value))
     if extra:
         _fail(where, f"claves inesperadas: {', '.join(extra)}")
     if missing:
