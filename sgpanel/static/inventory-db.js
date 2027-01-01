@@ -968,7 +968,10 @@
     }, { signal });
 
     function render(photo) {
-      let focus = target(document.activeElement);
+      const nextSignature = snapshotSignature(photo);
+      const unchanged = Boolean(doc && nextSignature !== null && nextSignature === renderedSignature);
+      let focus = unchanged ? null : target(document.activeElement);
+      if (!unchanged) renderedSignature = null;
       doc = photo;
       byId.clear();
       parent.clear();
@@ -978,6 +981,10 @@
       }
       stamp(time, doc);
       source.hidden = !doc.roots.length;
+      if (unchanged) {
+        announce("");
+        return;
+      }
       const available = doc.status === "ok" || doc.status === "partial";
       tips.hide();
       for (const id of collapsed) if (!byId.has(id) || !container(byId.get(id))) collapsed.delete(id);
@@ -1000,6 +1007,43 @@
       const closed = removed.slice(0, 3).join(", ") + (removed.length > 3 ? "…" : "");
       announce(closed ? "Ventanas cerradas al actualizar el inventario · " + closed : "");
       restore(focus);
+      renderedSignature = nextSignature;
+    }
+    let renderedSignature = null;
+    function snapshotSignature(photo) {
+      if (!photo || typeof photo !== "object" || Array.isArray(photo) || typeof photo.toJSON === "function") return null;
+      const saved = photo.saved && typeof photo.saved === "object" && !Array.isArray(photo.saved) ? photo.saved : null;
+      const INVALID = {};
+      let seenSaved = false;
+      try {
+        return JSON.stringify(photo, function (key, value) {
+          const raw = this[key];
+          if (saved && raw === saved) {
+            if (seenSaved || this !== photo || key !== "saved") throw INVALID;
+            seenSaved = true;
+          }
+          if (raw && typeof raw === "object") {
+            if (typeof raw.toJSON === "function" || Object.getOwnPropertySymbols(raw).length) throw INVALID;
+            if (!Array.isArray(raw)) {
+              const proto = Object.getPrototypeOf(raw);
+              if (proto !== Object.prototype && proto !== null) throw INVALID;
+            }
+          }
+          if (typeof value === "number") {
+            if (!Number.isFinite(value) || Object.is(value, -0)) throw INVALID;
+          } else if (value === undefined || typeof value === "function" || typeof value === "symbol" || typeof value === "bigint") {
+            throw INVALID;
+          }
+          if ((this === photo && key === "read_at") ||
+              (this === saved && (key === "saved_at" || key === "db_mtime" || key === "precision_s"))) {
+            if (value !== null && typeof value === "object") throw INVALID;
+            return undefined;
+          }
+          return value;
+        });
+      } catch {
+        return null;
+      }
     }
     async function read() {
       if (loading || signal.aborted) return;
