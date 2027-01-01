@@ -51,7 +51,9 @@ def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-_TREE_KEYS = frozenset(('name', 'parent', 'extern', 'deleted', 'ops', 'classes'))
+_TREE_KEYS = frozenset(
+    ('name', 'parent', 'extern', 'deleted', 'reset', 'forward_parent', 'ops', 'classes')
+)
 _TREE_OPS = frozenset((rap.OP_SET, rap.OP_APPEND, rap.OP_DELETE))
 
 
@@ -64,7 +66,12 @@ def _is_canonical_cached_tree(raw: Any) -> bool:
             return False
         if not isinstance(node['name'], str) or not isinstance(node['parent'], str):
             return False
-        if not isinstance(node['extern'], bool) or not isinstance(node['deleted'], bool):
+        if (
+            not isinstance(node['extern'], bool)
+            or not isinstance(node['deleted'], bool)
+            or not isinstance(node['reset'], bool)
+            or not isinstance(node['forward_parent'], bool)
+        ):
             return False
         ops = node['ops']
         classes = node['classes']

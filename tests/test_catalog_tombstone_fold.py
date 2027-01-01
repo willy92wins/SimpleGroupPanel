@@ -159,7 +159,7 @@ def test_non_deleted_absorb_preserves_mod_attribution():
 
 def test_old_parsed_cache_revision_b1_5_is_invalidated():
     old_cached_revision = "catalog-b1-5"
-    assert READER_REVISION == "catalog-b1-6"
+    assert READER_REVISION == "catalog-b1-7"
     assert STORE_READER_REVISION == READER_REVISION
     assert old_cached_revision != STORE_READER_REVISION
     assert EFFECTIVE_FINGERPRINT_DOMAIN == b"sgpanel-effective-fingerprint-v5\0"

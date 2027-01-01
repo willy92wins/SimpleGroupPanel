@@ -35,7 +35,7 @@ ROOT_NAMES = ("cfgvehicles", "cfgweapons", "cfgmagazines")
 
 #: Se sube a las huellas de caché: cambiar el lector invalida índice, addons
 #: y catálogo resuelto, y no solo los ficheros ya versionados.
-READER_REVISION = "catalog-b1-6"
+READER_REVISION = "catalog-b1-7"
 
 
 @dataclass
@@ -460,6 +460,8 @@ def _cargo(chain: list[RapClass], resolver: _Resolver) -> tuple[list[int] | None
         ):
             nested = resolver.nested_props(cargo_node, chain)
             cargo = _grid(nested.get("itemscargosize"))
+            if cargo_node.reset:
+                nested_blocked = True
         if direct is not None and cargo is not None:
             return direct, True
         if direct is not None:

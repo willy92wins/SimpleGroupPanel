@@ -323,7 +323,7 @@ def test_synthetic_rapclass_cargo_delete_and_direct_preservation() -> None:
 
 def test_effective_domain_bumped_preserves_parsed_revision() -> None:
     from sgpanel.catalog.store import EFFECTIVE_FINGERPRINT_DOMAIN
-    assert READER_REVISION == "catalog-b1-6"
+    assert READER_REVISION == "catalog-b1-7"
     assert EFFECTIVE_FINGERPRINT_DOMAIN == b"sgpanel-effective-fingerprint-v5\0"
 
 
