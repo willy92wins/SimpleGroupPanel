@@ -136,18 +136,38 @@ class CachedTreeRecoveryTests(unittest.TestCase):
 
     def test_recursion_error_in_cached_conversion_is_recovered(self) -> None:
         self._stash_effective()
-        self._corrupt_addon(lambda payload: payload.__setitem__('configs', [None]))
-        original = rap.RapClass.from_json
-        calls = []
+        import sgpanel.catalog as catalog
+        original_conversion = catalog._addon_from_payload
+        original_parse = rap.parse_config
+        conversion_calls = []
+        parse_calls = []
+        events = []
 
-        def flaky(raw):
-            calls.append(raw)
-            if len(calls) == 1:
+        def flaky_conversion(payload, path, key, mod, order):
+            conversion_calls.append(payload)
+            if not parse_calls:
+                events.append('cached conversion')
                 raise RecursionError('cached tree too deep')
-            return original(raw)
+            events.append('fresh conversion')
+            return original_conversion(payload, path, key, mod, order)
 
-        with mock.patch.object(rap.RapClass, 'from_json', flaky):
+        def counting_parse(data):
+            parse_calls.append(len(data))
+            events.append('fresh parse')
+            return original_parse(data)
+
+        with (
+            mock.patch('sgpanel.catalog._addon_from_payload', flaky_conversion),
+            mock.patch.object(rap, 'parse_config', counting_parse),
+        ):
             self._assert_recovered()
+
+        self.assertEqual(len(conversion_calls), 3)
+        self.assertEqual(len(parse_calls), 1)
+        self.assertEqual(
+            events,
+            ['cached conversion', 'cached conversion', 'fresh parse', 'fresh conversion'],
+        )
 
     def test_old_poisoned_effective_is_invalidated_and_addon_cache_reused(self) -> None:
         self._stash_effective()
