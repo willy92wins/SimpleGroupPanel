@@ -440,3 +440,30 @@ def test_custom_expected_rsub_uses_verbatim_fallback() -> None:
     assert _reference_keys(payload, ref_exp, "rsub") is payload
     assert _keys(payload, act_exp, "rsub") is payload
     assert (act_exp.rsub_calls, act_exp.sub_calls) == (ref_exp.rsub_calls, ref_exp.sub_calls) == (1, 1)
+
+
+def test_dict_subclass_retains_original_temporary_lifetimes():
+    import sys
+
+    class Key(str):
+        pass
+
+    class RefCountDict(dict):
+        def __init__(self):
+            self.key = Key("z")
+            self.counts = []
+
+        def __iter__(self):
+            count = sys.getrefcount(self.key)
+            self.counts.append(count)
+            if len(self.counts) > 1 and count - self.counts[0] > 1:
+                raise RuntimeError("retained set")
+            return iter([self.key])
+
+    expected = frozenset()
+    reference = RefCountDict()
+    actual = RefCountDict()
+    assert _outcome(_keys, actual, expected, "lifetime") == _outcome(
+        _reference_keys, reference, expected, "lifetime"
+    )
+    assert actual.counts == reference.counts
