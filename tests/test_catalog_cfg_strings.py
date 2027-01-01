@@ -42,6 +42,10 @@ def reference_tokenize(text: str) -> tuple[list[tuple[str, str]], bool]:
             tokens.append(("string", "".join(chunk)))
             continue
         if char.isdigit() or (
+            char == "."
+            and index + 1 < size
+            and text[index + 1].isdigit()
+        ) or (
             char in "+-"
             and index + 1 < size
             and (text[index + 1].isdigit() or text[index + 1] == ".")
@@ -111,3 +115,119 @@ def test_mid_string_escape_tail_differential():
                 for ending in ('', quote, slash, quote + '; next=2;'):
                     text = quote + prefix + slash + escaped + tail + ending
                     assert _tokenize(text) == reference_tokenize(text), repr(text)
+
+
+def test_unsigned_leading_dot_decimal_parse_and_tokens():
+    tokens, partial = _tokenize('tint[] = {.5, 1}; scalar = .5;')
+    assert not partial
+    assert tokens == [
+        ('ident', 'tint'), ('punct', '['), ('punct', ']'), ('punct', '='),
+        ('punct', '{'), ('number', '.5'), ('punct', ','), ('number', '1'),
+        ('punct', '}'), ('punct', ';'), ('ident', 'scalar'), ('punct', '='),
+        ('number', '.5'), ('punct', ';'),
+    ]
+    root, partial = parse_cpp('class DecorItem { tint[] = {.5, 1}; };')
+    assert not partial
+    node = root.child('DecorItem')
+    assert node.own('tint') == [0.5, 1]
+    root, partial = parse_cpp('class DecorItem { scalar = .5; };')
+    assert not partial
+    assert root.child('DecorItem').own('scalar') == 0.5
+
+
+def test_leading_dot_gate_preserves_dot_and_other_token_forms():
+    quote = chr(34)
+    text = '. +.5 -.5 .5 1. 0x1f 1e3 -2.5 .25 ' + quote + 'q.5' + quote + ' // .5'
+    tokens, partial = _tokenize(text)
+    assert not partial
+    assert tokens == [
+        ('punct', '.'), ('number', '+.5'), ('number', '-.5'),
+        ('number', '.5'), ('number', '1.'), ('number', '0x1f'),
+        ('number', '1e3'), ('number', '-2.5'), ('number', '.25'),
+        ('string', 'q.5'),
+    ]
+
+
+def test_body_dispatch_normalizes_ordinary_identifier_once(monkeypatch):
+    import sgpanel.catalog.cfgtext as cfgtext
+
+    class CountingStr(str):
+        lower_calls = 0
+
+        def lower(self):
+            type(self).lower_calls += 1
+            return super().lower()
+
+    original_tokenize = cfgtext._tokenize
+
+    def tokenize_with_counted_idents(source):
+        tokens, partial = original_tokenize(source)
+        return [
+            (kind, CountingStr(value) if kind == 'ident' else value)
+            for kind, value in tokens
+        ], partial
+
+    monkeypatch.setattr(cfgtext, '_tokenize', tokenize_with_counted_idents)
+    text = ' '.join(f'p{i}={i};' for i in range(1000))
+    root, partial = parse_cpp(text)
+    assert not partial
+    assert CountingStr.lower_calls == 2000
+    assert root.own('p0') == 0
+    assert root.own('p500') == 500
+    assert root.own('p999') == 999
+
+
+def test_mixed_case_keywords_preserve_tree_order_and_partial():
+    sep = chr(10)
+    plain = (
+        '#define FLAG' + sep
+        + 'class Base { value = 1; }; '
+        + 'class Child : Base { list[] = {1, 2}; list += {3}; }; '
+        + 'enum Colors { RED = 1; BLUE = 2; }; '
+        + 'delete Old;'
+    )
+    mixed = (
+        '#define FLAG' + sep
+        + 'ClAsS Base { value = 1; }; '
+        + 'cLaSs Child : Base { list[] = {1, 2}; list += {3}; }; '
+        + 'EnUm Colors { RED = 1; BLUE = 2; }; '
+        + 'DeLeTe Old;'
+    )
+
+    def snapshot(text):
+        root, partial = parse_cpp(text)
+        raw_classes = root.classes
+        if hasattr(raw_classes, 'values'):
+            classes = list(raw_classes.values())
+        else:
+            classes = list(raw_classes)
+        return (
+            partial,
+            [node.name for node in classes],
+            [
+                (node.name, getattr(node, 'parent', ''), getattr(node, 'deleted', False))
+                for node in classes
+            ],
+            root.child('Base').own('value'),
+            root.child('Child').own('list'),
+            root.child('Colors').own('RED'),
+            root.child('Colors').own('BLUE'),
+        )
+
+    plain_snapshot = snapshot(plain)
+    mixed_snapshot = snapshot(mixed)
+    assert plain_snapshot == mixed_snapshot
+    assert plain_snapshot == (
+        True,
+        ['Base', 'Child', 'Colors', 'Old'],
+        [
+            ('Base', '', False),
+            ('Child', 'Base', False),
+            ('Colors', '', False),
+            ('Old', '', True),
+        ],
+        1,
+        [1, 2, 3],
+        1,
+        2,
+    )
