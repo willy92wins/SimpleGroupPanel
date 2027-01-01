@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from sgpanel.catalog import build_catalog
 from sgpanel.catalog.store import Store, _read_json
@@ -62,6 +63,33 @@ class CatalogCacheDepthTests(unittest.TestCase):
                 {'schema': 1, 'value': [True, None, 3]},
             )
             self.assertIsNone(_read_json(invalid_path))
+
+    def test_read_json_handles_decoder_recursion_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / 'valid.json'
+            path.write_text('{"schema": 1}', encoding='utf-8')
+
+            with mock.patch(
+                'sgpanel.catalog.store.json.loads',
+                side_effect=RecursionError('deep'),
+            ) as loads:
+                self.assertIsNone(_read_json(path))
+            loads.assert_called_once_with('{"schema": 1}')
+
+            with mock.patch.object(
+                Path,
+                'read_text',
+                side_effect=RecursionError('read'),
+            ):
+                with self.assertRaises(RecursionError):
+                    _read_json(path)
+
+            with mock.patch(
+                'sgpanel.catalog.store.json.loads',
+                side_effect=RuntimeError('decoder'),
+            ):
+                with self.assertRaises(RuntimeError):
+                    _read_json(path)
 
     def test_corrupt_index_and_effective_cache_are_rebuilt_ready(self) -> None:
         for layer in ('index', 'effective'):
