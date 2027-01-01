@@ -522,16 +522,18 @@ def _is_number(value: Any) -> bool:
 
 
 def _keys(value: Any, expected: frozenset[str], where: str) -> dict[str, Any]:
-    if type(value) is dict and (type(expected) is frozenset or type(expected) is set):
-        keys = value.keys()
-        # Check both directions: equal length and one-sided membership can
-        # disagree with the old differences for non-transitive custom keys.
-        if keys == expected and keys >= expected:
-            return value
-    elif not isinstance(value, dict):
+    if not isinstance(value, dict):
         _fail(where, "se esperaba un objeto")
-    extra = sorted(set(value) - expected)
-    missing = sorted(expected - set(value))
+    if type(expected) is frozenset or type(expected) is set:
+        extra_keys = set(value) - expected
+        extra = sorted(extra_keys) if extra_keys else None
+        missing_keys = expected - set(value)
+        if not extra and not missing_keys:
+            return value
+        missing = sorted(missing_keys) if missing_keys else None
+    else:
+        extra = sorted(set(value) - expected)
+        missing = sorted(expected - set(value))
     if extra:
         _fail(where, f"claves inesperadas: {', '.join(extra)}")
     if missing:

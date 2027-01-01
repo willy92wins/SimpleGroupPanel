@@ -255,3 +255,188 @@ def test_exploding_key_and_non_set_expected_match_original_errors() -> None:
     _assert_parity({_ExplodingKey(): 1, "extra": 2}, frozenset({"a"}), "boom2")
     _assert_parity({"a": 1}, {"a": 2}.keys(), "dict_keys_expected")
     _assert_parity({"a": 1}, ["a"], "list_expected")
+
+class _HashAfterInsertion(str):
+    sealed = False
+
+    def __hash__(self) -> int:
+        if self.sealed:
+            raise RuntimeError("unexpected hash")
+        return str.__hash__(self)
+
+
+class _CollisionExpectedKey(str):
+    def __hash__(self) -> int:
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _CollisionPayloadKey):
+            return True
+        return str.__eq__(self, other)
+
+
+class _CollisionPayloadKey:
+    def __init__(self, label: str, raises: bool = False) -> None:
+        self.label = label
+        self.raises = raises
+
+    def __hash__(self) -> int:
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _CollisionExpectedKey):
+            if self.raises:
+                raise RuntimeError(self.label)
+            return True
+        return False
+
+
+class _OrderExpectedKey(str):
+    def __hash__(self) -> int:
+        return 1 if self == "a" else 2
+
+
+class _OrderPayloadKey:
+    def __init__(self, tag: str, hash_value: int) -> None:
+        self.tag = tag
+        self.hash_value = hash_value
+
+    def __hash__(self) -> int:
+        return self.hash_value
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _OrderExpectedKey):
+            raise RuntimeError(self.tag)
+        return False
+
+
+def _make_collision_value(first_raises: bool, last_raises: bool) -> dict[Any, int]:
+    dummy = _CollisionPayloadKey("dummy")
+    first = _CollisionPayloadKey("first", first_raises)
+    last = _CollisionPayloadKey("last", last_raises)
+    result: dict[Any, int] = {dummy: 0, first: 1}
+    del result[dummy]
+    result[last] = 2
+    assert tuple(result) == (first, last)
+    return result
+
+
+def test_sealed_hash_after_insertion_does_not_rehash() -> None:
+    key = _HashAfterInsertion("a")
+    payload = {key: 1}
+    key.sealed = True
+    assert _keys(payload, frozenset({"a"}), "sealed") is payload
+    _assert_parity(payload, frozenset({"a"}), "sealed")
+
+
+def test_collision_tombstone_probe_order_matches_original() -> None:
+    expected = frozenset({_CollisionExpectedKey("a"), _CollisionExpectedKey("b")})
+
+    raises_first = _make_collision_value(True, False)
+    assert raises_first.keys() == expected
+    with pytest.raises(RuntimeError, match=r"^first$"):
+        _keys(raises_first, expected, "collide_accept")
+    _assert_parity(raises_first, expected, "collide_accept")
+
+    raises_last = _make_collision_value(False, True)
+    assert raises_last.keys() == expected
+    assert _keys(raises_last, expected, "collide_reject") is raises_last
+    _assert_parity(raises_last, expected, "collide_reject")
+
+
+def test_exception_order_follows_set_bucket_order() -> None:
+    payload = {_OrderPayloadKey("b", 2): 0, _OrderPayloadKey("a", 1): 1}
+    expected = frozenset({_OrderExpectedKey("a"), _OrderExpectedKey("b")})
+    with pytest.raises(RuntimeError, match=r"^a$"):
+        _keys(payload, expected, "order")
+    _assert_parity(payload, expected, "order")
+
+class _ToggleStr(str):
+    def __new__(cls, text: str, pattern: tuple[bool, ...]) -> _ToggleStr:
+        obj = super().__new__(cls, text)
+        obj.pattern = pattern
+        obj.calls = 0
+        return obj
+
+    def __hash__(self) -> int:
+        return str.__hash__(self)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, str):
+            idx = self.calls
+            self.calls += 1
+            return self.pattern[min(idx, len(self.pattern) - 1)]
+        return False
+
+
+class _CollidingToggleStr(str):
+    def __new__(cls, text: str, pattern: tuple[bool, ...]) -> _CollidingToggleStr:
+        obj = super().__new__(cls, text)
+        obj.pattern = pattern
+        obj.calls = 0
+        return obj
+
+    def __hash__(self) -> int:
+        return hash("a")
+
+    def __eq__(self, other: object) -> bool:
+        idx = self.calls
+        self.calls += 1
+        return self.pattern[min(idx, len(self.pattern) - 1)]
+
+
+class _CustomRsubExpected:
+    def __init__(self, items: frozenset[str]) -> None:
+        self._items = items
+        self.rsub_calls = 0
+        self.sub_calls = 0
+
+    def __rsub__(self, other: set[Any]) -> set[Any]:
+        self.rsub_calls += 1
+        return other - self._items
+
+    def __sub__(self, other: set[Any]) -> frozenset[str]:
+        self.sub_calls += 1
+        return self._items - other
+
+
+def _outcome(fn, payload, expected, where):
+    try:
+        return ("return", fn(payload, expected, where) is payload)
+    except Exception as exc:
+        return (type(exc), str(exc))
+
+
+@pytest.mark.parametrize("pattern", [
+    (False, True), (True, False, True), (False, False, True), (True, True, False),
+])
+def test_stateful_toggle_equality_matches_original_and_call_counts(pattern):
+    expected = frozenset({"a"})
+    reference_key = _ToggleStr("a", pattern)
+    actual_key = _ToggleStr("a", pattern)
+    assert _outcome(_keys, {actual_key: 1}, expected, "toggle") == _outcome(
+        _reference_keys, {reference_key: 1}, expected, "toggle"
+    )
+    assert actual_key.calls == reference_key.calls
+
+
+def test_stateful_colliding_keys_preserve_both_materializations():
+    expected = frozenset({"a", "b"})
+    ref_k1 = _CollidingToggleStr("a", (False, False, True, False, True))
+    ref_k2 = _CollidingToggleStr("b", (True,))
+    act_k1 = _CollidingToggleStr("a", (False, False, True, False, True))
+    act_k2 = _CollidingToggleStr("b", (True,))
+    assert _outcome(_keys, {act_k1: 1, act_k2: 2}, expected, "collide_stateful") == _outcome(
+        _reference_keys, {ref_k1: 1, ref_k2: 2}, expected, "collide_stateful"
+    )
+    assert (act_k1.calls, act_k2.calls) == (ref_k1.calls, ref_k2.calls)
+
+
+def test_custom_expected_rsub_uses_verbatim_fallback() -> None:
+    payload = {"a": 1}
+    ref_exp = _CustomRsubExpected(frozenset({"a"}))
+    act_exp = _CustomRsubExpected(frozenset({"a"}))
+
+    assert _reference_keys(payload, ref_exp, "rsub") is payload
+    assert _keys(payload, act_exp, "rsub") is payload
+    assert (act_exp.rsub_calls, act_exp.sub_calls) == (ref_exp.rsub_calls, ref_exp.sub_calls) == (1, 1)
