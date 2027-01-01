@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from sgpanel.catalog import merge
 from sgpanel.catalog.merge import Addon, _Resolver, build_entries
 from sgpanel.catalog.rap import OP_SET, RapClass
 
@@ -120,6 +121,85 @@ def test_root_lookup_is_hoisted_once_for_decor_entries():
     assert list(entries)[0] == "decor000"
     # Baseline calls root_lookup twice per eligible entry here (214); candidate once.
     assert calls == ["cfgvehicles"]
+
+
+def test_two_generic_roots_resolve_parents_independently_and_keep_collision_precedence():
+    vehicles = [
+        _node(
+            "SharedBase",
+            properties={"displayName": "Vehicle Base", "itemsize": [2, 3]},
+        ),
+        _node(
+            "VehicleChild",
+            parent="SharedBase",
+            properties={"displayName": "Vehicle Child"},
+        ),
+        _node(
+            "CollisionCrate",
+            properties={"displayName": "Vehicle Collision", "itemsize": [6, 7]},
+        ),
+    ]
+    extra_root = [
+        _node(
+            "SharedBase",
+            properties={"displayName": "Decor Base", "itemsize": [4, 5]},
+        ),
+        _node(
+            "DecorChild",
+            parent="SharedBase",
+            properties={"displayName": "Decor Child"},
+        ),
+        _node(
+            "CollisionCrate",
+            properties={"displayName": "Decor Collision", "itemsize": [8, 9]},
+        ),
+    ]
+    vehicle_addon = _addon("base", 0, vehicles, mod="base")
+    extra_addon = Addon(
+        key="decor",
+        mod="decor",
+        order=1,
+        configs=[
+            _node(
+                "config",
+                classes=[_node("CfgDecor_Extra", classes=extra_root)],
+            )
+        ],
+    )
+    calls = []
+    original = _Resolver.root_lookup
+
+    def spy(self, root_key):
+        calls.append(root_key)
+        return original(self, root_key)
+
+    with patch.object(merge, "ROOT_NAMES", ("cfgvehicles", "cfgdecor_extra")):
+        with patch.object(_Resolver, "root_lookup", spy):
+            entries, warnings = build_entries([vehicle_addon, extra_addon])
+
+    assert warnings == []
+    assert list(entries) == [
+        "sharedbase",
+        "vehiclechild",
+        "collisioncrate",
+        "decorchild",
+    ]
+    assert calls == ["cfgvehicles", "cfgdecor_extra"]
+    assert entries["sharedbase"] == _expected(
+        "SharedBase", display_name="Vehicle Base", size=[2, 3], mod="base"
+    )
+    assert entries["vehiclechild"] == _expected(
+        "VehicleChild", display_name="Vehicle Child", size=[2, 3], mod="base"
+    )
+    assert entries["collisioncrate"] == _expected(
+        "CollisionCrate",
+        display_name="Vehicle Collision",
+        size=[6, 7],
+        mod="base",
+    )
+    assert entries["decorchild"] == _expected(
+        "DecorChild", display_name="Decor Child", size=[4, 5], mod="decor"
+    )
 
 
 def test_missing_cyclic_parent_and_extern_deleted_preserve_warnings():
