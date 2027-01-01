@@ -1057,6 +1057,9 @@
           node.textContent = "La respuesta de inventario no corresponde a esta ficha.";
           return;
         }
+        if (!data.photo.saved || typeof data.photo.saved !== "object" || Array.isArray(data.photo.saved)) {
+          throw new TypeError("Invalid inventory snapshot: saved");
+        }
         render(data.photo);
       } catch (error) {
         if (signal.aborted) return;
