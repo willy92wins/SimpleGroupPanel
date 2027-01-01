@@ -348,8 +348,14 @@ test("conservative bailout on non-JSON values, in-place mutation, and post-error
 });
 
 test("nested names matching stamp fields still trigger a full rebuild",()=>{
-  for(const mutate of [p=>{p.nodes[0].read_at='changed'},p=>{p.nodes[0].saved={saved_at:'changed'}},p=>{p.nodes[0].saved={db_mtime:'changed'}},p=>{p.nodes[0].saved={precision_s:12}}]){
-    const h=createHarness();const a=makePhoto();const b=structuredClone(a);mutate(b);h.render(a);h.render(b);assert.equal(h.counters.body,2);
+  for(const mutate of [p=>{p.nodes[0].read_at='changed'},p=>{p.nodes[0].saved.saved_at='changed'},p=>{p.nodes[0].saved.db_mtime='changed'},p=>{p.nodes[0].saved.precision_s=12}]){
+    const h=createHarness();
+    const a=makePhoto();
+    a.nodes[0].read_at="2027-01-01T07:00:00Z";
+    a.nodes[0].saved={saved_at:"2027-01-01T00:00:00Z",db_mtime:"2027-01-01T06:59:00Z",precision_s:5};
+    const b=structuredClone(a);
+    mutate(b);
+    h.render(a);h.render(b);assert.equal(h.counters.body,2);
   }
 });
 
