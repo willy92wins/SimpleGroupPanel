@@ -13,6 +13,7 @@ function block(startMarker, endMarker) {
 }
 const EXTRACTED = {
   stampSrc: block("  function stamp(node, doc) {", "  // Las ventanas"),
+  photoSrc: block("  function picture(", "  function silhouette("),
   mountSrc: block("    function render(photo) {", "    const timer = setInterval"),
 };
 
@@ -161,6 +162,7 @@ function createHarness({ responses = [], steam = "76561198000000001" } = {}) {
       let doc = null;
       let loading = false;
       let poll = null;
+      ${EXTRACTED.photoSrc}
       ${EXTRACTED.stampSrc}
       ${EXTRACTED.mountSrc}
       return {

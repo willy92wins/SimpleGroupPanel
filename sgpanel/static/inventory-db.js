@@ -142,19 +142,50 @@
     return fallback;
   }
 
+  const failedPhotos = new WeakMap();
+  const loadingPhotos = new WeakSet();
+
   function loadPhoto(fallback, name) {
+    if (!fallback.isConnected || loadingPhotos.has(fallback)) return;
+    failedPhotos.delete(fallback);
+    fallback.removeAttribute?.("data-photo-retry");
+    loadingPhotos.add(fallback);
     const image = el("img", "photo");
     image.alt = "";
     image.setAttribute("aria-hidden", "true");
     image.decoding = "async";
     image.draggable = false;
+    let settled = false;
     const show = () => {
+      if (settled) return;
+      settled = true;
+      loadingPhotos.delete(fallback);
       if (fallback.isConnected) fallback.replaceWith(image);
     };
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      loadingPhotos.delete(fallback);
+      if (fallback.isConnected) {
+        failedPhotos.set(fallback, name);
+        fallback.setAttribute?.("data-photo-retry", "");
+      }
+    };
     const canDecode = typeof image.decode === "function";
-    if (!canDecode) image.addEventListener("load", show, { once: true });
+    if (!canDecode) {
+      image.addEventListener("load", show, { once: true });
+      image.addEventListener("error", fail, { once: true });
+    }
     image.src = "/api/icons/" + encodeURIComponent(name) + ".png";
-    if (canDecode) image.decode().then(show, () => {});
+    if (canDecode) image.decode().then(show, fail);
+  }
+
+  function retryPhotos(root) {
+    if (!root?.querySelectorAll) return;
+    for (const fallback of root.querySelectorAll("[data-photo-retry]")) {
+      const name = failedPhotos.get(fallback);
+      if (fallback.isConnected && name) loadPhoto(fallback, name);
+    }
   }
 
   function silhouette(key, turn) {
@@ -982,6 +1013,10 @@
       stamp(time, doc);
       source.hidden = !doc.roots.length;
       if (unchanged) {
+        if (doc.status === "ok" || doc.status === "partial") {
+          retryPhotos(body);
+          for (const win of windows.values()) retryPhotos(win.element);
+        }
         announce("");
         return;
       }

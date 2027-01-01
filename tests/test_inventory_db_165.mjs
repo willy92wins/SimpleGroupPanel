@@ -14,6 +14,8 @@ function sliceBlock(source, startMarker, endMarker) {
   return source.slice(start, end);
 }
 
+const photoSource = sliceBlock(src, "  function picture(", "  function silhouette(");
+
 const renderSource = sliceBlock(
   src,
   "    function render(photo) {",
@@ -119,6 +121,7 @@ function createHarness(options = {}) {
         byId, parent, windows, collapsed, target, document, time, source, tips, body,
         stamp, container, slotOf, warnings, layout, emptyState, draw, remove, announce, restore
       } = state;
+      ${photoSource}
       ${renderSource}
       return {
         render(photo) {
