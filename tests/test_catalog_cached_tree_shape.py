@@ -337,5 +337,77 @@ class CachedTreeShapeTests(unittest.TestCase):
         self.assertEqual(set(payload['configs'][0]), _TREE_KEYS)
 
 
+    def _assert_addon_ops_mutation_recovered(self, ops) -> None:
+        self._write_decorative_pbo()
+        first = self._initial_catalog()
+        addon_path = self._cache_file('addon')
+        healthy = json.loads(addon_path.read_text('utf-8'))
+        self._stash_effective()
+        payload = json.loads(addon_path.read_text('utf-8'))
+        node = _find_class(payload['configs'][0], 'DecorativeBox')
+        self.assertIsNotNone(node)
+        self.assertIn('itemsize', node['ops'])
+        node['ops']['itemsize'] = ops
+        addon_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        parse_calls = []
+        original_parse = rap.parse_config
+
+        def counting_parse(data):
+            parse_calls.append(len(data))
+            return original_parse(data)
+
+        with mock.patch.object(rap, 'parse_config', counting_parse):
+            self._assert_recovered(first, healthy, addon_path)
+        self.assertEqual(len(parse_calls), 1)
+
+    def test_unknown_op_cache_is_miss_and_recovered(self) -> None:
+        self._assert_addon_ops_mutation_recovered([['sett', [2, 3]]])
+
+    def test_null_append_cache_is_miss_and_recovered(self) -> None:
+        self._assert_addon_ops_mutation_recovered([['append', None]])
+
+    def test_nonnull_delete_cache_is_miss_and_recovered(self) -> None:
+        self._assert_addon_ops_mutation_recovered([['delete', [2, 3]]])
+
+    def test_valid_operation_shapes_are_reused(self) -> None:
+        self._write_decorative_pbo()
+        first = self._initial_catalog()
+        addon_path = self._cache_file('addon')
+        self._stash_effective()
+        payload = json.loads(addon_path.read_text('utf-8'))
+        node = _find_class(payload['configs'][0], 'DecorativeBox')
+        self.assertIsNotNone(node)
+        node['ops']['itemsize'] = [
+            [rap.OP_SET, [2, 3]],
+            [rap.OP_APPEND, []],
+            [rap.OP_APPEND, [4, 5]],
+            [rap.OP_DELETE, None],
+            [rap.OP_SET, [2, 3]],
+        ]
+        node['ops']['scalar'] = [[rap.OP_SET, 7], [rap.OP_DELETE, None]]
+        addon_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        mutated = addon_path.read_bytes()
+        parse_calls = []
+        original_parse = rap.parse_config
+
+        def counting_parse(data):
+            parse_calls.append(len(data))
+            return original_parse(data)
+
+        with mock.patch.object(rap, 'parse_config', counting_parse):
+            second = build_catalog(self.server, [], self.cache)
+        self.assertEqual(second.state, 'ready', second.error)
+        self.assertEqual(second.unreadable, [])
+        self.assertEqual(second.lookup('DecorativeBox'), first.lookup('DecorativeBox'))
+        self.assertEqual(second.lookup('DecorativeBox')['size'], [2, 3])
+        self.assertEqual(parse_calls, [])
+        self.assertEqual(addon_path.read_bytes(), mutated)
+        effective = list(self.cache.glob('effective-*.json'))
+        self.assertEqual(len(effective), 1)
+        effective_payload = json.loads(effective[0].read_text('utf-8'))
+        self.assertEqual(effective_payload['unreadable'], [])
+        self.assertIn('decorativebox', effective_payload['classes'])
+
+
 if __name__ == '__main__':
     unittest.main()

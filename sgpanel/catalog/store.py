@@ -52,10 +52,11 @@ def _is_strict_int(value: Any) -> bool:
 
 
 _TREE_KEYS = frozenset(('name', 'parent', 'extern', 'deleted', 'ops', 'classes'))
+_TREE_OPS = frozenset((rap.OP_SET, rap.OP_APPEND, rap.OP_DELETE))
 
 
 def _is_canonical_cached_tree(raw: Any) -> bool:
-    # Forma exacta de RapClass.to_json, sin interpretar los valores de las operaciones.
+    # Forma exacta de RapClass.to_json; valida ops y payloads canónicos.
     stack = [raw]
     while stack:
         node = stack.pop()
@@ -75,8 +76,15 @@ def _is_canonical_cached_tree(raw: Any) -> bool:
             for entry in entries:
                 if not (isinstance(entry, list) and len(entry) == 2):
                     return False
-                if not isinstance(entry[0], str):
+                op, payload = entry
+                if not isinstance(op, str) or op not in _TREE_OPS:
                     return False
+                if op == rap.OP_APPEND:
+                    if not isinstance(payload, list):
+                        return False
+                elif op == rap.OP_DELETE:
+                    if payload is not None:
+                        return False
         for key, child in classes.items():
             if not isinstance(key, str):
                 return False
