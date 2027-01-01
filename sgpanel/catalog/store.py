@@ -44,11 +44,52 @@ STAT_SETTLE_NS = 2_000_000_000
 
 #: Dominio/versión de la huella del catálogo resuelto. Cambiarlo invalida de
 #: una sola vez las cachés `effective-*` (los archivos no se borran).
-EFFECTIVE_FINGERPRINT_DOMAIN = b"sgpanel-effective-fingerprint-v3\0"
+EFFECTIVE_FINGERPRINT_DOMAIN = b"sgpanel-effective-fingerprint-v4\0"
 
 
 def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+_TREE_KEYS = frozenset(('name', 'parent', 'extern', 'deleted', 'ops', 'classes'))
+_TREE_OPS = frozenset((rap.OP_SET, rap.OP_APPEND, rap.OP_DELETE))
+
+
+def _is_canonical_cached_tree(raw: Any) -> bool:
+    # Forma exacta de RapClass.to_json; valida ops y payloads canónicos.
+    stack = [raw]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict) or set(node) != _TREE_KEYS:
+            return False
+        if not isinstance(node['name'], str) or not isinstance(node['parent'], str):
+            return False
+        if not isinstance(node['extern'], bool) or not isinstance(node['deleted'], bool):
+            return False
+        ops = node['ops']
+        classes = node['classes']
+        if not isinstance(ops, dict) or not isinstance(classes, dict):
+            return False
+        for key, entries in ops.items():
+            if not isinstance(key, str) or not isinstance(entries, list):
+                return False
+            for entry in entries:
+                if not (isinstance(entry, list) and len(entry) == 2):
+                    return False
+                op, payload = entry
+                if not isinstance(op, str) or op not in _TREE_OPS:
+                    return False
+                if op == rap.OP_APPEND:
+                    if not isinstance(payload, list):
+                        return False
+                elif op == rap.OP_DELETE:
+                    if payload is not None:
+                        return False
+        for key, child in classes.items():
+            if not isinstance(key, str):
+                return False
+            stack.append(child)
+    return True
 
 
 def is_settled(mtime_ns: int, now_ns: int | None = None) -> bool:
@@ -298,6 +339,8 @@ class Store:
             return None
         configs = raw.get("configs")
         if not isinstance(configs, list):
+            return None
+        if not all(_is_canonical_cached_tree(config) for config in configs):
             return None
         return raw
 
