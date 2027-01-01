@@ -89,20 +89,21 @@ class _Parser:
             if kind == "punct" and value == ";":
                 self.pos += 1
                 continue
-            if kind == "ident" and value.lower() == "class":
-                self._parse_class(body)
-                continue
-            if kind == "ident" and value.lower() in ("enum", "enums"):
-                self._parse_enum(body)
-                continue
-            if kind == "ident" and value.lower() == "delete":
-                self.pos += 1
-                name = self.next()
-                if name is not None and name[0] == "ident":
-                    body.add(RapClass(name=name[1], deleted=True))
-                self.accept(";")
-                continue
             if kind == "ident":
+                keyword = value.lower()
+                if keyword == "class":
+                    self._parse_class(body)
+                    continue
+                if keyword in ("enum", "enums"):
+                    self._parse_enum(body)
+                    continue
+                if keyword == "delete":
+                    self.pos += 1
+                    name = self.next()
+                    if name is not None and name[0] == "ident":
+                        body.add(RapClass(name=name[1], deleted=True))
+                    self.accept(";")
+                    continue
                 self._parse_property(body)
                 continue
             # Cualquier otra cosa: se ignora hasta el siguiente separador.
@@ -304,6 +305,10 @@ def _tokenize(text: str) -> tuple[list[tuple[str, str]], bool]:
             tokens.append(("string", "".join(chunk)))
             continue
         if char.isdigit() or (
+            char == "."
+            and index + 1 < size
+            and text[index + 1].isdigit()
+        ) or (
             char in "+-"
             and index + 1 < size
             and (text[index + 1].isdigit() or text[index + 1] == ".")
