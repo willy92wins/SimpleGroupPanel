@@ -15,7 +15,7 @@ from sgpanel.catalog import build_catalog, pbo, rap, store, strings
 
 from . import pbofake
 
-_TREE_KEYS = frozenset(('name', 'parent', 'extern', 'deleted', 'ops', 'classes'))
+_TREE_KEYS = frozenset(('name', 'parent', 'extern', 'deleted', 'reset', 'forward_parent', 'ops', 'classes'))
 _V3_DOMAIN = b'sgpanel-effective-fingerprint-v3\0'
 _STRINGTABLE = (
     b'Language,English\n'
@@ -411,3 +411,44 @@ class CachedTreeShapeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+
+def test_r2_canonical_cached_tree_strict_reset_and_forward_parent_booleans():
+    from sgpanel.catalog import rap, store
+
+    base = rap.RapClass(
+        name="Cargo",
+        parent="OldTemplate",
+        extern=False,
+        deleted=False,
+        reset=True,
+        forward_parent=False,
+    )
+    child = rap.RapClass(
+        name="Sub",
+        parent="",
+        extern=False,
+        deleted=False,
+        reset=False,
+        forward_parent=True,
+    )
+    base.add(child)
+    valid = base.to_json()
+    assert set(valid) == _TREE_KEYS
+    assert store._is_canonical_cached_tree(valid) is True
+
+    for key in ("reset", "forward_parent"):
+        missing = base.to_json()
+        del missing[key]
+        assert store._is_canonical_cached_tree(missing) is False
+
+        for bad_val in (0, 1, "true", None, []):
+            bad_root = base.to_json()
+            bad_root[key] = bad_val
+            assert store._is_canonical_cached_tree(bad_root) is False
+
+            bad_child = base.to_json()
+            bad_child["classes"]["sub"][key] = bad_val
+            assert store._is_canonical_cached_tree(bad_child) is False
+

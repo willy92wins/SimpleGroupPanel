@@ -263,7 +263,9 @@ def test_effective_generation_refresh_preserves_compatible_parsed_cache(
     # This is intentional fixture data, not deletion of any real cache.
     for artifact in [cache / "index.json", *cache.glob("addon-*.json")]:
         payload = json.loads(artifact.read_text(encoding="utf-8"))
-        payload["revision"] = "catalog-b1-5"
+        from sgpanel.catalog.merge import READER_REVISION
+
+        payload["revision"] = READER_REVISION
         artifact.write_text(json.dumps(payload), encoding="utf-8")
     for artifact in cache.glob("effective-*.json"):
         artifact.unlink()

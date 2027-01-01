@@ -68,7 +68,17 @@ class RapClass:
     minúsculas y conserva el nombre canónico en cada nodo.
     """
 
-    __slots__ = ("name", "parent", "ops", "classes", "extern", "deleted", "mod")
+    __slots__ = (
+        "name",
+        "parent",
+        "ops",
+        "classes",
+        "extern",
+        "deleted",
+        "reset",
+        "forward_parent",
+        "mod",
+    )
 
     def __init__(
         self,
@@ -77,6 +87,8 @@ class RapClass:
         extern: bool = False,
         deleted: bool = False,
         mod: str | None = None,
+        reset: bool = False,
+        forward_parent: bool = False,
     ):
         self.name = name
         self.parent = parent
@@ -84,6 +96,8 @@ class RapClass:
         self.classes: dict[str, "RapClass"] = {}
         self.extern = extern
         self.deleted = deleted
+        self.reset = reset
+        self.forward_parent = forward_parent
         self.mod = mod
 
     # -- construcción ---------------------------------------------------
@@ -140,18 +154,52 @@ class RapClass:
         Las clases hijas se copian: los árboles parseados de un addon son
         inmutables y se pueden mezclar varias veces sin contaminarse.
         """
-        if other.parent:
-            self.parent = other.parent
         if other.name and not self.name:
             self.name = other.name
         if other.deleted:
+            self.parent = ""
             self.deleted = True
+            self.reset = False
+            self.forward_parent = False
             self.ops.clear()
             self.classes.clear()
             self.extern = False
             return
-        self.deleted = False
-        self.extern = self.extern and other.extern
+        if self.deleted:
+            if other.extern:
+                return
+            self.parent = ""
+            self.ops.clear()
+            self.classes.clear()
+            self.deleted = False
+            self.extern = False
+            self.reset = True
+            self.forward_parent = False
+            if other.parent and not other.forward_parent:
+                self.parent = other.parent
+        elif other.reset:
+            self.parent = ""
+            self.ops.clear()
+            self.classes.clear()
+            self.deleted = False
+            self.extern = False
+            self.reset = True
+            self.forward_parent = False
+            if other.parent and not other.forward_parent:
+                self.parent = other.parent
+        else:
+            was_extern = self.extern
+            if other.parent:
+                self.parent = other.parent
+                self.forward_parent = (
+                    was_extern and not other.extern and other.forward_parent
+                )
+            elif was_extern and not other.extern:
+                self.forward_parent = bool(self.parent)
+            elif was_extern:
+                self.forward_parent = False
+            self.deleted = False
+            self.extern = was_extern and other.extern
         if other.mod is not None:
             self.mod = other.mod
         if mod is not None:
@@ -181,6 +229,8 @@ class RapClass:
             extern=self.extern,
             deleted=self.deleted,
             mod=self.mod if mod is None else mod,
+            reset=self.reset,
+            forward_parent=self.forward_parent,
         )
         node.ops = {key: list(ops) for key, ops in self.ops.items()}
         node.classes = {key: child.copy(mod) for key, child in self.classes.items()}
@@ -193,6 +243,8 @@ class RapClass:
             "parent": self.parent,
             "extern": self.extern,
             "deleted": self.deleted,
+            "reset": self.reset,
+            "forward_parent": self.forward_parent,
             "ops": {key: [[op, value] for op, value in ops] for key, ops in self.ops.items()},
             "classes": {key: node.to_json() for key, node in self.classes.items()},
         }
@@ -204,6 +256,8 @@ class RapClass:
             parent=raw.get("parent", ""),
             extern=bool(raw.get("extern", False)),
             deleted=bool(raw.get("deleted", False)),
+            reset=bool(raw.get("reset", False)),
+            forward_parent=bool(raw.get("forward_parent", False)),
         )
         for key, ops in raw.get("ops", {}).items():
             node.ops[key] = [(op, value) for op, value in ops]

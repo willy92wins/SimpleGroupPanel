@@ -35,7 +35,7 @@ ROOT_NAMES = ("cfgvehicles", "cfgweapons", "cfgmagazines")
 
 #: Se sube a las huellas de caché: cambiar el lector invalida índice, addons
 #: y catálogo resuelto, y no solo los ficheros ya versionados.
-READER_REVISION = "catalog-b1-5"
+READER_REVISION = "catalog-b1-7"
 
 
 @dataclass
@@ -195,7 +195,7 @@ def build_roots(addons: list[Addon]) -> dict[str, RapClass]:
     for addon in addons:
         for config in addon.configs:
             for name, node in config.classes.items():
-                if name not in ROOT_NAMES or node.deleted:
+                if name not in ROOT_NAMES:
                     continue
                 target = roots.get(name)
                 if target is None:
@@ -370,7 +370,12 @@ class _Resolver:
                 found = scope.classes.get(key)
                 if found is not None:
                     return found
-            for root in self.roots.values():
+            # Use the same fixed root precedence as build_entries, independent
+            # of source member order or sorted parsed-cache JSON keys.
+            for root_key in ROOT_NAMES:
+                root = self.roots.get(root_key)
+                if root is None:
+                    continue
                 found = root.classes.get(key)
                 if found is not None:
                     return found
@@ -460,6 +465,8 @@ def _cargo(chain: list[RapClass], resolver: _Resolver) -> tuple[list[int] | None
         ):
             nested = resolver.nested_props(cargo_node, chain)
             cargo = _grid(nested.get("itemscargosize"))
+            if cargo_node.reset:
+                nested_blocked = True
         if direct is not None and cargo is not None:
             return direct, True
         if direct is not None:
