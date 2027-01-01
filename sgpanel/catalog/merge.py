@@ -444,13 +444,20 @@ def _entry(
 
 
 def _cargo(chain: list[RapClass], resolver: _Resolver) -> tuple[list[int] | None, bool]:
+    nested_blocked = False
     for level in chain:
         declared = level.declares("itemscargosize")
         direct = _grid(level.own("itemscargosize")) if declared else None
         cleared = declared and direct is None
         cargo_node = level.classes.get("cargo")
         cargo = None
-        if cargo_node is not None and not cargo_node.extern and not cargo_node.deleted:
+        if cargo_node is not None and cargo_node.deleted:
+            nested_blocked = True
+        elif (
+            not nested_blocked
+            and cargo_node is not None
+            and not cargo_node.extern
+        ):
             nested = resolver.nested_props(cargo_node, chain)
             cargo = _grid(nested.get("itemscargosize"))
         if direct is not None and cargo is not None:
