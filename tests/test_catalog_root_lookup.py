@@ -1,3 +1,4 @@
+import pytest
 from unittest.mock import patch
 
 from sgpanel.catalog import merge
@@ -123,7 +124,10 @@ def test_root_lookup_is_hoisted_once_for_decor_entries():
     assert calls == ["cfgvehicles"]
 
 
-def test_two_generic_roots_resolve_parents_independently_and_keep_collision_precedence():
+@pytest.mark.parametrize("vehicle_order,extra_order", [(0, 1), (1, 0)])
+def test_two_generic_roots_resolve_parents_independently_and_keep_collision_precedence(
+    vehicle_order, extra_order
+):
     vehicles = [
         _node(
             "SharedBase",
@@ -154,11 +158,11 @@ def test_two_generic_roots_resolve_parents_independently_and_keep_collision_prec
             properties={"displayName": "Decor Collision", "itemsize": [8, 9]},
         ),
     ]
-    vehicle_addon = _addon("base", 0, vehicles, mod="base")
+    vehicle_addon = _addon("base", vehicle_order, vehicles, mod="base")
     extra_addon = Addon(
         key="decor",
         mod="decor",
-        order=1,
+        order=extra_order,
         configs=[
             _node(
                 "config",
