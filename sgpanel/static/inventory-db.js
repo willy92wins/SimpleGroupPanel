@@ -173,8 +173,20 @@
     };
     const canDecode = typeof image.decode === "function";
     if (!canDecode) {
-      image.addEventListener("load", show, { once: true });
-      image.addEventListener("error", fail, { once: true });
+      const removeListeners = () => {
+        image.removeEventListener("load", onLoad);
+        image.removeEventListener("error", onError);
+      };
+      const onLoad = () => {
+        removeListeners();
+        show();
+      };
+      const onError = () => {
+        removeListeners();
+        fail();
+      };
+      image.addEventListener("load", onLoad, { once: true });
+      image.addEventListener("error", onError, { once: true });
     }
     image.src = "/api/icons/" + encodeURIComponent(name) + ".png";
     if (canDecode) image.decode().then(show, fail);

@@ -84,6 +84,11 @@ class SyntheticNode {
     list.push({ fn, once: Boolean(opts && opts.once) });
     this._listeners.set(type, list);
   }
+  removeEventListener(type, fn) {
+    const list = this._listeners.get(type);
+    if (!list) return;
+    this._listeners.set(type, list.filter(item => item.fn !== fn));
+  }
   dispatchEvent(type) {
     const list = this._listeners.get(type);
     if (!list) return;
@@ -670,4 +675,21 @@ test("non-decode load/error fallback path retries failed thumbnail on next equiv
   m.render(three);
   await flush();
   a.equal(h.count("legacybox"), 2);
+});
+
+test("legacy thumbnail terminal events detach both listeners", async () => {
+  const images=[];
+  const h=createHarness({icons:["legacybox"],canDecode:false,onRequest:(_name,attempt,node)=>{
+    images.push(node);
+    return attempt===1 ? Promise.reject(new Error("img-error")) : Promise.resolve();
+  }});
+  const m=h.mount();
+  const one=makePhoto([{id:"one",class:"LegacyBox",at:{},children:[]}],[0],"a");
+  m.render(one); await flush();
+  const two=structuredClone(one); two.read_at="b"; m.render(two); await flush();
+  a.equal(h.stats.shows,1);a.equal(images.length,2);
+  for (const image of images) {
+    a.equal((image._listeners.get("load")||[]).length,0,"unused load listener retained");
+    a.equal((image._listeners.get("error")||[]).length,0,"unused error listener retained");
+  }
 });
