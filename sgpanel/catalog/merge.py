@@ -297,9 +297,15 @@ class _Resolver:
 
         return lookup
 
-    def chain(self, root_key: str, node: RapClass) -> list[RapClass]:
+    def chain(
+        self,
+        root_key: str,
+        node: RapClass,
+        lookup: Callable[[str], RapClass | None] | None = None,
+    ) -> list[RapClass]:
         '''Cadena de ancestros de `node` (él primero), cortando ciclos.'''
-        lookup = self.root_lookup(root_key)
+        if lookup is None:
+            lookup = self.root_lookup(root_key)
         out: list[RapClass] = []
         seen: set[int] = set()
         current: RapClass | None = node
@@ -489,10 +495,11 @@ def build_entries(
         root = roots.get(root_key)
         if root is None:
             continue
+        lookup = resolver.root_lookup(root_key)
         for key, node in root.classes.items():
             if node.extern or node.deleted or key in entries:
                 continue
-            chain = resolver.chain(root_key, node)
-            props = resolver.props(node, resolver.root_lookup(root_key))
+            chain = resolver.chain(root_key, node, lookup)
+            props = resolver.props(node, lookup)
             entries[key] = _entry(node, props, chain, resolver, merged_texts)
     return entries, warnings
