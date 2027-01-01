@@ -316,8 +316,9 @@ def _materialise(
         payload = store.parse_members(members)
     except (pbo.PboError, rap.RapError, cfgtext.CfgTextError, RecursionError):
         return None
-    addon = _payload_addon(payload, path, key, mod, order)
-    if addon is None:
+    try:
+        addon = _addon_from_payload(payload, path, key, mod, order)
+    except (KeyError, TypeError, ValueError):
         return None
     cache.save_addon(digest, payload)
     return addon

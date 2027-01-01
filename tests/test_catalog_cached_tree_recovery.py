@@ -202,6 +202,39 @@ class CachedTreeRecoveryTests(unittest.TestCase):
         self.assertEqual(len(new_effective), 1)
         self.assertNotEqual(new_effective[0].name, old_effective.name)
 
+    def test_fresh_conversion_error_fails_closed_and_retries(self) -> None:
+        for error_type in (AttributeError, RecursionError):
+            with self.subTest(error=error_type.__name__):
+                cache = self.tmp / f'fresh-cache-{error_type.__name__}'
+                original = rap.RapClass.from_json
+                calls = []
+
+                def flaky(raw):
+                    calls.append(raw)
+                    if len(calls) == 1:
+                        raise error_type('fresh conversion failed')
+                    return original(raw)
+
+                with mock.patch.object(rap.RapClass, 'from_json', flaky):
+                    failed = build_catalog(self.server, [], cache)
+
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(failed.state, 'error')
+                self.assertIn(error_type.__name__, failed.error or '')
+                self.assertIsNone(failed.lookup('DecorativeBox'))
+                self.assertEqual(list(cache.glob('effective-*.json')), [])
+                self.assertEqual(list(cache.glob('addon-*.json')), [])
+
+                retried = build_catalog(self.server, [], cache)
+                self.assertEqual(retried.state, 'ready', retried.error)
+                self.assertEqual(retried.unreadable, [])
+                self.assertEqual(
+                    retried.lookup('DecorativeBox'),
+                    self.first.lookup('DecorativeBox'),
+                )
+                self.assertTrue(list(cache.glob('effective-*.json')))
+                self.assertTrue(list(cache.glob('addon-*.json')))
+
     def test_healthy_warm_cache_does_not_parse(self) -> None:
         calls = []
         original_parse = rap.parse_config
