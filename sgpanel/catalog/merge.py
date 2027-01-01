@@ -195,7 +195,7 @@ def build_roots(addons: list[Addon]) -> dict[str, RapClass]:
     for addon in addons:
         for config in addon.configs:
             for name, node in config.classes.items():
-                if name not in ROOT_NAMES or node.deleted:
+                if name not in ROOT_NAMES:
                     continue
                 target = roots.get(name)
                 if target is None:

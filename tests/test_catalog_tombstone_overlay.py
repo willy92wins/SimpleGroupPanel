@@ -55,12 +55,14 @@ def test_overlay_recreation_clears_old_child_tree_and_properties():
     assert not partial
     dest = base.child("Root").copy()
     incoming = overlay.child("Root")
-    before = incoming.to_json()
-    dest.absorb(rap.RapClass.from_json(incoming.to_json()))
+    reconstructed = rap.RapClass.from_json(incoming.to_json())
+    before = reconstructed.to_json()
+    dest.absorb(reconstructed)
     reopened = dest.child("Cargo")
     assert reopened.own("value") is None
     assert reopened.child("Nested") is None
     assert reopened.own("newValue") == 2
+    assert reconstructed.to_json() == before
     assert incoming.to_json() == before
     assert base.child("Root").child("Cargo").own("value") == 9
 
