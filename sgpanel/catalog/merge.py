@@ -35,7 +35,7 @@ ROOT_NAMES = ("cfgvehicles", "cfgweapons", "cfgmagazines")
 
 #: Se sube a las huellas de caché: cambiar el lector invalida índice, addons
 #: y catálogo resuelto, y no solo los ficheros ya versionados.
-READER_REVISION = "catalog-b1-5"
+READER_REVISION = "catalog-b1-6"
 
 
 @dataclass

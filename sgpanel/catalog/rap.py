@@ -140,16 +140,25 @@ class RapClass:
         Las clases hijas se copian: los árboles parseados de un addon son
         inmutables y se pueden mezclar varias veces sin contaminarse.
         """
-        if other.parent:
-            self.parent = other.parent
         if other.name and not self.name:
             self.name = other.name
         if other.deleted:
+            self.parent = ""
             self.deleted = True
             self.ops.clear()
             self.classes.clear()
             self.extern = False
             return
+        if self.deleted:
+            if other.extern:
+                return
+            self.parent = ""
+            self.ops.clear()
+            self.classes.clear()
+            self.deleted = False
+            self.extern = False
+        if other.parent:
+            self.parent = other.parent
         self.deleted = False
         self.extern = self.extern and other.extern
         if other.mod is not None:
