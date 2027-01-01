@@ -526,9 +526,17 @@ def _keys(value: Any, expected: frozenset[str], where: str) -> dict[str, Any]:
         _fail(where, "se esperaba un objeto")
     if type(value) is dict and (type(expected) is frozenset or type(expected) is set):
         extra = set(value) - expected
-        extra = sorted(extra) if extra else []
+        try:
+            extra = sorted(extra) if extra else []
+        except BaseException:
+            del extra
+            raise
         missing = expected - set(value)
-        missing = sorted(missing) if missing else []
+        try:
+            missing = sorted(missing) if missing else []
+        except BaseException:
+            del missing
+            raise
     else:
         extra = sorted(set(value) - expected)
         missing = sorted(expected - set(value))

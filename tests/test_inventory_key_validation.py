@@ -467,3 +467,53 @@ def test_dict_subclass_retains_original_temporary_lifetimes():
         _reference_keys, reference, expected, "lifetime"
     )
     assert actual.counts == reference.counts
+
+def _p3_deepest_frame_locals(exc: BaseException) -> dict:
+    tb = exc.__traceback__
+    assert tb is not None
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb.tb_frame.f_locals
+
+def test_p3_keys_mixed_extra_typeerror_traceback_locals():
+    value = {1: None, "x": None, "ok": None}
+    expected = frozenset({"ok"})
+    with pytest.raises(TypeError) as exc_info:
+        _keys(value, expected, "campo")
+    locs = _p3_deepest_frame_locals(exc_info.value)
+    assert set(locs) == {"value", "expected", "where"}
+    assert "extra" not in locs
+
+def test_p3_keys_mixed_missing_typeerror_traceback_locals():
+    value = {"ok": None}
+    expected = frozenset({"ok", 1, "falta"})
+    with pytest.raises(TypeError) as exc_info:
+        _keys(value, expected, "campo")
+    locs = _p3_deepest_frame_locals(exc_info.value)
+    assert set(locs) == {"value", "expected", "where", "extra"}
+    assert locs["extra"] == []
+    assert "missing" not in locs
+
+def test_p3_keys_valid_and_ordinary_invalid_parity():
+    value = {"a": 1, "b": 2}
+    assert _keys(value, frozenset({"a", "b"}), "campo") is value
+    assert _keys(value, set({"a", "b"}), "campo") is value
+    with pytest.raises(ValueError) as extra_exc:
+        _keys({"a": 1, "z": 2}, frozenset({"a"}), "campo")
+    assert str(extra_exc.value) == "documento inválido: campo: claves inesperadas: z"
+    with pytest.raises(ValueError) as missing_exc:
+        _keys({"a": 1}, frozenset({"a", "b"}), "campo")
+    assert str(missing_exc.value) == "documento inválido: campo: faltan claves: b"
+    with pytest.raises(ValueError) as both_exc:
+        _keys({"a": 1, "z": 2}, frozenset({"a", "b"}), "campo")
+    assert str(both_exc.value) == "documento inválido: campo: claves inesperadas: z"
+    with pytest.raises(ValueError) as type_exc:
+        _keys([], frozenset(), "campo")
+    assert str(type_exc.value) == "documento inválido: campo: se esperaba un objeto"
+    class DictSub(dict):
+        pass
+    fallback_value = DictSub({"a": 1})
+    assert _keys(fallback_value, frozenset({"a"}), "campo") is fallback_value
+    with pytest.raises(ValueError) as fallback_exc:
+        _keys(DictSub({"a": 1, "z": 2}), frozenset({"a"}), "campo")
+    assert str(fallback_exc.value) == "documento inválido: campo: claves inesperadas: z"
