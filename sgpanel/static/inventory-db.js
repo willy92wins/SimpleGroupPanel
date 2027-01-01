@@ -248,7 +248,7 @@
   function describe(item, parent) {
     return [nameOf(item), item.class, parent && nameOf(parent), location(item), size(item.span || item.size),
       item.fits === false && "Fuera de rejilla", !item.known && "Clase desconocida", condition(item).join(" "),
-      quantity(item) && "Cantidad " + quantity(item), liquid(item)].filter(Boolean).join(" · ");
+      (qty => qty && "Cantidad " + qty)(quantity(item)), liquid(item)].filter(Boolean).join(" · ");
   }
   function itemButton(item, cls, parent) {
     const canOpen = container(item);
