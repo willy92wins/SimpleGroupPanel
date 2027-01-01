@@ -370,7 +370,12 @@ class _Resolver:
                 found = scope.classes.get(key)
                 if found is not None:
                     return found
-            for root in self.roots.values():
+            # Use the same fixed root precedence as build_entries, independent
+            # of source member order or sorted parsed-cache JSON keys.
+            for root_key in ROOT_NAMES:
+                root = self.roots.get(root_key)
+                if root is None:
+                    continue
                 found = root.classes.get(key)
                 if found is not None:
                     return found

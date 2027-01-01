@@ -97,3 +97,54 @@ def test_root_tombstone_rebuild_from_compatible_parsed_pbo_cache(tmp_path, monke
     assert warm.lookup("New") is not None
     assert warm.lookup("Tool") is not None
     assert count==0
+
+
+@pytest.mark.parametrize("separate",[False,True])
+@pytest.mark.parametrize("local",[False,True])
+def test_root_template_precedence_stable_when_rebuilding_parsed_cache(tmp_path, monkeypatch, separate, local):
+    import os
+    import time
+    from sgpanel.catalog import build_catalog, cfgtext
+    server=tmp_path/"server"
+    addons=server/"Addons"
+    addons.mkdir(parents=True)
+    local_decl="class Template {itemsCargoSize[]={11,12};};" if local else ""
+    vehicles="class CfgVehicles { class Template { itemsCargoSize[]={2,3}; }; class Probe { " + local_decl + " class Cargo:Template {}; }; };"
+    parts=[("a", "delete CfgWeapons; "+vehicles)] if not separate else [("a", "delete CfgWeapons;"),("b",vehicles)]
+    parts.append(("z", "class CfgWeapons {class Template {itemsCargoSize[]={7,8};};};"))
+    stamp=time.time_ns()-60_000_000_000
+    for name,text in parts:
+        f=addons/(name+".pbo")
+        f.write_bytes(pbofake.build_pbo([("config.cpp",text.encode())]))
+        os.utime(f,ns=(stamp,stamp))
+    cache=tmp_path/"cache"
+    cold=build_catalog(server,[],cache)
+    assert cold.state=="ready",cold.error
+    expected=[11,12] if local else [2,3]
+    actual_cold=cold.lookup("Probe")["cargo"]
+    assert len(list(cache.glob("addon-*.json")))==len(parts)
+    for p in cache.glob("effective-*.json"):
+        p.unlink()
+    count=0
+    parse=cfgtext.parse_cpp
+    def counted(data):
+        nonlocal count
+        count+=1
+        return parse(data)
+    monkeypatch.setattr(cfgtext,"parse_cpp",counted)
+    warm=build_catalog(server,[],cache)
+    assert warm.state=="ready",warm.error
+    assert cold.fingerprint==warm.fingerprint
+    assert count==0
+    assert actual_cold==warm.lookup("Probe")["cargo"]==expected
+
+
+def test_root_template_fallback_uses_weapons_before_magazines_with_no_vehicles_template():
+    # Reverse declaration order, then reverse grouping: the tie-break remains
+    # the explicit catalogue root order, not source or JSON insertion order.
+    configs=("class CfgMagazines {class Template {itemsCargoSize[]={7,8};};};", "class CfgWeapons {class Template {itemsCargoSize[]={2,3};};};", "class CfgVehicles {class Probe {class Cargo:Template {};};};")
+    for parts in (configs,tuple(reversed(configs))):
+        addons=[Addon(str(i),None,i,[parse_cpp(text)[0]]) for i,text in enumerate(parts)]
+        entries,warnings=build_entries(addons)
+        assert warnings==[]
+        assert entries["probe"]["cargo"]==[2,3]
