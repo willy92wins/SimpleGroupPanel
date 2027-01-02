@@ -749,7 +749,10 @@
       const win = anchor.closest(".invdb-window");
       const full = win && mobile.matches;
       const canvas = (full ? win : wrapper.querySelector(".invdb-layout")).getBoundingClientRect();
-      const left = Math.max(0, canvas.left) + 8, right = Math.min(innerWidth, canvas.right) - 8;
+      const floating = win && !full;
+      const host = floating ? win.closest("dialog")?.getBoundingClientRect() : null;
+      const left = (floating ? Math.max(0, host?.left ?? 0) : Math.max(0, canvas.left)) + 8;
+      const right = (floating ? Math.min(innerWidth, host?.right ?? innerWidth) : Math.min(innerWidth, canvas.right)) - 8;
       const top = Math.max(0, win ? 0 : canvas.top) + 8;
       const bottom = Math.min(innerHeight, win ? innerHeight : canvas.bottom) - 8;
       const grid = anchor.closest(".invdb-grid")?.getBoundingClientRect();

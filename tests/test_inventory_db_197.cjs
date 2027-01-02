@@ -11,7 +11,7 @@ function run(rect, ancestors, connected=true) {
   const anchor = {isConnected:connected, getBoundingClientRect:()=>rect, closest(selector) {
     const classes = selector.split(",").map(x=>x.trim());
     const match = ancestors.find(([kind])=>classes.includes(kind));
-    return match ? {getBoundingClientRect:()=>match[1],querySelectorAll:()=>[]} : null;
+    return match ? {getBoundingClientRect:()=>match[1],querySelectorAll:()=>[],closest:()=>null} : null;
   }};
   const tip={hidden:false,offsetWidth:150,offsetHeight:55,style:{setProperty(){}}};
   const wrapper={querySelector:()=>({getBoundingClientRect:()=>viewport}),querySelectorAll:()=>[]};
