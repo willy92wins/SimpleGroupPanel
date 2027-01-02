@@ -44,7 +44,7 @@ STAT_SETTLE_NS = 2_000_000_000
 
 #: Dominio/versión de la huella del catálogo resuelto. Cambiarlo invalida de
 #: una sola vez las cachés `effective-*` (los archivos no se borran).
-EFFECTIVE_FINGERPRINT_DOMAIN = b"sgpanel-effective-fingerprint-v5\0"
+EFFECTIVE_FINGERPRINT_DOMAIN = b"sgpanel-effective-fingerprint-v6\0"
 
 
 def _is_strict_int(value: Any) -> bool:

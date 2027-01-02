@@ -156,6 +156,7 @@ class RapClass:
         """
         if other.name and not self.name:
             self.name = other.name
+        incoming_mod = mod if mod is not None else other.mod
         if other.deleted:
             self.parent = ""
             self.deleted = True
@@ -164,6 +165,7 @@ class RapClass:
             self.ops.clear()
             self.classes.clear()
             self.extern = False
+            self.mod = incoming_mod
             return
         if self.deleted:
             if other.extern:
@@ -175,6 +177,7 @@ class RapClass:
             self.extern = False
             self.reset = True
             self.forward_parent = False
+            self.mod = incoming_mod
             if other.parent and not other.forward_parent:
                 self.parent = other.parent
         elif other.reset:
@@ -185,6 +188,7 @@ class RapClass:
             self.extern = False
             self.reset = True
             self.forward_parent = False
+            self.mod = incoming_mod
             if other.parent and not other.forward_parent:
                 self.parent = other.parent
         else:
@@ -200,10 +204,8 @@ class RapClass:
                 self.forward_parent = False
             self.deleted = False
             self.extern = was_extern and other.extern
-        if other.mod is not None:
-            self.mod = other.mod
-        if mod is not None:
-            self.mod = mod
+            if incoming_mod is not None:
+                self.mod = incoming_mod
         for key, ops in other.ops.items():
             current = self.ops.get(key)
             if current is None:

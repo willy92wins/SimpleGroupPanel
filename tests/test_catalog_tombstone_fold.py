@@ -162,7 +162,7 @@ def test_old_parsed_cache_revision_b1_5_is_invalidated():
     assert READER_REVISION == "catalog-b1-7"
     assert STORE_READER_REVISION == READER_REVISION
     assert old_cached_revision != STORE_READER_REVISION
-    assert EFFECTIVE_FINGERPRINT_DOMAIN == b"sgpanel-effective-fingerprint-v5\0"
+    assert EFFECTIVE_FINGERPRINT_DOMAIN == b"sgpanel-effective-fingerprint-v6\0"
 
 
 def _two_tombstone_binary_configs():
