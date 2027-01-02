@@ -740,7 +740,7 @@
     function positionTip() {
       if (!anchor) return;
       const r = anchor.getBoundingClientRect();
-      const bounds = anchor.closest(".invdb-packs, .invdb-panel, .invdb-board")?.getBoundingClientRect();
+      const bounds = anchor.closest(".invdb-packs, .invdb-panel, .invdb-board, .invdb-hands")?.getBoundingClientRect();
       if (!anchor.isConnected || !r.width || r.bottom <= Math.max(0, bounds?.top ?? 0) ||
           r.top >= Math.min(innerHeight, bounds?.bottom ?? innerHeight)) return hide();
       const win = anchor.closest(".invdb-window");
