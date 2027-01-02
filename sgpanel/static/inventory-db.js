@@ -741,8 +741,11 @@
       if (!anchor) return;
       const r = anchor.getBoundingClientRect();
       const bounds = anchor.closest(".invdb-packs, .invdb-panel, .invdb-board")?.getBoundingClientRect();
-      if (!anchor.isConnected || !r.width || r.bottom <= Math.max(0, bounds?.top ?? 0) ||
-          r.top >= Math.min(innerHeight, bounds?.bottom ?? innerHeight)) return hide();
+      const hands = anchor.closest(".invdb-hands")?.getBoundingClientRect();
+      const clipTop = Math.max(0, bounds?.top ?? 0, hands?.top ?? 0);
+      const clipBottom = Math.min(innerHeight, bounds?.bottom ?? innerHeight, hands?.bottom ?? innerHeight);
+      if (!anchor.isConnected || !r.width || (hands && clipTop >= clipBottom) ||
+          r.bottom <= clipTop || r.top >= clipBottom) return hide();
       const win = anchor.closest(".invdb-window");
       const full = win && mobile.matches;
       const canvas = (full ? win : wrapper.querySelector(".invdb-layout")).getBoundingClientRect();
