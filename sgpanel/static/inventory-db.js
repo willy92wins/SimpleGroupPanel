@@ -285,7 +285,7 @@
   function size(pair) { return pair ? pair.join("×") : "Tamaño desconocido"; }
   function location(item) {
     const at = item.at;
-    return at.kind === "slot" ? "Ranura " + at.slot :
+    return at.kind === "slot" ? (typeof at.slot === "string" ? slotLabel(at.slot) : "Ranura " + at.slot) :
       `Columna ${at.col + 1}, fila ${at.row + 1}` + (at.flip ? ", girado" : "");
   }
   function describe(item, parent) {
@@ -666,9 +666,12 @@
     const index = stack.indexOf(win);
     if (index >= 0) stack.splice(index, 1);
     stack.push(win);
+    const isMobile = mobile.matches;
     stack.forEach((entry, i) => {
-      entry.element.style.zIndex = 20 + i;
-      entry.element.inert = mobile.matches && entry !== win;
+      const z = String(20 + i);
+      if (entry.element.style.zIndex !== z) entry.element.style.zIndex = z;
+      const inert = isMobile && entry !== win;
+      if (entry.element.inert !== inert) entry.element.inert = inert;
     });
   }
   function position(win, x = win.x, y = win.y) {
