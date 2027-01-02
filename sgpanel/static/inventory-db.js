@@ -285,7 +285,7 @@
   function size(pair) { return pair ? pair.join("×") : "Tamaño desconocido"; }
   function location(item) {
     const at = item.at;
-    return at.kind === "slot" ? (typeof at.slot === "string" ? slotLabel(at.slot) : "Ranura " + at.slot) :
+    return at.kind === "slot" ? "Ranura " + (typeof at.slot === "string" ? slotLabel(at.slot) : at.slot) :
       `Columna ${at.col + 1}, fila ${at.row + 1}` + (at.flip ? ", girado" : "");
   }
   function describe(item, parent) {
