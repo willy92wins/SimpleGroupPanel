@@ -28,10 +28,34 @@ test("hands retain partial/visible anchors and original placement",()=> {
     const result=run(rect,area(".invdb-hands"));assert.equal(result.hidden,false);assert.deepEqual(result,run(rect,area(".invdb-packs")));
   }
 });
-test("nearest clipping ancestor wins",()=> {
-  const board=box(100,100,300,750);
-  assert.equal(run(above,[[".invdb-hands",bounds],[".invdb-board",board]]).hidden,true);
-  assert.equal(run(above,[[".invdb-board",board],[".invdb-hands",bounds]]).hidden,false);
+test("hands and the original nearest clipping ancestor both apply",()=> {
+  const board=box(100,100,300,750), panel=box(100,400,300,600);
+  for (const ancestors of [
+    [[".invdb-hands",bounds],[".invdb-board",board]],
+    [[".invdb-board",board],[".invdb-hands",bounds]],
+  ]) assert.equal(run(above,ancestors).hidden,true);
+  for (const ancestors of [
+    [[".invdb-hands",bounds],[".invdb-panel",panel]],
+    [[".invdb-panel",panel],[".invdb-hands",bounds]],
+  ]) {
+    assert.equal(run(visible,ancestors).hidden,true);
+    assert.equal(run(box(130,370,160,400),ancestors).hidden,true);
+    assert.equal(run(box(130,450,160,470),ancestors).hidden,true);
+    assert.equal(run(box(130,399,160,401),ancestors).hidden,false);
+    assert.equal(run(box(130,449,160,451),ancestors).hidden,false);
+    assert.equal(run(box(130,410,160,430),ancestors).hidden,false);
+  }
+  assert.equal(run(visible,[[".invdb-board",board],[".invdb-panel",panel]]).hidden,false);
+  assert.equal(run(visible,[[".invdb-panel",panel],[".invdb-board",board]]).hidden,true);
+});
+test("disjoint or touch-only hands and original clipping areas never overlap",()=> {
+  for(const panel of [box(100,500,300,600), box(100,450,300,600)]) {
+    for(const ancestors of [
+      [[".invdb-hands",bounds],[".invdb-panel",panel]],
+      [[".invdb-panel",panel],[".invdb-hands",bounds]],
+    ]) assert.equal(run(box(130,440,160,510),ancestors).hidden,true);
+  }
+  assert.equal(run(box(130,790,160,850),[[".invdb-hands",box(100,810,300,880)]]).hidden,true);
 });
 test("existing clipped ancestors unchanged",()=> {
   for(const kind of [".invdb-packs",".invdb-panel",".invdb-board"]){
